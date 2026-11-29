@@ -58,7 +58,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.79.1"
+VERSION = "1.80.0"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -340,6 +340,7 @@ DEFAULT_SETTINGS = {
     "guardDropPct": 20,          #   pause when this % of a side's files disappear at once (and >= 20 files)
     "guardDropFiles": 500,       #   or this many files (0 = off)
     "guardTopDirs": True,        #   or a top folder disappears on this computer
+    "guardPausedMin": 10,        #   a sync paused this many minutes: a lasting notice + toast (0 = off)
     "persianView": "auto",       # auto | off — readable Persian pane next to the terminal
     "composer": "claude",        # always | claude | never — Persian input box under the terminal
     "chatMode": "default",       # Claude chat: default (ask) | acceptEdits | plan | auto
@@ -355,7 +356,7 @@ DEFAULT_SETTINGS = {
     "gitAutoFetch": True,        # …and `git fetch` every few minutes so "behind" is current
     "dockerWatch": True,         # check the projects' docker containers; tell me when one crashes
     "shareDevices": True,        # same projects + open tabs on every device (installed app ↔ web)
-    "ownCopy": True,             # a project another computer already syncs gets its own server copy (<folder>@<computer>)
+    "ownCopy": "auto",           # own server copy (<folder>@<computer>) of a project another computer syncs: auto (it is on now) / always / never
     "copyPull": "notify",        # the other computer pushed: notify (Pull button) | auto (pull when clean) | off
     "port": 0,                   # remembered so the window keeps the same address
     "starred": [],               # starred commands (Ctrl+Shift+P) and project ⋯ menu entries, shown first
@@ -363,13 +364,15 @@ DEFAULT_SETTINGS = {
 
 SETTING_CHOICES = {
     "persianView": ("auto", "off"),
+    "ownCopy": ("auto", "always", "never"),
     "composer": ("always", "claude", "never"),
     "chatMode": ("default", "acceptEdits", "plan", "auto"),
     "chatEffort": ("low", "medium", "high", "xhigh", "max"),
     "copyPull": ("notify", "auto", "off"),
 }
 SETTING_RANGES = {"fontSize": (9, 32), "scrollback": (1000, 100000), "port": (0, 65535), "guardDropPct": (1, 100),
-                  "guardDropFiles": (0, 10 ** 7)}
+                  "guardDropFiles": (0, 10 ** 7),
+                  "guardPausedMin": (0, 10080)}
 WHERE = ("local", "server")
 WIN_RE = re.compile(r"[a-z0-9]{4,16}")
 WIN_TTL = 180          # an extra window that has not said hello for this long is gone (hidden windows tick slowly)
@@ -720,7 +723,7 @@ def sync_state(status: str, paused: bool):
 
 
 FALLBACK_IGNORES = ["node_modules", ".angular", "dist", "tmp", "docker/data", ".dart_tool", "build", ".next", ".nuxt",
-                    ".cache", "__pycache__", ".venv", ".gradle"]
+                    ".cache", "__pycache__", ".venv", ".gradle", "graphify-out", ".dev-run", "*.log"]
 
 
 def default_ignores() -> list:
@@ -735,10 +738,13 @@ def default_ignores() -> list:
     return list(FALLBACK_IGNORES)
 
 
-def mutagen_sessions(timeout=8) -> list:
-    exe = which("mutagen")
-    if not exe:
-        return []
+MS_WAIT = 3.0           # seconds a caller waits for `mutagen sync list`; longer → the last good list
+MS_SLOW = 120           # the call itself may take this long (a new session staging 60k files: 60 s+)
+_MS = {"lock": threading.Lock(), "run": None, "data": None, "t": 0.0}
+
+
+def _mutagen_list(exe: str, timeout: float):
+    """→ the normalised list, or None when the call failed / timed out."""
     try:
         r = subprocess.run([exe, "sync", "list", "--template", "{{ json . }}"],
                            capture_output=True, text=True, timeout=timeout,
@@ -746,7 +752,70 @@ def mutagen_sessions(timeout=8) -> list:
         d = json.loads(r.stdout or "[]")
         return [mutagen_norm(x) for x in d] if isinstance(d, list) else []
     except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+ACTIVITY_MAX = 300
+
+
+def mutagen_session_now(name: str, timeout=5):
+    """One session, read right now (the Sync activity window asks every second), or None."""
+    exe = which("mutagen")
+    if not exe:
+        return None
+    try:
+        r = subprocess.run([exe, "sync", "list", "--template", "{{ json . }}", name], capture_output=True, text=True,
+                           timeout=timeout, env=dict(os.environ, PATH=tool_path()))
+        d = json.loads(r.stdout or "[]")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return mutagen_norm(d[0]) if isinstance(d, list) and d and isinstance(d[0], dict) else None
+
+
+def staging_now(session: dict) -> list:
+    """The files Mutagen is receiving right now: [{dir: down (to this computer) | up (to the server), path,
+    got, size, files, totalFiles}]. stagingProgress sits on the side that receives."""
+    out = []
+    for k in ("alpha", "beta"):
+        v = session.get(k) if isinstance(session.get(k), dict) else {}
+        sp = v.get("stagingProgress") or (session.get(k + "State") or {}).get("stagingProgress")
+        if not isinstance(sp, dict) or not int(sp.get("expectedFiles") or 0):
+            continue
+        local = not _endpoint(session.get(k)).get("host")
+        out.append({"dir": "down" if local else "up", "path": str(sp.get("path") or ""),
+                    "got": int(sp.get("receivedSize") or 0), "size": int(sp.get("expectedSize") or 0),
+                    "files": int(sp.get("receivedFiles") or 0), "totalFiles": int(sp.get("expectedFiles") or 0)})
+    return out
+
+
+def mutagen_sessions(timeout=8, fresh=False) -> list:
+    """All sync sessions (fresh=True: a call of its own, after a change it must see). Never blocks a caller more than MS_WAIT (or timeout, when smaller): the call goes on in
+    the background (one at a time, callers share it) and a slow one returns the last good list meanwhile (the
+    daemon answers slowly while a new session stages a big tree). A failed call is [] as before."""
+    exe = which("mutagen")
+    if not exe:
         return []
+    if fresh:
+        return _mutagen_list(exe, timeout) or []
+    with _MS["lock"]:
+        job = _MS["run"]
+        if job is None or job["done"].is_set():
+            job = {"done": threading.Event(), "out": None}
+
+            def work(j=job):
+                j["out"] = _mutagen_list(exe, max(timeout, MS_SLOW))
+                with _MS["lock"]:
+                    if j["out"] is not None:
+                        _MS["data"], _MS["t"] = j["out"], time.time()
+                    if _MS["run"] is j:
+                        _MS["run"] = None
+                j["done"].set()
+            _MS["run"] = job
+            threading.Thread(target=work, daemon=True).start()
+    if job["done"].wait(min(timeout, MS_WAIT)):
+        return job["out"] if job["out"] is not None else []
+    with _MS["lock"]:
+        return json.loads(json.dumps(_MS["data"])) if _MS["data"] is not None else []
 
 
 def mutagen_norm(s):
@@ -766,6 +835,28 @@ def mutagen_norm(s):
     if cfg:
         s["configuration"] = cfg
     return s
+
+
+def git_identity() -> dict:
+    """This computer's global git user.name / user.email ('' when not set or git is missing)."""
+    out = {"name": "", "email": ""}
+    exe = which("git")
+    for k in (("name", "user.name"), ("email", "user.email")) if exe else ():
+        try:
+            r = subprocess.run([exe, "config", "--global", "--get", k[1]], capture_output=True, text=True, timeout=10)
+            out[k[0]] = (r.stdout or "").strip() if r.returncode == 0 else ""
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return out
+
+
+def excluded_conflicts(s: dict) -> int:
+    """How many conflicts Mutagen left out of its JSON (it reports only the first ones)."""
+    for k in ("excludedConflicts", "ExcludedConflicts"):
+        v = s.get(k) if isinstance(s, dict) else None
+        if isinstance(v, int) and not isinstance(v, bool) and v > 0:
+            return v
+    return 0
 
 
 _RATE = {}   # session -> [(time, bytes received so far)], for the time left
@@ -944,7 +1035,7 @@ def merge_projects(sessions: list, manual: list, store_projects: dict) -> list:
             "endpoint": {"user": remote["user"], "host": remote["host"], "port": remote["port"]},
             "sync": {"state": cls, "label": label, "status": s.get("status") or "",
                      "paused": bool(s.get("paused")), "error": s.get("lastError") or "",
-                     "conflicts": len(conflicts) if isinstance(conflicts, list) else 0,
+                     "conflicts": (len(conflicts) if isinstance(conflicts, list) else 0) + excluded_conflicts(s),
                      "git": vcs not in ("ignore", "1"),
                      "ignores": [str(x) for x in ((s.get("configuration") or {}).get("ignores") or [])][:200],
                      "progress": sync_progress(s) if not (s.get("status") or "").startswith("watching") else None,
@@ -2369,12 +2460,31 @@ def clean_title(t) -> str:
 
 # Small Python programs run on the server (python3 is there) to read Claude's
 # own transcripts: list past conversations of a folder / load one for display.
+# argv: [claude dir of this folder, optional server folder whose copies count too]. With the folder, the
+# conversations of the shared folder <base> and of every computer's own copy <base>@<computer> are listed
+# as well (own server copy per computer, PORTING §180) — each with `where` ("" = this folder, "shared",
+# or the computer) and `dir` (its Claude folder name, to adopt it here before resuming).
 REMOTE_LIST_PY = r'''
-import sys, os, json, glob
+import sys, os, json, glob, re
 ''' + PROJ_DIR_PY + r'''
-d = os.path.expanduser("~/.claude/projects/" + sys.argv[1])
-out = []
-for f in sorted(glob.glob(d + "/*.jsonl"), key=os.path.getmtime, reverse=True)[:40]:
+P = os.path.expanduser("~/.claude/projects/")
+dirs = [(sys.argv[1], "")]
+if len(sys.argv) > 2 and sys.argv[2]:
+    b = os.path.expanduser(sys.argv[2]).rstrip("/")
+    for f, w in [(b, "shared")] + [(x, x.rsplit("@", 1)[1]) for x in sorted(glob.glob(glob.escape(b) + "@*")) if os.path.isdir(x)]:
+        n = re.sub(r"[^A-Za-z0-9]", "-", f)
+        if all(n != x[0] for x in dirs):
+            dirs.append((n, w))
+files = []
+for name, where in dirs:
+    for f in sorted(glob.glob(glob.escape(P + name) + "/*.jsonl"), key=os.path.getmtime, reverse=True)[:40]:
+        files.append((f, name, where))
+files.sort(key=lambda x: os.path.getmtime(x[0]), reverse=True)
+out, seen = [], set()
+for f, dname, where in files[:80]:
+    if os.path.basename(f) in seen:
+        continue
+    seen.add(os.path.basename(f))
     title = custom = first = last = ""
     n = 0
     try:
@@ -2403,8 +2513,25 @@ for f in sorted(glob.glob(d + "/*.jsonl"), key=os.path.getmtime, reverse=True)[:
     except OSError:
         continue
     out.append({"id": os.path.basename(f)[:-6], "mtime": os.path.getmtime(f), "title": custom or title,
-                "first": first[:300], "last": last[:300], "prompts": n, "size": os.path.getsize(f)})
+                "first": first[:300], "last": last[:300], "prompts": n, "size": os.path.getsize(f),
+                "where": where, "dir": dname})
 print(json.dumps(out))
+'''
+
+# argv: [claude dir of this folder (or ~ path), conversation id, Claude dir it lives in]. Copies the conversation
+# here when it is not here yet (one of another computer's own copy / the shared folder): claude --resume
+# only finds conversations of the folder it runs in. The original stays where it was.
+ADOPT_PY = r'''
+import sys, os, json, shutil
+''' + PROJ_DIR_PY + r'''
+P = os.path.expanduser("~/.claude/projects/")
+dst, src = os.path.join(P + sys.argv[1], sys.argv[2] + ".jsonl"), os.path.join(P + sys.argv[3], sys.argv[2] + ".jsonl")
+done = False
+if not os.path.exists(dst) and os.path.isfile(src):
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    shutil.copy2(src, dst)
+    done = True
+print(json.dumps({"copied": done}))
 '''
 
 HISTORY_PAGE = 40
@@ -2749,6 +2876,94 @@ except (OSError, subprocess.SubprocessError) as e:
 
 # A computer's own copy of a shared project folder on the server (<folder>@<computer>):
 # make <copy> from <base> | check both are clean and on the same commits (before going back) | remove <copy>
+# argv: [base server folder]. The shared folder and every computer's own copy <base>@<computer>, each with
+# the state of its git repos (up to 4 deep): branch, commit, uncommitted files, ahead / behind its upstream.
+COPIES_PY = r"""
+import glob, json, os, subprocess, sys
+base = os.path.expanduser(sys.argv[1]).rstrip("/")
+def repos(top):
+    out = []
+    for d, subs, _ in os.walk(top):
+        if ".git" in subs or os.path.isfile(os.path.join(d, ".git")):
+            out.append(os.path.relpath(d, top))
+        subs[:] = [x for x in subs if x not in (".git", "node_modules", "vendor", "dist", ".venv")]
+        if d[len(top):].count(os.sep) >= 4:
+            subs[:] = []
+    return sorted(out)[:20]
+def git(d, *a):
+    try:
+        r = subprocess.run(["git", "-C", d] + list(a), capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout.strip() if r.returncode == 0 else None
+out = []
+for f in [base] + sorted(x for x in glob.glob(glob.escape(base) + "@*") if os.path.isdir(x)):
+    rec = {"folder": f, "copy": f.rsplit("@", 1)[1] if f != base else "", "exists": os.path.isdir(f), "repos": []}
+    for r in repos(f) if rec["exists"] else []:
+        d = os.path.join(f, r)
+        head = (git(d, "log", "-1", "--format=%H%x1f%s%x1f%ct") or "").split("\x1f")
+        lr = (git(d, "rev-list", "--left-right", "--count", "HEAD...@{u}") or "").split()
+        dirty = git(d, "status", "--porcelain", "--untracked-files=no")
+        rec["repos"].append({"repo": r, "branch": git(d, "rev-parse", "--abbrev-ref", "HEAD") or "",
+                             "head": head[0] if head[0] else "", "subject": head[1][:120] if len(head) > 1 else "",
+                             "when": int(head[2]) if len(head) > 2 and head[2].isdigit() else 0,
+                             "dirty": len(dirty.splitlines()) if dirty else 0,
+                             "ahead": int(lr[0]) if len(lr) == 2 else None, "behind": int(lr[1]) if len(lr) == 2 else None})
+    out.append(rec)
+print(json.dumps({"base": base, "folders": out}))
+"""
+
+
+# argv: [base server folder, from copy, to copy] (copy "" = the shared folder, else the computer part).
+# Moves the committed work of one copy to another, on the server: push in `from` (its repos must have nothing
+# uncommitted), then fetch + pull --ff-only in `to`. Per repo: what happened, or why not.
+BRING_PY = r"""
+import json, os, subprocess, sys
+base = os.path.expanduser(sys.argv[1]).rstrip("/")
+src, dst = [base + ("@" + c if c else "") for c in (sys.argv[2], sys.argv[3])]
+def repos(top):
+    out = []
+    for d, subs, _ in os.walk(top):
+        if ".git" in subs or os.path.isfile(os.path.join(d, ".git")):
+            out.append(os.path.relpath(d, top))
+        subs[:] = [x for x in subs if x not in (".git", "node_modules", "vendor", "dist", ".venv")]
+        if d[len(top):].count(os.sep) >= 4:
+            subs[:] = []
+    return sorted(out)[:20]
+def git(d, *a, t=120):
+    try:
+        r = subprocess.run(["git", "-C", d] + list(a), capture_output=True, text=True, timeout=t,
+                           env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
+    except (OSError, subprocess.SubprocessError) as e:
+        return 1, str(e)
+    return r.returncode, (r.stdout.strip() or r.stderr.strip())
+if not (os.path.isdir(src) and os.path.isdir(dst)) or src == dst:
+    print(json.dumps({"error": "no such copy on the server"})); sys.exit()
+out = []
+for r in repos(src):
+    a, b = os.path.join(src, r), os.path.join(dst, r)
+    name = os.path.basename(base) if r == "." else r
+    if not os.path.isdir(b):
+        out.append({"repo": r, "ok": False, "why": name + ": not in the other copy"}); continue
+    if git(a, "status", "--porcelain", "--untracked-files=no")[1]:
+        out.append({"repo": r, "ok": False, "why": name + ": files not committed in the copy it comes from — commit them there first"}); continue
+    code, lr = git(a, "rev-list", "--left-right", "--count", "HEAD...@{u}")
+    if code:
+        out.append({"repo": r, "ok": False, "why": name + ": its branch has no upstream to push to"}); continue
+    ahead = int(lr.split()[0])
+    if ahead:
+        code, msg = git(a, "push")
+        if code:
+            out.append({"repo": r, "ok": False, "why": name + ": push failed — " + msg.splitlines()[-1][:200] if msg else name + ": push failed"}); continue
+    git(b, "fetch", "--quiet")
+    code, msg = git(b, "pull", "--ff-only", "--quiet")
+    if code:
+        out.append({"repo": r, "ok": False, "pushed": ahead, "why": name + ": pushed, but could not pull here — both sides have new commits or files in the way; open Git"}); continue
+    out.append({"repo": r, "ok": True, "pushed": ahead})
+print(json.dumps({"repos": out}))
+"""
+
+
 OWN_COPY_PY = r"""
 import json, os, shutil, subprocess, sys
 op, base, copy = sys.argv[1], os.path.expanduser(sys.argv[2]), os.path.expanduser(sys.argv[3])
@@ -2769,12 +2984,33 @@ if op == "make":
         print(json.dumps({"error": copy + " already exists on the server"})); sys.exit()
     if not os.path.isdir(base):
         print(json.dumps({"error": "not a folder on the server: " + base})); sys.exit()
+    import fnmatch
+    pats = [x for x in (sys.argv[4] if len(sys.argv) > 4 else "").split(",") if x]
+    skipped = []
+    def skip(d, names):
+        # Not synced paths, and what this user cannot read (a container's database folder owned by root)
+        out = set()
+        for n in names:
+            full = os.path.join(d, n)
+            rel = os.path.relpath(full, base)
+            if any(fnmatch.fnmatch(rel, p[1:]) if p.startswith("/") else fnmatch.fnmatch(n, p) for p in pats):
+                out.add(n)
+            elif not os.path.islink(full) and not os.access(full, os.R_OK | (os.X_OK if os.path.isdir(full) else 0)):
+                out.add(n)
+                skipped.append(rel)
+        return out
     try:
-        shutil.copytree(base, copy, symlinks=True)
-    except (OSError, shutil.Error) as e:
+        shutil.copytree(base, copy, symlinks=True, ignore=skip)
+    except shutil.Error as e:
+        for a in e.args[0] if e.args and isinstance(e.args[0], list) else []:
+            if "Permission denied" not in str(a[-1]):
+                shutil.rmtree(copy, ignore_errors=True)
+                print(json.dumps({"error": "could not copy: " + str(e)[:200]})); sys.exit()
+            skipped.append(os.path.relpath(a[0], base))
+    except OSError as e:
         shutil.rmtree(copy, ignore_errors=True)
         print(json.dumps({"error": "could not copy: " + str(e)[:200]})); sys.exit()
-    print(json.dumps({"ok": True}))
+    print(json.dumps({"ok": True, "skipped": sorted(set(skipped))[:200]}))
 elif op == "check":
     bad = []
     for r in sorted(set(repos(copy)) | set(repos(base))):
@@ -2785,6 +3021,31 @@ elif op == "check":
         elif git(c, "rev-parse", "HEAD") != git(b, "rev-parse", "HEAD"):
             bad.append(name + ": not on the same commit — push here and pull in the shared folder (or the other way)")
     print(json.dumps({"ok": not bad, "why": bad[:20]}))
+elif op == "trash":
+    # an old computer's copy: only when every repo is committed and pushed; moved aside (not deleted) so it
+    # can still be brought back from ~/.cache/simabworkspace/removed-copies
+    if not os.path.isdir(copy) or copy.rstrip("/") == base.rstrip("/") or "@" not in os.path.basename(copy):
+        print(json.dumps({"error": "not a computer's copy"})); sys.exit()
+    bad = []
+    for r in repos(copy):
+        c = os.path.join(copy, r)
+        name = os.path.basename(copy) if r == "." else r
+        if git(c, "status", "--porcelain", "--untracked-files=no"):
+            bad.append(name + ": files not committed")
+        else:
+            lr = git(c, "rev-list", "--left-right", "--count", "HEAD...@{u}")
+            if lr is None:
+                bad.append(name + ": no upstream branch — cannot tell if everything is pushed")
+            elif int(lr.split()[0]):
+                bad.append(name + ": " + lr.split()[0] + " commit(s) not pushed")
+    if bad:
+        print(json.dumps({"ok": False, "why": bad[:20]})); sys.exit()
+    import time
+    dest = os.path.expanduser("~/.cache/simabworkspace/removed-copies")
+    os.makedirs(dest, exist_ok=True)
+    to = os.path.join(dest, os.path.basename(copy) + "-" + time.strftime("%Y%m%d-%H%M%S"))
+    shutil.move(copy, to)
+    print(json.dumps({"ok": True, "to": to}))
 elif op == "remove":
     if os.path.isdir(copy) and copy.rstrip("/") != base.rstrip("/"):
         shutil.rmtree(copy, ignore_errors=True)
@@ -2944,7 +3205,8 @@ class ChatSession:
         self.on_change = on_change
         self.session_id = built.get("resume") or ""
         self.mode = built.get("mode") or "default"
-        self.model = chat_model(built.get("model"))
+        self.agent = built.get("agent") or ""      # another AI agent (opencode, …) instead of Claude
+        self.model = (built.get("model") or "") if self.agent else chat_model(built.get("model"))
         self.effort = chat_effort(built.get("effort"))
         self.busy = False
         self.init = None              # answer to our "initialize" request
@@ -3182,7 +3444,7 @@ class ChatSession:
     def _handle_event(self, ev: dict):
         t = ev.get("type")
         sid = ev.get("session_id")
-        if isinstance(sid, str) and UUID_RE.fullmatch(sid) and sid != self.session_id:
+        if isinstance(sid, str) and sid and (AGENT_SID_RE.fullmatch(sid) if self.agent else UUID_RE.fullmatch(sid)) and sid != self.session_id:
             self.session_id = sid
             self.spec["resume"] = sid
             if self.relay_on:
@@ -3317,8 +3579,8 @@ class ChatSession:
                 self.remember(self.spec.get("project"), mode=self.mode)
             self._request({"subtype": "set_permission_mode", "mode": self.mode})
             self._log({"type": "_mode", "mode": self.mode})
-        elif t == "model" and isinstance(m.get("model"), str) and re.fullmatch(r"[A-Za-z0-9.\[\]_-]{0,60}", m["model"]):
-            self.model = chat_model(m["model"])
+        elif t == "model" and isinstance(m.get("model"), str) and (AGENT_MODEL_RE if self.agent else re.compile(r"[A-Za-z0-9.\[\]_-]{0,60}")).fullmatch(m["model"]):
+            self.model = m["model"] if self.agent else chat_model(m["model"])
             if getattr(self, "remember", None):
                 self.remember(self.spec.get("project"), model=self.model)
             self._request({"subtype": "set_model", "model": self.model})
@@ -3329,7 +3591,7 @@ class ChatSession:
                 self.remember(self.spec.get("project"), effort=self.effort)
             self._request({"subtype": "apply_flag_settings", "settings": {"effortLevel": self.effort}})
             self._log({"type": "_effort", "effort": self.effort})
-        elif t == "pc" and isinstance(m.get("pc"), str) and (m["pc"] == "" or PC_ID_RE.fullmatch(m["pc"])):
+        elif t == "pc" and not self.agent and isinstance(m.get("pc"), str) and (m["pc"] == "" or PC_ID_RE.fullmatch(m["pc"])):
             self.set_pc(m["pc"])
 
     def _pc_arg(self) -> dict:
@@ -3501,7 +3763,7 @@ class ChatSession:
                 self.spec.pop("resume", None)
                 self.spec.pop("named", None)
                 self.title_tries, self.title_hint = 0, ""
-                self.title = "Claude · " + (self.spec.get("project") or "home")
+                self.title = (self.spec.get("agentName") or "Claude") + " · " + (self.spec.get("project") or "home")
             self._broadcast({"t": "clear"})
             self._broadcast({"t": "title", "title": self.title})
             if self.on_change:
@@ -3630,6 +3892,92 @@ class WatchSession:
     def info(self) -> dict:
         return {"id": self.id, "title": self.title, "spec": self.spec, "url": "", "alive": True, "exitCode": None,
                 "started": self.started, "runs": 1, "win": self.win, "moved": self.moved}
+
+
+# ---- other AI agents (opencode, Gemini CLI, Codex, …) beside Claude
+# They run on the user's computer, never on the server (gui/acp_bridge.py: ACP ↔ the chat panel's stream-json).
+# The commands are kept only on that computer: the server / web version names an agent by id, never a command.
+AGENT_PRESETS = (
+    {"id": "opencode", "name": "opencode", "cmd": ["opencode", "acp"], "login": "opencode auth login"},
+    {"id": "gemini", "name": "Gemini CLI", "cmd": ["gemini", "--experimental-acp"], "login": "gemini"},
+    {"id": "codex", "name": "Codex", "cmd": ["codex-acp"], "login": "codex login"},
+    {"id": "qwen", "name": "Qwen Code", "cmd": ["qwen", "--experimental-acp"], "login": "qwen"},
+)
+AGENT_ID_RE = re.compile(r"[a-z][a-z0-9-]{1,30}")
+AGENT_SID_RE = re.compile(r"[A-Za-z0-9_.:-]{1,120}")       # the agent's own conversation id (ses_…, a uuid, …)
+AGENT_MODEL_RE = re.compile(r"[A-Za-z0-9.\[\]_/:@+-]{0,120}")
+
+
+def agent_public(a: dict) -> dict:
+    return {k: a.get(k) for k in ("id", "name", "on", "models", "model", "agent", "version")}
+
+
+def agent_argv(a: dict, cwd: str, mode="", model="", resume="") -> list:
+    mode = mode if mode in CHAT_MODES else "default"
+    model = model if isinstance(model, str) and AGENT_MODEL_RE.fullmatch(model) else ""
+    resume = resume if isinstance(resume, str) and AGENT_SID_RE.fullmatch(resume) else ""
+    return [sys.executable, "-I", str(HERE / "acp_bridge.py"), "--cwd", cwd, "--name", a["name"], "--mode", mode,
+            "--model", model, "--resume", resume, "--"] + list(a["cmd"])
+
+
+def build_agent_chat(spec: dict, app) -> dict:
+    """A chat with an AI agent of the user's computer. In the app: it runs here, in the project's folder on this
+    computer. In the web version: on the chosen computer through the Computers link (onpc --agent), with a
+    one-time ticket of that computer's MFA unlock each time it starts."""
+    aid = spec.get("agent")
+    if not isinstance(aid, str) or not AGENT_ID_RE.fullmatch(aid):
+        raise ApiError(400, "invalid agent")
+    pname = spec.get("project") or ""
+    project = next((p for p in app.projects(max_age=10) if p["name"] == pname), None) if pname else None
+    if pname and not project:
+        raise ApiError(404, f"project {pname} not found")
+    resume = spec.get("resume") or ""
+    if resume and not AGENT_SID_RE.fullmatch(str(resume)):
+        raise ApiError(400, "invalid conversation id")
+    pp = app.store.data["projects"].get(pname or "", {})
+    mode = spec.get("mode") if spec.get("mode") in CHAT_MODES else (pp.get("chatMode") or app.store.settings.get("chatMode", "default"))
+    extra = {}
+    if app.web:
+        dev = spec.get("dev")
+        if not isinstance(dev, str) or not PC_ID_RE.fullmatch(dev):
+            raise ApiError(400, "choose the computer this agent runs on")
+        a = next((x for x in app.agents_list()["agents"] if x["id"] == aid and x.get("dev") == dev), None)
+        name = (a or {}).get("name") or clean_str(spec.get("agentName") or aid, 40, "agent")
+        model = spec.get("model") if isinstance(spec.get("model"), str) and AGENT_MODEL_RE.fullmatch(spec["model"]) else (a or {}).get("model") or ""
+        c = app.conf.with_endpoint(None, None, None)
+        multiplex = bool(app.store.settings.get("sshMultiplex"))
+        extra = {"dev": dev}
+
+        def make_argv(mode_, model_, resume_, effort_="", relay=None, pc=""):
+            t = ""
+            try:
+                r = app.pc_call(dev, {"op": "ticket", "project": pname})
+                t = r.get("ticket") or "" if isinstance(r, dict) else ""
+            except ApiError:
+                pass
+            body = {"project": pname, "agent": aid, "mode": mode_, "model": model_ or "", "resume": resume_ or "", "ticket": t}
+            script = 'exec python3 "$HOME/.local/bin/onpc" --agent ' + shlex.quote(dev) + " " + shlex.quote(json.dumps(body))
+            return ssh_base(c, multiplex=multiplex) + ["-T", c.target, posix_sh(script)]
+        cwd = os.path.expanduser("~")
+    else:
+        a = next((x for x in app.agents_list()["agents"] if x["id"] == aid), None)
+        if not a or not a.get("on"):
+            raise ApiError(400, f"{(a or {}).get('name') or aid} is not set up on this computer — Settings → AI → Connect")
+        if project and not project.get("localExists"):
+            raise ApiError(400, f"{pname} has no folder on this computer — {a['name']} works on this computer's copy")
+        name = a["name"]
+        model = spec.get("model") if isinstance(spec.get("model"), str) and AGENT_MODEL_RE.fullmatch(spec["model"]) else a.get("model") or ""
+        cwd = project["local"] if project else os.path.expanduser("~")
+        extra = {"dev": app.pc.cfg()["id"]}           # the web version follows this tab onto the same computer
+
+        def make_argv(mode_, model_, resume_, effort_="", relay=None, pc=""):
+            return agent_argv(a, cwd, mode_, model_, resume_)
+    title = spec.get("title") if isinstance(spec.get("title"), str) and spec.get("title").strip() else f"{name} · {pname or 'home'}"
+    return {"make_argv": make_argv, "cwd": cwd, "title": title.strip()[:80], "resume": resume, "mode": mode, "model": model,
+            "effort": "", "agent": aid, "relay": "", "conf": None, "rpath": "",
+            "spec": {"kind": "chat", "project": pname, "where": "server", "cmdId": "", "claudeMode": "new", "slot": 0,
+                     "agent": aid, "agentName": name, **extra, **({"resume": resume} if resume else {}),
+                     **({"named": spec["named"]} if spec.get("named") in CHAT_NAMED else {})}}
 
 
 def build_chat(spec: dict, conf: ServerConf, store: Store, projects: list, prefer: str = "") -> dict:
@@ -5029,6 +5377,7 @@ class FastCopy:
         self.lock = threading.Lock()
         self.bytes = self.total = self.files = self.total_files = 0
         self.failed = []
+        self.recent = collections.deque(maxlen=ACTIVITY_MAX)   # (time, "down"|"up", path): the Sync activity window
         self.started = time.time()
         self.done = False
         self.stop = False
@@ -5073,6 +5422,7 @@ class FastCopy:
                         except OSError:
                             self.failed.append(rel)
                         self.files += 1
+                        self.recent.append((time.time(), "up", rel))
                 p.stdin.close()
             except (OSError, ValueError) as e:      # broken pipe: the server side stopped
                 self.failed.append(str(e))
@@ -5108,6 +5458,7 @@ class FastCopy:
                             self.failed.append(m.name)
                         if not m.isdir():
                             self.files += 1
+                            self.recent.append((time.time(), "down", m.name))
             except (tarfile.TarError, OSError) as e:
                 self.failed.append(str(e))
             p.stdout.close()
@@ -5160,7 +5511,7 @@ def mutagen_resume(name):
 # a .simab-root marker on both sides, a watch on each side's file count and top folders, a check before
 # every resume. Recovery relies on git history.
 GUARD_SETTINGS = {"guardOn": "on", "guardDropPct": "dropPct", "guardDropFiles": "dropFiles",
-                  "guardTopDirs": "topDirs"}
+                  "guardTopDirs": "topDirs", "guardPausedMin": "pausedMin"}
 
 
 def guard_source() -> str:
@@ -5181,12 +5532,11 @@ class SyncGuard:
         self.log_file = self.dir / "syncguard.log"
         self._settings, self._conf, self._activity, self._changed, self._busy = settings, conf, activity, changed, busy
         self.lock = threading.RLock()
-        try:
-            st = json.loads(self.file.read_text())
-        except (OSError, ValueError):
-            st = {}
-        self.alerts = st.get("alerts") if isinstance(st.get("alerts"), dict) else {}   # name -> {reason, kind, t}
-        self.roots = st.get("roots") if isinstance(st.get("roots"), dict) else {}      # name -> {id, local, balanced, fresh}
+        self.alerts, self.roots, self._mtime = {}, {}, None   # alerts: name -> {reason, kind, t}; roots: name -> {id, local, …}
+        self._reload()
+        self.rebased_seen = {}   # name -> the roots[name]["rebased"] this process already acted on
+        self.paused_since = {}   # name -> (when this process first saw it paused, roots[name]["rebased"] then)
+        self.long_paused = {}    # name -> paused_since, once it passed pausedMin (told once per pause)
         self.remote = {}         # name -> (time, stat of the server folder)
         self.drops = {}          # (name, side) -> sg.DropWatch
         self.tops = {}           # name -> top folders seen last tick
@@ -5196,6 +5546,44 @@ class SyncGuard:
         self.stop = False
 
     # state ---------------------------------------------------------------
+    def _reload(self):
+        """syncguard.json again when another process wrote it (the CLI's resume / guard-check): its resume, its
+        alerts and its new baseline count here too, and are not overwritten by this process's old copy."""
+        try:
+            mt = self.file.stat().st_mtime_ns
+        except OSError:
+            mt = 0
+        if mt == self._mtime:
+            return False
+        try:
+            st = json.loads(self.file.read_text())
+        except (OSError, ValueError):
+            st = {}
+        with self.lock:
+            self.alerts = st.get("alerts") if isinstance(st.get("alerts"), dict) else {}
+            self.roots = st.get("roots") if isinstance(st.get("roots"), dict) else {}
+            self._mtime = mt
+        return True
+
+    def rebase(self, name: str, why: str, fresh: bool = True):
+        """The file counts start again from now (after Resume anyway, a resume from the CLI, a new Not synced
+        list or a recreated session): files that left the session are not files deleted from the disk."""
+        with self.lock:
+            r = self.root(name)
+            r["rebased"] = time.time()
+            if fresh:
+                r["fresh"] = True
+            self.alerts.pop(name, None)
+            self._save()
+        self._forget_counts(name)
+        self.log(name, "file counts start again: " + why)
+
+    def _forget_counts(self, name: str):
+        for side in ("local", "remote"):
+            self.drops.pop((name, side), None)
+        self.tops.pop(name, None)
+        self.rebased_seen[name] = self.root(name).get("rebased", 0)
+
     def cfg(self) -> dict:
         s = self._settings() or {}
         return sg.config({v: s[k] for k, v in GUARD_SETTINGS.items() if k in s})
@@ -5206,6 +5594,7 @@ class SyncGuard:
             tmp = self.file.with_suffix(".tmp")
             tmp.write_text(json.dumps({"alerts": self.alerts, "roots": self.roots}))
             os.replace(tmp, self.file)
+            self._mtime = self.file.stat().st_mtime_ns
         except OSError:
             pass
 
@@ -5257,11 +5646,11 @@ class SyncGuard:
         """Pause first, then tell: the pause is what keeps the files."""
         paused = self._mutagen("pause", name)
         with self.lock:
-            new = (self.alerts.get(name) or {}).get("reason") != reason
+            again = (self.alerts.get(name) or {}).get("reason") == reason
             self.alerts[name] = {"kind": kind, "reason": reason, "t": time.time(), "paused": paused}
             self._save()
-        if new:
-            self.log(name, ("PAUSED: " if paused else "COULD NOT PAUSE: ") + reason)
+        # every pause is written, a repeated reason too (it came back after a resume: say so, never stay silent)
+        self.log(name, ("PAUSED" if paused else "COULD NOT PAUSE") + (" again: " if again else ": ") + reason)
         if self._changed:
             self._changed()
 
@@ -5399,12 +5788,9 @@ class SyncGuard:
         if kind:
             self.pause(name, kind, why)
             return why
-        with self.lock:
-            self.alerts.pop(name, None)
-            self._save()
-        for side in ("local", "remote"):
-            self.drops.pop((name, side), None)
-        self.tops.pop(name, None)
+        # a checked resume (window or `simabworkspace resume`): the counts before the pause are no base any more —
+        # written to syncguard.json, so the window's guard starts again too (it re-paused with the old base before)
+        self.rebase(name, "resumed after a check", fresh=False)
         return ""
 
     def approve(self, sess: dict) -> str:
@@ -5440,13 +5826,12 @@ class SyncGuard:
             sg.write_marker(loc["path"], pid, name)
         self.remote.pop(name, None)
         with self.lock:
-            self.roots[name] = {"id": pid, "local": loc["path"], "fresh": True}    # counts: start again
+            self.roots[name] = {"id": pid, "local": loc["path"], "fresh": True, "sig": self.root(name).get("sig", ""),
+                                "rebased": time.time()}    # counts: start again
             self._remember_disk(self.roots[name], loc["path"])
             self.alerts.pop(name, None)
             self._save()
-        for side in ("local", "remote"):
-            self.drops.pop((name, side), None)
-        self.tops.pop(name, None)
+        self._forget_counts(name)
         self.log(name, "resumed anyway by the user")
         return "" if self._mutagen("resume", name, timeout=60) else "mutagen could not resume the session"
 
@@ -5471,6 +5856,8 @@ class SyncGuard:
         """The fast checks (local only). Slow ones (ssh) go to a thread per session."""
         now = time.time() if now is None else now
         cfg = self.cfg()
+        self._reload()
+        self.watch_paused(sessions, cfg, now)
         if not cfg["on"]:
             return
         for s in sessions or []:
@@ -5482,6 +5869,15 @@ class SyncGuard:
                 continue
             r = self.root(name)
             ign = self._ignores(s)
+            if r.get("rebased", 0) != self.rebased_seen.get(name, 0):
+                self._forget_counts(name)          # another process (the CLI's resume) started the counts again
+            sig = str(s.get("identifier") or "") + "|" + "\n".join(ign)
+            if r.get("sig") != sig:
+                if r.get("sig") is not None:      # a new Not synced list / a recreated session: not a mass delete
+                    self.rebase(name, "the session was recreated or its Not synced list changed")
+                with self.lock:
+                    r["sig"] = sig
+                    self._save()
             lm = sg.read_marker(loc["path"])
             if lm["state"] == "noroot":
                 self.pause(name, "marker", "The folder on this computer is missing (disk not mounted?): " + loc["path"])
@@ -5527,6 +5923,40 @@ class SyncGuard:
             if due_verify and name not in self.running:
                 self.running.add(name)
                 threading.Thread(target=self._slow, args=(s,), daemon=True).start()
+
+    def watch_paused(self, sessions: list, cfg: dict, now: float):
+        """A sync paused longer than pausedMin minutes (by the guard, by hand, by anything): told once per pause
+        (log + activity, the window shows a lasting toast). A resume seen here without our check starts the counts
+        again too (a raw `mutagen sync resume`)."""
+        seen = set()
+        for s in sessions or []:
+            name = s.get("name") or ""
+            if not name:
+                continue
+            seen.add(name)
+            if s.get("paused"):
+                since = self.paused_since.setdefault(name, (now, self.root(name).get("rebased", 0)))[0]
+                lim = cfg.get("pausedMin", 0) * 60
+                if lim and now - since >= lim and name not in self.long_paused:
+                    self.long_paused[name] = since
+                    al = self.alerts.get(name) or {}
+                    self.log(name, f"still paused after {int((now - since) // 60)} min" +
+                             (": " + al["reason"] if al.get("reason") else " — nothing syncs until it is resumed"))
+                    if self._changed:
+                        self._changed()
+            elif name in self.paused_since:
+                _, base = self.paused_since.pop(name)
+                if self.long_paused.pop(name, None) is not None and self._changed:
+                    self._changed()
+                if base == self.root(name).get("rebased", 0) and not self._busy(name):   # no check of ours since the pause
+                    self.rebase(name, "resumed (not by Simab Workspace's check)", fresh=False)
+        for name in [n for n in self.paused_since if n not in seen]:
+            self.paused_since.pop(name, None)
+            self.long_paused.pop(name, None)
+
+    def paused_long(self, name: str):
+        """When the pause began, once it is older than pausedMin; else None."""
+        return self.long_paused.get(name)
 
     def _slow(self, sess: dict):
         name = sess.get("name") or ""
@@ -5758,6 +6188,39 @@ with open(tmp, "w", encoding="utf-8") as fh:
     json.dump(data, fh, ensure_ascii=False)
 os.replace(tmp, f)
 print(json.dumps(data))
+"""
+
+
+# Each device's History (activity rows) is one file on the SERVER: ~/.config/simabworkspace/history/<device>.json
+# ({name, web, at, items}: its newest rows, replaced whole). Every History dialog reads the others' files,
+# so a new computer / the web also sees what was done on the other computers, with where it was done.
+HISTORY_PY = r"""
+import json, os, sys, time, re
+d = os.path.expanduser("~/.config/simabworkspace/history")
+os.makedirs(d, exist_ok=True)
+op = json.loads(sys.stdin.read() or "{}")
+me = re.sub(r"[^0-9A-Za-z_.-]", "", str(op.get("device") or ""))[:80]
+now = time.time()
+if me and isinstance(op.get("items"), list):
+    tmp = os.path.join(d, me + ".json.tmp")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump({"name": str(op.get("name") or "")[:40], "web": bool(op.get("web")), "at": now,
+                   "items": [x for x in op["items"] if isinstance(x, dict)][:2000]}, fh, ensure_ascii=False)
+    os.replace(tmp, os.path.join(d, me + ".json"))
+out = {}
+if op.get("read"):
+    for fn in sorted(os.listdir(d)):
+        if not fn.endswith(".json") or fn[:-5] == me:
+            continue
+        try:
+            with open(os.path.join(d, fn), encoding="utf-8") as fh:
+                rec = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if isinstance(rec, dict) and now - float(rec.get("at") or 0) < 90 * 86400:
+            out[fn[:-5]] = {"name": str(rec.get("name") or ""), "web": bool(rec.get("web")), "at": rec.get("at"),
+                            "items": [x for x in rec.get("items") or [] if isinstance(x, dict)]}
+print(json.dumps({"devices": out}))
 """
 
 
@@ -6788,6 +7251,57 @@ def sftp(dev_id, project):
     return 0
 
 
+def agent(dev, body):
+    """onpc --agent: a chat with an AI agent of the user's computer (opencode, …) — the web version's chat
+    runs this over ssh; stream-json lines both ways. The computer starts it only with a one-time ticket."""
+    import threading
+    d = next((x for x in devices() if x["id"] == dev and x["online"]), None)
+    s = reach(d) if d else None
+    if s is None:
+        sys.stdout.write(json.dumps({"type": "result", "subtype": "error_during_execution", "is_error": True,
+                                     "result": "the computer of this chat is not connected"}) + "\n")
+        return 255
+    s.settimeout(None)
+    raw = json.dumps(body).encode()
+    s.sendall((("POST /pc/agent HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nX-PC: %s\r\nContent-Type: application/json\r\n"
+                "Content-Length: %d\r\n\r\n") % (int(d.get("port") or 0), d.get("secret") or "", len(raw))).encode() + raw)
+    head = b""
+    while not head.endswith(b"\r\n\r\n"):
+        c = s.recv(1)
+        if not c:
+            break
+        head += c
+    if b" 200 " not in head.split(b"\r\n")[0] + b" ":
+        why = ""
+        try:
+            s.settimeout(3)
+            why = json.loads(s.recv(65536).decode("utf-8", "replace") or "{}").get("error") or ""
+        except (OSError, ValueError):
+            pass
+        sys.stdout.write(json.dumps({"type": "result", "subtype": "error_during_execution", "is_error": True,
+                                     "result": why or head.split(b"\r\n")[0].decode("latin-1")}) + "\n")
+        return 126
+
+    def down():
+        while True:
+            b = s.recv(65536)
+            if not b:
+                break
+            os.write(1, b)
+        os._exit(0)
+    threading.Thread(target=down, daemon=True).start()
+    while True:
+        b = os.read(0, 65536)
+        if not b:
+            break
+        s.sendall(b)
+    try:
+        s.shutdown(socket.SHUT_WR)
+    except OSError:
+        pass
+    return 0
+
+
 def term(project, ticket=""):
     """A terminal of the user's computer, in this one (the web version's tab runs this over ssh -tt).
     The computer opens it only with a one-time ticket of an MFA unlock (the web version gets one).
@@ -7303,6 +7817,8 @@ def bg(body):
 
 
 def main(a):
+    if a[:1] == ["--agent"] and len(a) == 3:        # --agent DEV JSON (project, agent, mode, model, resume, ticket)
+        return agent(a[1], json.loads(a[2]))
     if a[:1] == ["--term"]:
         t = a[a.index("--ticket") + 1] if "--ticket" in a[:-1] else ""
         rest = [x for i, x in enumerate(a[1:], 1) if x != "--ticket" and a[i - 1] != "--ticket"]
@@ -7783,6 +8299,16 @@ elif sys.argv[1] == "call":          # call DEV|"" [JSON]: that computer, or the
         out = r
         if not (r.get("error") or "").startswith(("this project is not", "this run command is not", "not running here")):
             break
+elif sys.argv[1] == "agents":        # the AI agents (opencode, …) set up on each connected computer
+    out = {"agents": []}
+    for d in devs:
+        try:
+            r = call(d, {"op": "agents"})
+        except (OSError, ValueError):
+            continue
+        for a in r.get("agents") or []:
+            a.update(dev=d["id"], devName=d.get("name") or "")
+            out["agents"].append(a)
 elif sys.argv[1] == "answer":
     d = next((x for x in devs if x["id"] == sys.argv[2]), None)
     out = call(d, {"op": "answer", "id": sys.argv[3], "answer": sys.argv[4]}) if d else {"error": "no such computer"}
@@ -7961,6 +8487,64 @@ def pc_denied(c: dict, cmd: str) -> str:
     ASKED every time (no mode, Always, 1 hour or auto chat skips the question); the user may allow it."""
     bad = [s for s in pc_segments(cmd) or [cmd.strip()] if pc_match(s, c.get("deny"))]
     return f"“{bad[0]}” is on the deny list of this computer" if bad else ""
+
+
+REMOTE_SHELL_CMDS = {"ssh", "autossh", "mosh"}      # everything after the host runs on the remote side
+_PREFIX_WORDS = {"sudo", "env", "exec", "command", "nohup", "time", "nice", "timeout"}
+
+
+def _cmd_heads(cmd: str) -> list:
+    """For every char of a shell command line: the first word of the simple command it belongs to (quotes kept
+    in mind; ; & | ( ) and new lines start a new one; VAR=x and sudo/env/… are skipped). Rough, not a parser."""
+    heads, start, q, i, n = [""] * len(cmd), 0, "", 0, len(cmd)
+    spans = []
+    while i < n:
+        ch = cmd[i]
+        if q:
+            if ch == q:
+                q = ""
+            elif ch == "\\" and q == '"':
+                i += 1
+        elif ch in "'\"":
+            q = ch
+        elif ch == "\\":
+            i += 1
+        elif ch in ";&|()\n`":
+            spans.append((start, i))
+            start = i + 1
+        i += 1
+    spans.append((start, n))
+    for a, b in spans:
+        words = re.findall(r"[^\s]+", cmd[a:b])
+        head = ""
+        for w in words:
+            w = w.strip("'\"")
+            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", w) or w in _PREFIX_WORDS or w.startswith("-"):
+                continue
+            head = w.rsplit("/", 1)[-1]
+            break
+        for k in range(a, min(b + 1, n)):
+            heads[k] = head
+    return heads
+
+
+def rewrite_server_path(cmd: str, sv: str, lv: str) -> str:
+    """onpc: the server path sv → this computer's lv in a command, but never where it names the server itself:
+    after ":" or "@" (a remote URL user@host:port:/path, scp host:/path, mutagen's beta) and anywhere inside an
+    ssh command (its arguments run on the server). Only whole path parts: /home/esi/shop2 is not /home/esi/shop."""
+    if not sv or sv == lv or sv not in cmd:
+        return cmd
+    heads, out, i = _cmd_heads(cmd), [], 0
+    for m in re.finditer(re.escape(sv) + r"(?=$|[/\s'\";&|)`:]|\\)", cmd):
+        a = m.start()
+        prev = cmd[a - 1] if a else ""
+        if prev in (":", "@") or (prev and (prev.isalnum() or prev in "._-~")) or heads[a] in REMOTE_SHELL_CMDS:
+            continue
+        out.append(cmd[i:a])
+        out.append(lv)
+        i = m.end()
+    out.append(cmd[i:])
+    return "".join(out)
 
 
 def pc_decide(c: dict, project: str, cmd: str, hour: dict, now: float):
@@ -8790,6 +9374,72 @@ class PcHub:
                 except OSError:
                     pass
 
+    def serve_agent(self, h):
+        """POST /pc/agent {project, agent, mode, model, resume, ticket} from onpc --agent: the web version's chat
+        with an AI agent here. Only agents set up on THIS computer (the server names one, never a command),
+        only with a one-time ticket of this computer's MFA unlock. Then stream-json lines both ways."""
+        c = self.cfg()
+        if self.app.web or not c["on"]:
+            return h._json(403, {"error": "this computer is not connected"})
+        if not hmac.compare_digest((h.headers.get("X-PC") or "").encode(), c["secret"].encode()):
+            return h._json(403, {"error": "this computer does not know this server user"})
+        b = h._body()
+        cwd = os.path.expanduser("~")
+        if b.get("project"):
+            p = next((x for x in self.app.projects() if x["name"] == b.get("project") and x.get("localExists")), None)
+            if not p:
+                return h._json(404, {"error": "this project is not on " + c["name"]})
+            cwd = p["local"]
+        a = next((x for x in self.app.agents_list()["agents"] if x["id"] == b.get("agent") and x.get("on")), None)
+        if not a:
+            return h._json(404, {"error": f"{b.get('agent') or 'this agent'} is not set up on {c['name']} (Settings → AI)"})
+        u = self.take_ticket(b.get("ticket"), b.get("project") or "")
+        if not u:
+            self.audit("agent-refused", f"{a['name']} without an unlock" + (" in " + b["project"] if b.get("project") else ""))
+            return h._json(403, {"error": f"unlock {c['name']} with your MFA code first (Computers in the web version)"})
+        argv = agent_argv(a, cwd, b.get("mode"), b.get("model"), b.get("resume"))
+        try:
+            proc = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                    env=dict(os.environ, PATH=tool_path()), start_new_session=True)
+        except OSError as e:
+            return h._json(500, {"error": f"could not start {a['name']}: {e}"})
+        self.audit("agent", f"{a['name']} chat in " + (b.get("project") or "home"), u["by"])
+        h.send_response(200)
+        h.send_header("Connection", "close")
+        h.end_headers()
+        h.wfile.flush()
+        h.close_connection = True
+
+        def up():
+            for line in proc.stdout:
+                try:
+                    h.wfile.write(line)
+                    h.wfile.flush()
+                    self.meter[1] += len(line)
+                except OSError:
+                    break
+            try:
+                h.connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        threading.Thread(target=up, daemon=True).start()
+        try:
+            for line in h.rfile:
+                self.meter[0] += len(line)
+                proc.stdin.write(line)
+                proc.stdin.flush()
+        except (OSError, ValueError):
+            pass
+        finally:
+            if proc.poll() is None:
+                pc_kill(proc)
+            for f in (proc.stdin, proc.stdout):
+                try:
+                    f.close()
+                except (OSError, ValueError):
+                    pass
+            self.audit("agent-end", f"{a['name']} chat closed in " + (b.get("project") or "home"), u["by"])
+
     def serve_remote(self, h):
         """POST /pc/remote {op: asks | answer} from PC_BRIDGE_PY: the web version / the phone."""
         c = self.cfg()
@@ -8802,6 +9452,8 @@ class PcHub:
         u = self.unlocked(toks.get(c["id"]))          # this computer's MFA unlock from that web workspace
         if b.get("op") == "asks":
             return h._json(200, {"asks": self.pending()["asks"], "bg": self.bg_list()})
+        if b.get("op") == "agents":                # names / models only: the commands never leave this computer
+            return h._json(200, {"agents": [agent_public(a) for a in self.app.agents_list()["agents"] if a.get("on")]})
         if b.get("op") == "unlock":
             try:
                 return h._json(200, self.unlock(b.get("code"), str(b.get("by") or "web")))
@@ -8929,8 +9581,9 @@ class PcHub:
             lroot = project["local"].replace("\\", "/") if IS_WIN else project["local"]
             if b.get("rewrite") is not False:      # onpc with SIMAB_NO_REWRITE=1: the command as it was typed
                 for sv in {root, (self.home + project["remote"][1:]) if self.home and project["remote"].startswith("~/") else ""} - {""}:
-                    if sv in cmd and sv != lroot:
-                        cmd = cmd.replace(sv, lroot)
+                    new = rewrite_server_path(cmd, sv, lroot)   # not inside a remote URL or an ssh command
+                    if new != cmd:
+                        cmd = new
                         rewrote.append((sv, lroot))
                 paths = [(project["local"].encode(), root.encode()), (lroot.encode(), root.encode())]
             if c.get("mode") == "chat" and (project.get("localOnly") or project["name"] in (c.get("trusted") or [])):
@@ -10615,6 +11268,7 @@ class App:
         self._restored.set()
         self._live_saved = False
         self.copies = {}              # project -> FastCopy (Add project with parallel copies)
+        self.sync_recent = {}         # project -> deque of {t, dir, path, size}: what the Sync activity window saw
         self._share_lock = threading.Lock()
         self._share_kick = threading.Event()     # a tab opened / closed: share now
         self._share_stop = False
@@ -10629,7 +11283,8 @@ class App:
         self.pc = PcHub(self)                    # builds on this computer (onpc)
         self.guard = SyncGuard(self.store.path.parent, settings=lambda: self.store.settings, conf=lambda: self.conf,
                                activity=lambda k, n, t: self.activity.add(k, n, t), changed=self.invalidate,
-                               busy=lambda n: bool(self.copies.get(n) and not self.copies[n].done))
+                               busy=lambda n: n in self.reshaping or bool(self.copies.get(n) and not self.copies[n].done))
+        self.reshaping = set()                   # sessions being recreated (Not synced list / winner round)
         self._pc_unlock = {}                     # web: computer id -> (MFA unlock token, until) — memory only
 
     @property
@@ -10649,7 +11304,13 @@ class App:
             if al:                      # paused by the sync guard: shown under the project, Resume anyway asks first
                 x["sync"].update(guard={"kind": al.get("kind"), "reason": al.get("reason"), "t": al.get("t")},
                                  state="err", label="Paused: check")
-        have = {x["name"] for x in p} | {x.get("remote") for x in p if x.get("remote")}
+            si = None if self.web or not x.get("sync") else self._shared_ignores.get(layout_key(x.get("remote")))
+            if si is not None and sorted(si) != sorted((x["sync"] or {}).get("ignores") or []):
+                x["sync"]["sharedIgnores"] = si     # my other computers skip other things: offered, never applied by itself
+            pl = None if self.web or not x.get("sync") else self.guard.paused_long(x["name"])
+            if pl:                      # paused for longer than guardPausedMin: the window keeps telling
+                x["sync"]["pausedSince"] = pl
+        have ={x["name"] for x in p} | {x.get("remote") for x in p if x.get("remote")}
         hidden = set(self.store.db.get("hiddenShared", []) or [])      # shared projects removed from this device's list
         for sp in self._share_projects:
             sp = dict(sp)
@@ -10716,12 +11377,17 @@ class App:
                 me = str(self.pc.cfg().get("id") or "")
             except Exception:
                 me = ""
-        by_key = {}
+        by_key, work = {}, {}
         for sp in self._share_projects:
             k, pc = layout_key(sp.get("remote")), str(sp.get("pc") or "")
             if k and pc and sp.get("here", True) is not False:
                 by_key.setdefault(k, []).append(pc)
+            g = sp.get("git") if isinstance(sp.get("git"), dict) else {}
+            if k and (g.get("changes") or g.get("ahead")):      # work another computer has not pushed yet
+                work.setdefault(k, []).append({"name": str(sp.get("sharedFrom") or "Computer"),
+                                               "changes": int(g.get("changes") or 0), "ahead": int(g.get("ahead") or 0)})
         for x in ps:
+            x["elsewhereWork"] = work.get(layout_key(x.get("remote")), [])
             if x.get("localOnly"):
                 x["pcs"] = [x["localOnly"]]
                 continue
@@ -10891,6 +11557,14 @@ class App:
             if not self.web:              # its own run commands: the web shows them and runs them here / on the server
                 rec["pc"], rec["commands"] = pc_id, share_run_commands(p)
                 rec["here"] = bool(p.get("localExists"))      # its files are on this computer (synced / Local only)
+                g = (getattr(self, "_git_sum", {}) or {}).get(p.get("name")) or {}
+                if g.get("changes") or g.get("ahead"):     # work not pushed: the other computers show ⚒↑
+                    rec["git"] = {"changes": int(g.get("changes") or 0), "ahead": int(g.get("ahead") or 0)}
+                y = p.get("sync") or {}
+                if y:                     # its sync with the server, for the other devices' Sync window
+                    rec["sync"] = {"state": y.get("state") or "", "label": y.get("label") or "",
+                                   "conflicts": int(y.get("conflicts") or 0), "paused": bool(y.get("paused")),
+                                   "guard": bool(y.get("guard"))}
             out.append(rec)
         return out[:300]
 
@@ -10961,6 +11635,8 @@ class App:
                 seen = {k for k in mine if k in (res.get("tabs") or {})}      # the rest is added next round
             # projects of the other devices
             me, others = self.device_id(), []
+            self._share_devs = {k: {"name": str(v.get("name") or "")[:40], "at": float(v.get("at") or 0)}
+                                for k, v in (res.get("devices") or {}).items() if isinstance(v, dict)}
             for dev_id, dev in (res.get("devices") or {}).items():
                 if dev_id == me or not isinstance(dev, dict):
                     continue
@@ -10970,6 +11646,10 @@ class App:
             if others != self._share_projects:
                 self._share_projects = others
                 self._projects_cache = (0.0, [])
+                try:
+                    self.adopt_from_others()
+                except Exception as e:  # noqa: BLE001 — a share round must go on
+                    log_line(f"adopt from other computers: {e}")
             with self._layout_lock:
                 busy = bool(self._layout_out)       # changed here meanwhile: the next round brings it back
             if not busy:
@@ -11149,10 +11829,51 @@ class App:
             self._projects_cache = (0.0, [])
         return changed
 
+    def history_push(self, read=False, force=False) -> dict:
+        """Put my newest History rows on the server (only when they changed, or `force`); with `read`, answer the
+        other devices' rows. {} when sharing is off or the server cannot be reached."""
+        if not self.share_on():
+            return {}
+        rows = self.activity.list(2000)
+        sig = (rows[0]["id"], len(rows)) if rows else (0, 0)
+        op = {"device": self.device_id(), "name": self.device_name(), "web": bool(self.web), "read": bool(read)}
+        if force or sig != getattr(self, "_history_sig", None):
+            op["items"] = rows
+        if "items" not in op and not read:
+            return {}
+        try:
+            res = remote_python(self.conf, HISTORY_PY, [], stdin=json.dumps(op).encode(),
+                                multiplex=bool(self.store.settings.get("sshMultiplex")), timeout=30)
+        except Exception as e:
+            log_line(f"history share: {e}")
+            return {}
+        if "items" in op:
+            self._history_sig = sig
+        return res if isinstance(res, dict) else {}
+
+    def history_all(self, limit=2000) -> list:
+        """My History rows (`from` = here) + the other devices' ones from the server, newest first. Each row of
+        another device has `from` = {id, name, web} and `id` = "<device>:<id>" (removed only there)."""
+        mine = self.activity.list(limit)
+        for it in mine:
+            it["from"] = {"here": True, "name": self.device_name(), "web": bool(self.web)}
+        res = self.history_push(read=True)
+        out = list(mine)
+        for dev, rec in sorted((res.get("devices") or {}).items()):
+            if not isinstance(rec, dict):
+                continue
+            src = {"id": dev, "name": rec.get("name") or "Computer", "web": bool(rec.get("web"))}
+            for it in rec.get("items") or []:
+                if isinstance(it, dict) and it.get("kind") and isinstance(it.get("t"), (int, float)):
+                    out.append(dict(it, id=f"{dev}:{it.get('id')}", **{"from": src}))
+        out.sort(key=lambda x: -float(x.get("t") or 0))
+        return out[:max(1, min(int(limit) * 2, 10000))]
+
     def share_loop(self):
         while not self._share_stop:
             try:
                 self.share_sync()
+                self.history_push()
             except Exception as e:                     # never let the loop die
                 log_line(f"share: {e}")
             busy = time.time() - self.last_visible < 120
@@ -11194,6 +11915,43 @@ class App:
     # Settings → Copy from another computer: a new computer takes another one's starter messages, names,
     # colours and run commands (from its devices.json snapshot), per project folder
     COPY_KINDS = ("starter", "title", "color", "commands")
+
+    def adopt_from_others(self) -> dict:
+        """A project new on this computer takes its run commands from my other computers once (the starter
+        message, name and colour already follow every device). Only when it has no commands of its own here; after
+        that never again (the user may have removed them on purpose). → {project: commands added}."""
+        done = {}
+        for p in self.projects(max_age=10):
+            n, key = p.get("name"), layout_key(p.get("remote"))
+            if p.get("source") == "shared" or not key:
+                continue
+            with self.store.lock:
+                rec = self.store.data["projects"].get(n) or {}
+                if rec.get("adopted"):
+                    continue
+            src = next((sp for sp in self._share_projects if layout_key(sp.get("remote")) == key
+                        and isinstance(sp.get("commands"), list) and sp["commands"]), None)
+            if not src:
+                continue
+            own = [c for c in (p.get("commands") or []) if isinstance(c, dict) and not c.get("shared")]
+            if not own:
+                have = {(c.get("cmd"), c.get("cwd") or "") for c in p.get("commands") or [] if isinstance(c, dict)}
+                add = [{k: c.get(k) for k in ("name", "cmd", "cwd", "where") if c.get(k)}
+                       for c in src["commands"] if isinstance(c, dict) and c.get("cmd") and (c.get("cmd"), c.get("cwd") or "") not in have]
+                if add:
+                    try:
+                        self.store.set_commands(n, add)
+                    except ApiError:
+                        add = []
+                if add:
+                    done[n] = len(add)
+                    self.activity.add("copy", n, f"{len(add)} run command(s) from {src.get('sharedFrom') or 'another computer'}")
+            with self.store.lock:
+                self.store.data["projects"].setdefault(n, {})["adopted"] = True
+                self.store.save()
+        if done:
+            self.invalidate()
+        return done
 
     def copy_sources(self) -> list:
         mine = {}
@@ -11337,9 +12095,19 @@ class App:
                 self.sessions[sid] = w
             self._remember()
             return w.info()
+        if body.get("kind") == "chat" and body.get("agent"):
+            return self._agent_chat(sid, body)
         if body.get("kind") == "chat":
             built = build_chat(body, self.conf, self.store, self.projects(max_age=10),
                                prefer="" if self.web else self.pc.cfg()["id"])
+            adopt = body.get("adopt")
+            if built["resume"] and isinstance(adopt, str) and re.fullmatch(r"-[A-Za-z0-9-]{1,250}", adopt) \
+                    and UUID_RE.fullmatch(built["resume"]):
+                try:          # another computer's (or the shared folder's) conversation: a copy here, then resume
+                    remote_python(built["conf"], ADOPT_PY, [claude_project_dir(built["rpath"]), built["resume"], adopt],
+                                  multiplex=bool(self.store.settings.get("sshMultiplex")))
+                except ApiError as e:
+                    log_line(f"adopt {built['resume']}: {e.message}")
             if built["resume"]:
                 try:
                     built["history"] = remote_python(built["conf"], REMOTE_HISTORY_PY,
@@ -11642,18 +12410,30 @@ class App:
         self.activity.add("move", name, "moved folders" + (" → " + local if local else "") + (" | server → " + remote if remote else ""))
         return {"ok": True, "output": out[-1500:]}
 
-    def _copy_of_other(self, remote: str) -> bool:
-        """Another computer of mine already syncs this server folder (its devices.json snapshot says `here`)."""
+    def _copy_of_other(self, remote: str, online_only=False) -> bool:
+        """Another computer of mine already syncs this server folder (its devices.json snapshot says `here`);
+        `online_only`: and it is connected now (seen in the last 3 minutes)."""
         k = layout_key(remote)
-        return bool(k) and any(sp.get("here") and layout_key(sp.get("remote")) == k for sp in self._share_projects)
+        devs, now = getattr(self, "_share_devs", {}) or {}, time.time()
+        return bool(k) and any(sp.get("here") and layout_key(sp.get("remote")) == k and
+                               (not online_only or now - float((devs.get(sp.get("sharedDev") or "") or {}).get("at") or 0) < 180)
+                               for sp in self._share_projects)
 
-    def _make_copy(self, conf, base: str, reuse=False) -> str:
+    def own_copy_mode(self, body: dict = None) -> str:
+        """auto (default): own copy only when the other computer is on now · always · never.
+        Older settings: True → auto, False → never."""
+        v = (body or {}).get("ownCopy", self.store.settings.get("ownCopy", "auto"))
+        return "never" if v is False else v if v in ("always", "never") else "auto"
+
+    def _make_copy(self, conf, base: str, reuse=False, ignores=()) -> tuple:
+        """-> (copy folder, paths left out because the server user cannot read them, e.g. docker/data/main-db)."""
         new = base.rstrip("/") + "@" + copy_suffix(self.device_name())
-        r = remote_python(conf, OWN_COPY_PY, ["make", base, new], multiplex=bool(self.store.settings.get("sshMultiplex")), timeout=900)
+        r = remote_python(conf, OWN_COPY_PY, ["make", base, new, ",".join(ignores)],
+                          multiplex=bool(self.store.settings.get("sshMultiplex")), timeout=900)
         err = (r or {}).get("error") if isinstance(r, dict) else "no answer from the server"
         if err and not (reuse and "already exists" in err):
             raise ApiError(400, err)
-        return new
+        return new, [str(x) for x in ((r or {}).get("skipped") or [])] if isinstance(r, dict) else []
 
     def own_copy(self, name: str, on: bool) -> dict:
         """on: this computer syncs its own server copy <folder>@<computer>, the other computers keep theirs;
@@ -11665,7 +12445,8 @@ class App:
         if on:
             if base:
                 raise ApiError(400, "this computer already has its own copy")
-            target = self._make_copy(conf, remote)
+            sess = next((x for x in mutagen_sessions() if x.get("name") == name), None) or {}
+            target, _ = self._make_copy(conf, remote, ignores=(sess.get("configuration") or {}).get("ignores") or ())
         else:
             if not base:
                 raise ApiError(400, "this project already uses the shared folder")
@@ -11746,22 +12527,43 @@ class App:
                 return r
         raise ApiError(400, err or "the project folder is not here")
 
-    def set_ignores(self, name: str, ignores, delete=None) -> dict:
-        """What is never synced for a project (Mutagen ignore patterns); the sync is recreated.
+    def set_ignores(self, name: str, ignores, delete=None, winner: str = "", force: bool = False) -> dict:
+        """What is never synced for a project (Mutagen ignore patterns); the sync is recreated, safely:
+        1) the guard leaves the session alone (busy); 2) the script syncs what is
+        pending, recreates the session with the new list (winner local|server: a first two-way-resolved round
+        where that side wins every conflict, then two-way-safe again); 3) the guard's file counts start again
+        from the new session (files that left it are not deleted files); 4) it syncs on.
         delete = {"server": [paths], "local": [paths]}: copies of newly added patterns to remove
         afterwards (only after the new sync ignores them, so the deletion is not synced over)."""
         p = self._synced(name)
         out = self._clean_ignores(ignores)
+        if winner not in ("", "local", "server"):
+            raise ApiError(400, "winner: local or server")
         delete = delete if isinstance(delete, dict) else {}
-        cur = []
-        if delete:
-            cur = (self._session(name).get("configuration") or {}).get("ignores") or []
+        try:
+            sess = self._session(name)
+        except ApiError:
+            sess = {}
+        cur = (sess.get("configuration") or {}).get("ignores") or []
         added = [x for x in out if x not in cur]
-        code, text = self.run_script(["ignore", name, ",".join(out)], timeout=900)
-        self.invalidate()
-        if code != 0:
-            raise ApiError(400, self.script_error(text, "could not change what is not synced"))
-        self.activity.add("sync-ignores", name, "not synced: " + (", ".join(out) or "nothing"))
+        if out == list(cur) and not winner and not force:
+            return {"ok": True, "ignores": out, "deleted": {}, "unchanged": True}
+        self.reshaping.add(name)
+        try:
+            args = ["ignore", name, ",".join(out)] + (["--winner", winner] if winner else []) + (["--force"] if force else [])
+            code, text = self.run_script(args, timeout=3600 if winner else 900)
+            self.invalidate()
+            if code != 0:
+                raise ApiError(400, self.script_error(text, "could not change what is not synced"))
+            new = next((x for x in mutagen_sessions(timeout=60, fresh=True) if x.get("name") == name), None)
+            with self.guard.lock:
+                if new is not None:
+                    self.guard.root(name)["sig"] = str(new.get("identifier") or "") + "|" + "\n".join(self.guard._ignores(new))
+            self.guard.rebase(name, "new Not synced list" + (f" ({winner} won the first round)" if winner else ""))
+        finally:
+            self.reshaping.discard(name)
+        self.activity.add("sync-ignores", name, "not synced: " + (", ".join(out) or "nothing")
+                          + (f" — {'this computer' if winner == 'local' else 'the server'} won every conflict" if winner else ""))
         self.layout_changed(ignores=(name, out))
         res = {"ok": True, "ignores": out, "deleted": {}}
         for w in ("server", "local"):
@@ -11940,6 +12742,7 @@ class App:
         if mode not in ("download", "upload"):
             raise ApiError(400, "mode must be download or upload")
         name = clean_str(body.get("name"), 64, "name")
+        skipped = []
         if name and not valid_name(name):
             raise ApiError(400, "use only letters, digits, ., - and _ in the name")
         local = clean_str(body.get("local"), 1000, "local folder")
@@ -11949,12 +12752,16 @@ class App:
         if mode == "download":
             if not remote:
                 raise ApiError(400, "pick a server folder")
-            if (body.get("ownCopy", self.store.settings.get("ownCopy", True)) and not copy_base(remote)
-                    and self._copy_of_other(remote)):
-                remote = self._make_copy(self.conf, remote, reuse=True)      # another computer syncs it: own copy
+            mode_c = self.own_copy_mode(body)
+            if (mode_c != "never" and not copy_base(remote)
+                    and self._copy_of_other(remote, online_only=mode_c == "auto")):
+                remote, skipped = self._make_copy(self.conf, remote, reuse=True,   # another computer syncs it: own copy
+                                                  ignores=self._clean_ignores(body.get("ignores")) if body.get("ignores") is not None else default_ignores())
             argv += ["add-server", remote, "--yes", "--no-wait", "--git", git]
             if local:
                 argv += ["--local", os.path.abspath(os.path.expanduser(local))]
+            if body.get("merge") is True:
+                argv += ["--merge"]                     # the local folder already has files: merge them
         else:
             if not local:
                 raise ApiError(400, "pick a folder on this machine")
@@ -11967,7 +12774,9 @@ class App:
         if name:
             argv += ["--name", name]
         ignores = self._clean_ignores(body.get("ignores")) if body.get("ignores") is not None else default_ignores()
-        if body.get("ignores") is not None:
+        if skipped:                          # unreadable on the server (a database folder): never synced
+            ignores = ignores + ["/" + x for x in skipped if "/" + x not in ignores]
+        if body.get("ignores") is not None or skipped:
             argv += ["--ignores", ",".join(ignores)]
         try:
             streams = max(0, min(int(body.get("streams") or 0), COPY_MAX_STREAMS))
@@ -12187,6 +12996,92 @@ class App:
         k = entry.get("kind")
         return {0: "folder", 1: "file", 2: "link", "directory": "folder"}.get(k, str(k or "?"))
 
+    def sync_computers(self, name: str) -> dict:
+        """Sync window, Computers tab: the shared server folder and each computer's own copy of this project —
+        which device works there, when it was last seen, its sync, and the git state of every repo."""
+        p = next((x for x in self.projects(max_age=10) if x["name"] == name), None)
+        if not p or not p.get("remote"):
+            raise ApiError(404, "project or its server folder not found")
+        rpath = p["remote"].rstrip("/")
+        base = copy_base(rpath) or rpath
+        res = remote_python(self._project_conf(p), COPIES_PY, [base],
+                            multiplex=bool(self.store.settings.get("sshMultiplex")), timeout=60)
+        if not isinstance(res, dict):
+            raise ApiError(502, "cannot read the folders on the server")
+        full_base = str(res.get("base") or "")
+        devs, now = getattr(self, "_share_devs", {}) or {}, time.time()
+
+        def same(a, b):          # ~/x and /home/u/x are the same folder
+            return home_rel(a) == home_rel(b)
+        out = []
+        for f in res.get("folders") or []:
+            if not isinstance(f, dict):
+                continue
+            folder = base if not f.get("copy") else base + "@" + f["copy"]
+            who = []
+            if same(folder, rpath):
+                who.append({"name": self.device_name(), "here": True, "web": bool(self.web), "online": True,
+                            "sync": (p.get("sync") or None) and {k: (p["sync"] or {}).get(k) for k in ("state", "label", "conflicts", "paused")}})
+            for sp in getattr(self, "_share_projects", []) or []:
+                if not same(sp.get("remote") or "", folder) or sp.get("sharedDev") == self.device_id():
+                    continue
+                d = devs.get(sp.get("sharedDev") or "") or {}
+                if any(w.get("dev") == sp.get("sharedDev") for w in who):
+                    continue
+                who.append({"name": sp.get("sharedFrom") or d.get("name") or "Computer", "dev": sp.get("sharedDev") or "",
+                            "web": (sp.get("sharedFrom") or "") == "Web", "seen": d.get("at") or 0,
+                            "online": bool(d.get("at")) and now - float(d["at"]) < 180, "sync": sp.get("sync") or None,
+                            "here": False})
+            out.append({"folder": folder, "full": f.get("folder") or "", "copy": f.get("copy") or "",
+                        "mine": same(folder, rpath), "who": who, "repos": f.get("repos") or []})
+        out.sort(key=lambda r: (not r["mine"], r["copy"] == "", r["copy"]))
+        return {"base": base, "fullBase": full_base, "here": rpath, "folders": out}
+
+    def sync_bring(self, name: str, src: str, dst: str) -> dict:
+        """Computers tab: one copy's committed work to another (copy "" = shared folder, else the computer part)."""
+        p = next((x for x in self.projects(max_age=10) if x["name"] == name), None)
+        if not p or not p.get("remote"):
+            raise ApiError(404, "project or its server folder not found")
+        for c in (src, dst):
+            if not isinstance(c, str) or (c and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", c)):
+                raise ApiError(400, "which copy?")
+        if src == dst:
+            raise ApiError(400, "the same copy")
+        rpath = p["remote"].rstrip("/")
+        res = remote_python(self._project_conf(p), BRING_PY, [copy_base(rpath) or rpath, src, dst],
+                            multiplex=bool(self.store.settings.get("sshMultiplex")), timeout=300)
+        if not isinstance(res, dict) or res.get("error"):
+            raise ApiError(409, (res or {}).get("error") or "could not do it on the server")
+        ok = [r for r in res.get("repos") or [] if r.get("ok")]
+        self.activity.add("git-bring", name, f"{src or 'shared'} → {dst or 'shared'}: {len(ok)} of {len(res.get('repos') or [])} repos")
+        return res
+
+    STALE_COPY_DAYS = 30
+
+    def sync_remove_copy(self, name: str, copy: str) -> dict:
+        """Computers tab: put aside an old computer's own copy — nobody working there for 30 days (or ever seen),
+        everything in it committed and pushed. Never this computer's own folder."""
+        if not isinstance(copy, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", copy):
+            raise ApiError(400, "which copy?")
+        st = self.sync_computers(name)
+        f = next((x for x in st["folders"] if x["copy"] == copy), None)
+        if not f:
+            raise ApiError(404, "no such copy on the server")
+        if f["mine"]:
+            raise ApiError(400, "this computer works in that copy")
+        recent = [w for w in f["who"] if w.get("online") or time.time() - float(w.get("seen") or 0) < self.STALE_COPY_DAYS * 86400]
+        if recent:
+            raise ApiError(409, f"{recent[0].get('name') or 'a computer'} still works in it (seen in the last {self.STALE_COPY_DAYS} days)")
+        p = next((x for x in self.projects(max_age=10) if x["name"] == name), None)
+        res = remote_python(self._project_conf(p), OWN_COPY_PY, ["trash", st["base"], f["folder"]],
+                            multiplex=bool(self.store.settings.get("sshMultiplex")), timeout=300)
+        if not isinstance(res, dict) or res.get("error"):
+            raise ApiError(409, (res or {}).get("error") or "could not do it on the server")
+        if not res.get("ok"):
+            raise ApiError(409, "Not yet — " + "; ".join(res.get("why") or []))
+        self.activity.add("own-copy-removed", name, f"{f['folder']} put aside in {res.get('to')}")
+        return res
+
     def sync_details(self, name: str) -> dict:
         x = self._session(name)
         a, b = _endpoint(x.get("alpha")), _endpoint(x.get("beta"))
@@ -12211,7 +13106,41 @@ class App:
                 "error": x.get("lastError") or "", "cycles": int(x.get("successfulCycles") or 0),
                 "ignores": cfg.get("ignores") or [], "defaultIgnores": default_ignores(), "git": str(cfg.get("ignoreVCSMode") or "default") not in ("ignore", "1"),
                 "mode": cfg.get("synchronizationMode") or "", "conflictMode": cfg.get("conflictResolutionMode") or "",
-                "progress": sync_progress(x), "conflicts": conflicts}
+                "progress": sync_progress(x), "conflicts": conflicts,
+                # Mutagen sends at most a few conflicts in its JSON; the rest is only a count (the "+51 more" of its
+                # text). The window lists the ones sent and offers "this computer / the server wins all" for the rest
+                "moreConflicts": excluded_conflicts(x),
+                "sharedIgnores": self._shared_ignores.get(layout_key(next((q.get("remote") for q in self.projects(max_age=10) if q.get("name") == name), "")))}
+
+    def sync_activity(self, name: str) -> dict:
+        """Live: what is coming to this computer and going to the server now, and the last files seen
+        (polled every second while the Sync activity window is open)."""
+        rec = self.sync_recent.setdefault(name, collections.deque(maxlen=ACTIVITY_MAX))
+        job = self.copies.get(name)
+        if job and not job.done:
+            items = list(job.recent)
+            return {"name": name, "status": "First copy over %d connections" % job.streams, "progress": job.progress(),
+                    "now": [{"dir": d, "path": pth} for _, d, pth in items[-job.streams:]][::-1],
+                    "recent": [{"t": t, "dir": d, "path": pth} for t, d, pth in items[::-1][:100]], "problems": []}
+        x = mutagen_session_now(name)
+        if x is None:
+            raise ApiError(404, "this project is not synced")
+        now = staging_now(x)
+        for n in now:
+            if n["path"] and not (rec and rec[-1]["path"] == n["path"] and rec[-1]["dir"] == n["dir"]):
+                rec.append({"t": time.time(), "dir": n["dir"], "path": n["path"], "size": n["size"]})
+            elif rec and n["path"]:
+                rec[-1]["size"] = n["size"]
+        probs = []
+        for k in ("alpha", "beta"):
+            v = x.get(k) if isinstance(x.get(k), dict) else {}
+            where = "this computer" if not _endpoint(v).get("host") else "server"
+            for pr in (v.get("scanProblems") or []) + (v.get("transitionProblems") or []):
+                probs.append({"where": where, "path": pr.get("path", ""), "error": pr.get("error", "")})
+        cls, label = sync_state(x.get("status") or "", bool(x.get("paused")))
+        return {"name": name, "status": label, "state": cls, "progress": sync_progress(x), "now": now,
+                "recent": list(rec)[::-1][:100], "problems": probs[:50], "error": x.get("lastError") or "",
+                "conflicts": len(x.get("conflicts") or []) + excluded_conflicts(x)}
 
     def resolve_conflict(self, name: str, path: str, keep: str) -> dict:
         """Make both sides equal: copy the chosen side's version over the other (or delete it there)."""
@@ -12557,7 +13486,8 @@ class App:
         ep = (p or {}).get("endpoint") or {}
         conf = conf.with_endpoint(ep.get("user"), ep.get("host"), ep.get("port"))
         rpath = (p or {}).get("remote") or f"/home/{conf.user}"
-        out = remote_python(conf, REMOTE_LIST_PY, [claude_project_dir(rpath)],
+        base = (copy_base(rpath) or rpath) if p else ""
+        out = remote_python(conf, REMOTE_LIST_PY, [claude_project_dir(rpath)] + ([base] if base else []),
                             multiplex=bool(self.store.settings.get("sshMultiplex")))
         return out if isinstance(out, list) else []
 
@@ -12703,7 +13633,7 @@ class App:
                 body["watch"] = True
             elif sp.get("relay"):
                 body["relay"] = sp["relay"]
-            for k in ("mode", "model", "effort", "named"):
+            for k in ("mode", "model", "effort", "named", "agent", "agentName", "dev"):
                 if sp.get(k):
                     body[k] = sp[k]
         info = self._create_session(body, sid=sid, ready=True)
@@ -13091,6 +14021,11 @@ class App:
             miss = [x["name"] for x in pr.get("items", []) if not x["ok"]]
             items.append({"id": "tools", "ok": not miss, "title": "Tools on this computer",
                           "detail": "all there" if not miss else "missing: " + ", ".join(miss), "fix": "tools"})
+            gi = git_identity()
+            items.append({"id": "git-identity", "ok": bool(gi["name"] and gi["email"]), "title": "Git name and email on this computer",
+                          "detail": f"{gi['name']} <{gi['email']}>" if gi["name"] and gi["email"] else
+                          "not set — commits here (a deploy script, Claude) fail with 'Please tell me who you are'",
+                          "fix": "" if gi["name"] and gi["email"] else "git-identity", "name": gi["name"], "email": gi["email"]})
             c = self.pc.cfg()
             items.append({"id": "computer", "ok": c["on"] and self.pc.state == "connected", "optional": True, "title": "This computer in Computers",
                           "detail": "connected" if c["on"] and self.pc.state == "connected" else (self.pc.error or "not connected") if c["on"] else
@@ -13102,6 +14037,22 @@ class App:
                                  "missing — ask the server's admin: sudo apt install sshfs") + ("" if srv.get("fuse", True) else " · /dev/fuse missing"),
                       "fix": "sshfs" if fs == "apt" else ""})
         return {"items": items}
+
+    def set_git_identity(self, name, email) -> dict:
+        """Setup check: git config --global user.name / user.email on this computer."""
+        name, email = str(name or "").strip(), str(email or "").strip()
+        if not name or len(name) > 100 or any(ord(c) < 32 for c in name):
+            raise ApiError(400, "enter a name")
+        if not re.fullmatch(r"[^@\s<>]+@[^@\s<>]+", email) or len(email) > 200:
+            raise ApiError(400, "enter an email address")
+        exe = which("git")
+        if not exe:
+            raise ApiError(400, "git is not installed on this computer")
+        for k, v in (("user.name", name), ("user.email", email)):
+            r = subprocess.run([exe, "config", "--global", k, v], capture_output=True, text=True, timeout=20)
+            if r.returncode != 0:
+                raise ApiError(400, "git config: " + (r.stderr or "").strip()[-200:])
+        return {"ok": True, **git_identity()}
 
     def setup_fix_sshfs(self) -> dict:
         r = remote_python(self.conf, PC_MOUNT_PY, ["mount"], timeout=300, stdin=b'{"mounts": []}')
@@ -13133,6 +14084,120 @@ class App:
         with self.lock:
             body = dict(body, toks={k: v[0] for k, v in self._pc_unlock.items()})
         return remote_python(self.conf, PC_BRIDGE_PY, ["call", dev or ""], stdin=json.dumps(body).encode())
+
+    # ---- other AI agents (opencode, …): Settings → AI, and their chats
+    def _agent_chat(self, sid: str, body: dict) -> dict:
+        built = build_agent_chat(body, self)
+        c = ChatSession(sid, built, on_change=self._changed)
+        c.log = self.activity.add
+        aid = built["agent"]
+
+        def remember(project, mode=None, model=None, effort=None):
+            if mode is not None:
+                self.store.set_chat_prefs(project, mode=mode)
+                self.layout_changed(settings=("chatMode",))
+            if model is not None and not self.web:
+                self.agents_save({"op": "model", "id": aid, "model": model})
+        c.remember = remember
+        c.on_notify = self.push_notify
+        c.start()
+        self.activity.add("chat", built["spec"]["project"], c.title, session=built.get("resume") or "")
+        with self.lock:
+            self.sessions[sid] = c
+        self._remember()
+        return c.info()
+
+    def agents_list(self) -> dict:
+        """The agents of this computer: the ready-made list + the user's own, with what Connect found.
+        Web version: the ones set up on the connected computers (names and models only)."""
+        if self.web:
+            try:
+                r = remote_python(self.conf, PC_BRIDGE_PY, ["agents"])
+            except ApiError as e:
+                return {"agents": [], "error": e.message, "web": True}
+            return {"agents": (r or {}).get("agents") or [], "web": True}
+        saved = self.store.db.get("agents", {}) or {}
+        st = saved.get("state") if isinstance(saved.get("state"), dict) else {}
+        custom = [x for x in saved.get("custom") or [] if isinstance(x, dict) and AGENT_ID_RE.fullmatch(x.get("id") or "")]
+        out = []
+        for a in list(AGENT_PRESETS) + custom:
+            x = dict(a, custom=a in custom, on=False)
+            x.update({k: v for k, v in (st.get(a["id"]) or {}).items() if k in ("on", "models", "model", "agent", "version", "error", "checked")})
+            x["installed"] = bool(shutil.which(a["cmd"][0]))
+            x["command"] = " ".join(shlex.quote(y) for y in a["cmd"])
+            out.append(x)
+        return {"agents": out}
+
+    def agents_save(self, b: dict) -> dict:
+        if self.web:
+            raise ApiError(403, "set AI agents up in the app on that computer (Settings → AI)")
+        if not isinstance(b, dict):
+            raise ApiError(400, "bad request")
+        op, aid = b.get("op"), b.get("id")
+        with self.lock:
+            saved = self.store.db.get("agents", {}) or {}
+            st = dict(saved.get("state") or {})
+            custom = list(saved.get("custom") or [])
+            if op == "add":
+                name = clean_str(b.get("name"), 40, "name", required=True)
+                try:
+                    cmd = shlex.split(clean_str(b.get("cmd"), 300, "command", required=True), posix=not IS_WIN)
+                except ValueError:
+                    raise ApiError(400, "invalid command")
+                if not cmd:
+                    raise ApiError(400, "invalid command")
+                aid = re.sub(r"[^a-z0-9-]+", "-", name.lower()).strip("-")[:24] or "agent"
+                aid = aid if aid[0].isalpha() else "a-" + aid
+                known = {x["id"] for x in AGENT_PRESETS} | {x.get("id") for x in custom}
+                while aid in known or not AGENT_ID_RE.fullmatch(aid):
+                    aid = (aid[:20] + "-" + secrets.token_hex(2)) if len(aid) > 1 else "agent-" + secrets.token_hex(2)
+                custom.append({"id": aid, "name": name, "cmd": cmd})
+            elif op == "remove":
+                custom = [x for x in custom if x.get("id") != aid]
+                st.pop(aid, None)
+            elif op == "off":
+                st[aid] = dict(st.get(aid) or {}, on=False)
+            elif op == "model":
+                if not isinstance(b.get("model"), str) or not AGENT_MODEL_RE.fullmatch(b["model"]):
+                    raise ApiError(400, "invalid model")
+                st[aid] = dict(st.get(aid) or {}, model=b["model"])
+            elif op != "connect":
+                raise ApiError(400, "bad request")
+            self.store.db.put("agents", {"state": st, "custom": custom})
+        if op == "connect":
+            probe = self.agent_connect(aid)
+            return dict(self.agents_list(), probe=probe)
+        return self.agents_list()
+
+    def agent_connect(self, aid) -> dict:
+        """Connect: start the agent once (ACP initialize + a new session in the home folder) — does it work,
+        is it signed in, which models it has."""
+        a = next((x for x in self.agents_list()["agents"] if x["id"] == aid), None)
+        if not a:
+            raise ApiError(404, "no such agent")
+        home = os.path.expanduser("~")
+        argv = [sys.executable, "-I", str(HERE / "acp_bridge.py"), "--probe", "--cwd", home, "--name", a["name"], "--"] + list(a["cmd"])
+        try:
+            r = subprocess.run(argv, cwd=home, capture_output=True, timeout=180, env=dict(os.environ, PATH=tool_path()))
+            j = json.loads((r.stdout or b"{}").decode("utf-8", "replace").strip().splitlines()[-1] or "{}")
+        except (OSError, subprocess.TimeoutExpired, ValueError, IndexError) as e:
+            j = {"ok": False, "error": f"{a['name']} did not answer: {e}"}
+        if not isinstance(j, dict):
+            j = {"ok": False, "error": "no answer"}
+        with self.lock:
+            saved = self.store.db.get("agents", {}) or {}
+            st = dict(saved.get("state") or {})
+            x = dict(st.get(aid) or {}, on=bool(j.get("ok")), error=str(j.get("error") or "")[:500], checked=time.time())
+            if j.get("ok"):
+                x.update(models=[m for m in j.get("models") or [] if isinstance(m, dict)][:300], agent=j.get("agent") or "",
+                         version=j.get("version") or "")
+                if not x.get("model") and j.get("model"):
+                    x["model"] = j["model"]
+            st[aid] = x
+            self.store.db.put("agents", dict(saved, state=st))
+        if not j.get("ok") and a.get("login"):
+            j["login"] = a["login"]
+        return j
 
     def pc_ticket(self, project: str) -> str:
         """A one-time terminal ticket from an unlocked computer that has the project, else "" (onpc says why)."""
@@ -15501,6 +16566,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.app.pc.serve_probe(self)
             if method == "POST" and path == "/pc/guest":       # Share on your domain: someone asks to open a link
                 return self.app.pc.serve_guest(self)
+            if method == "POST" and path == "/pc/agent":       # a chat with an AI agent of this computer, from the web
+                return self.app.pc.serve_agent(self)
             if method == "POST" and path == "/pc/term":        # a terminal of this computer in the web version
                 return self.app.pc.serve_term(self)
             if method == "POST" and path == "/pc/remote":      # the web version / phone: questions and answers
@@ -15550,7 +16617,7 @@ class Handler(BaseHTTPRequestHandler):
         app = self.app
         parts = [urllib.parse.unquote(p) for p in path.split("/")[2:]]
         route = (method, parts[0] if parts else "")
-        if app.web and (route in WEB_BLOCKED or (route == ("GET", "sync") and parts[-1:] != ["details"])):
+        if app.web and (route in WEB_BLOCKED or (route == ("GET", "sync") and parts[-1:] not in (["details"], ["activity"], ["computers"]))):
             raise ApiError(403, "not available in the web version")
         if app.web and route == ("POST", "commands"):
             b = self._body()
@@ -15589,6 +16656,9 @@ class Handler(BaseHTTPRequestHandler):
             return r
         if route == ("GET", "setup-check"):
             return app.setup_check()
+        if route == ("POST", "setup-check") and parts[1:] == ["git"]:
+            b = self._body() or {}
+            return app.set_git_identity(b.get("name"), b.get("email"))
         if route == ("POST", "setup-check") and parts[1:] == ["sshfs"]:
             return app.setup_fix_sshfs()
         if parts[:1] == ["pc"]:
@@ -15748,6 +16818,10 @@ class Handler(BaseHTTPRequestHandler):
             return fs_change_call(app, fs_project(app, parts[1]), parts[2], self._body())
         if route == ("POST", "tts") and len(parts) == 1:
             return app.tts(self._body())
+        if route == ("GET", "agents") and len(parts) == 1:
+            return app.agents_list()
+        if route == ("POST", "agents") and len(parts) == 1:
+            return app.agents_save(self._body())
         if route == ("GET", "tasks") and len(parts) == 1:
             return app.tasks()
         if route == ("POST", "tasks") and len(parts) == 1:
@@ -15871,9 +16945,13 @@ class Handler(BaseHTTPRequestHandler):
             return app.git_sync(parts[1], self._body().get("on") is True)
         if route == ("GET", "sync") and len(parts) == 3 and parts[2] == "details":
             return app.sync_details(parts[1])
+        if route == ("GET", "sync") and len(parts) == 3 and parts[2] == "computers":
+            return app.sync_computers(parts[1])
+        if route == ("GET", "sync") and len(parts) == 3 and parts[2] == "activity":
+            return app.sync_activity(parts[1])
         if route == ("POST", "sync") and len(parts) == 3 and parts[2] == "ignores":
             b = self._body()
-            return app.set_ignores(parts[1], b.get("ignores"), b.get("delete"))
+            return app.set_ignores(parts[1], b.get("ignores"), b.get("delete"), str(b.get("winner") or ""), bool(b.get("force")))
         if route == ("POST", "sync") and len(parts) == 4 and parts[2] == "ignores" and parts[3] == "preview":
             return app.ignores_preview(parts[1], self._body().get("ignores"))
         if route == ("POST", "sync") and len(parts) == 4 and parts[2] == "ignores" and parts[3] == "gitignore":
@@ -15897,6 +16975,11 @@ class Handler(BaseHTTPRequestHandler):
         if route == ("POST", "move") and len(parts) == 2:
             b = self._body()
             return app.move_project(parts[1], b.get("local"), b.get("remote"))
+        if route == ("POST", "sync") and len(parts) == 3 and parts[2] == "remove-copy":
+            return app.sync_remove_copy(parts[1], self._body().get("copy"))
+        if route == ("POST", "sync") and len(parts) == 3 and parts[2] == "bring":
+            b = self._body()
+            return app.sync_bring(parts[1], b.get("from"), b.get("to"))
         if route == ("POST", "own-copy") and len(parts) == 2:
             return app.own_copy(parts[1], bool(self._body().get("on")))
         if route == ("POST", "uninstall"):
@@ -15933,12 +17016,16 @@ class Handler(BaseHTTPRequestHandler):
             return {"summary": app.git_summary((query.get("project") or [""])[0], (query.get("force") or ["0"])[0] == "1")}
         if route == ("GET", "activity"):
             lim = (query.get("limit") or ["500"])[0]
+            if (query.get("all") or [""])[0] == "1":
+                return {"items": app.history_all(int(lim) if lim.isdigit() else 2000)}
             return {"items": app.activity.list(int(lim) if lim.isdigit() else 500,
                                                (query.get("project") or [""])[0], (query.get("q") or [""])[0])}
         if route == ("POST", "activity-delete"):
             b = self._body()
-            return {"deleted": app.activity.delete(b.get("ids"), str(b.get("session") or ""), bool(b.get("clear")),
-                                                   str(b.get("project") or ""))}
+            n = app.activity.delete(b.get("ids"), str(b.get("session") or ""), bool(b.get("clear")),
+                                    str(b.get("project") or ""))
+            threading.Thread(target=app.history_push, daemon=True).start()    # the other devices see it gone too
+            return {"deleted": n}
         if route == ("GET", "chat-history") and len(parts) == 2:
             b = (query.get("before") or ["0"])[0]
             return app.chat_history_page(parts[1], int(b) if b.isdigit() else 0)

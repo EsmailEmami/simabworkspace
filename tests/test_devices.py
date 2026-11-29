@@ -92,6 +92,154 @@ class Devices(base.TmpHome):
         self.assertIn("'⚒ ' + pcName + ' · off'", src)              # computer off: shown, greyed out
         self.assertIn("!c.devName", src)                            # editor leaves another computer's alone
 
+    def test_history_of_the_other_computers_and_the_web_shows_up_with_where(self):
+        self.laptop.activity.add("prompt", "shop", "fix the cart", session="s1")
+        self.web.activity.add("run", "blog", "build", cmd="make")
+        self.laptop.history_push()
+        rows = self.web.history_all()
+        by = {r["text"]: r for r in rows}
+        self.assertEqual(set(by), {"fix the cart", "build"})
+        self.assertEqual(by["build"]["from"], {"here": True, "name": "Web", "web": True})
+        far = by["fix the cart"]["from"]
+        self.assertEqual((far["name"], far["web"]), (self.laptop.device_name(), False))
+        self.assertTrue(by["fix the cart"]["id"].startswith(self.laptop.device_id() + ":"))
+        # the laptop sees the web's row (the web pushed while reading); nothing new → nothing sent again
+        laptop_rows = {r["text"]: r["from"] for r in self.laptop.history_all()}
+        self.assertEqual(laptop_rows["build"]["name"], "Web")
+        self.assertTrue(laptop_rows["build"]["web"])
+        self.fake.calls.clear()
+        self.assertEqual(self.laptop.history_push(), {})
+        self.assertEqual(self.fake.calls, [])
+        # removed on the laptop → gone on the web too; another device's id is not removed here
+        self.laptop.activity.delete(session="s1")
+        self.laptop.history_push()
+        self.assertEqual([r["text"] for r in self.web.history_all()], ["build"])
+        self.assertEqual(self.web.activity.delete([by["fix the cart"]["id"]]), 0)
+        # sharing off: only mine
+        self.web.store.update_settings({"shareDevices": False})
+        self.assertEqual([r["text"] for r in self.web.history_all()], ["build"])
+        src = (Path(sw.__file__).parent / "static" / "app.js").read_text()
+        self.assertIn("'activity?all=1&limit=2000'", src)
+        self.assertIn("histFrom(it)", src)
+
+    def test_sessions_of_every_computers_own_copy_show_and_open_here(self):
+        home = Path(self.server_home.name)
+        conv = {"": "11111111-1111-4111-8111-111111111111", "desk": "22222222-2222-4222-8222-222222222222",
+                "shared": "33333333-3333-4333-8333-333333333333"}
+        for folder, where in (("shop@laptop", ""), ("shop@desk", "desk"), ("shop", "shared")):
+            (home / folder).mkdir()
+            d = home / ".claude" / "projects" / sw.claude_project_dir(str(home / folder))
+            d.mkdir(parents=True)
+            (d / (conv[where] + ".jsonl")).write_text(json.dumps({"type": "user", "message": {"content": "hi from " + (where or "here")}}, separators=(",", ":")) + "\n")
+        (home / "shopping").mkdir()                       # another project that starts the same: not counted
+        self.store.add_manual({"name": "mine", "remote": str(home / "shop@laptop")})
+        self.laptop._projects_cache = (0.0, [])
+        got = {c["id"]: c for c in self.laptop.claude_sessions("mine")}
+        self.assertEqual({c["where"] for c in got.values()}, {"", "desk", "shared"})
+        desk = got[conv["desk"]]
+        self.assertEqual((desk["first"], desk["dir"]), ("hi from desk", sw.claude_project_dir(str(home / "shop@desk"))))
+        # opening the desk's conversation here copies it into this folder's Claude folder (the original stays)
+        out = self.fake(None, sw.ADOPT_PY, [sw.claude_project_dir(str(home / "shop@laptop")), conv["desk"], desk["dir"]])
+        self.assertEqual(out, {"copied": True})
+        here = home / ".claude" / "projects" / sw.claude_project_dir(str(home / "shop@laptop"))
+        self.assertTrue((here / (conv["desk"] + ".jsonl")).exists())
+        self.assertTrue((home / ".claude" / "projects" / desk["dir"] / (conv["desk"] + ".jsonl")).exists())
+        self.assertEqual(self.fake(None, sw.ADOPT_PY, [sw.claude_project_dir(str(home / "shop@laptop")), conv["desk"], desk["dir"]]),
+                         {"copied": False})        # already here: left alone
+        src = (Path(sw.__file__).parent / "static" / "app.js").read_text()
+        self.assertIn("c.where ? { adopt: c.dir } : {}", src)
+
+    def test_sync_window_lists_each_computers_copy_with_its_git_state(self):
+        import subprocess
+        home = Path(self.server_home.name)
+        env = dict(os.environ, HOME=str(home), GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
+                   GIT_COMMITTER_EMAIL="t@t")
+        def git(d, *a):
+            subprocess.run(["git", "-C", str(d)] + list(a), check=True, capture_output=True, env=env)
+        (home / "shop").mkdir()
+        git(home / "shop", "init", "-q", "-b", "main")
+        (home / "shop" / "a.txt").write_text("1")
+        git(home / "shop", "add", ".")
+        git(home / "shop", "commit", "-qm", "first")
+        subprocess.run(["cp", "-a", str(home / "shop"), str(home / "shop@desk")], check=True)
+        (home / "shop@desk" / "a.txt").write_text("2")              # desk: one commit more + a file not committed
+        git(home / "shop@desk", "commit", "-qam", "desk work")
+        (home / "shop@desk" / "a.txt").write_text("3")
+        (home / "shopping").mkdir()                                  # another project: not a copy
+        d = Path(self.tmp.name) / "desk"
+        d.mkdir()
+        desk = sw.App(sw.Store(d / "simab.db"), sw.ServerConf("esi", "h"))
+        try:
+            desk.store.add_manual({"name": "shop", "remote": "~/shop@desk"})
+            desk.share_sync()
+            self.laptop.share_sync()
+            self.laptop.share_sync()
+            r = self.laptop.sync_computers("shop")
+        finally:
+            desk.shutdown_sessions()
+        self.assertEqual([f["folder"] for f in r["folders"]], ["~/shop", "~/shop@desk"])
+        mine, dk = r["folders"]
+        self.assertTrue(mine["mine"])
+        self.assertTrue(any(w.get("here") for w in mine["who"]))
+        self.assertEqual([w["dev"] for w in dk["who"]], [desk.device_id()])
+        self.assertTrue(dk["who"][0]["online"])
+        self.assertEqual((dk["repos"][0]["repo"], dk["repos"][0]["dirty"], dk["repos"][0]["subject"]), (".", 1, "desk work"))
+        self.assertNotEqual(dk["repos"][0]["head"], mine["repos"][0]["head"])
+        self.assertEqual(mine["repos"][0]["dirty"], 0)
+        # bring: the desk has files not committed → refused; committed → pushed there, pulled here (all on the server)
+        origin = home / "origin.git"
+        git(home, "init", "-q", "--bare", str(origin))
+        for f in ("shop", "shop@desk"):
+            git(home / f, "remote", "add", "origin", str(origin))
+        git(home / "shop", "push", "-q", "-u", "origin", "main")
+        git(home / "shop@desk", "fetch", "-q", "origin")
+        git(home / "shop@desk", "branch", "-q", "-u", "origin/main")
+        res = self.laptop.sync_bring("shop", "desk", "")
+        self.assertFalse(res["repos"][0]["ok"])
+        self.assertIn("not committed", res["repos"][0]["why"])
+        git(home / "shop@desk", "commit", "-qam", "more desk work")
+        res = self.laptop.sync_bring("shop", "desk", "")
+        self.assertEqual((res["repos"][0]["ok"], res["repos"][0]["pushed"]), (True, 2))
+        self.assertEqual((home / "shop" / "a.txt").read_text(), "3")
+        with self.assertRaises(sw.ApiError):
+            self.laptop.sync_bring("shop", "../x", "")
+        # an old copy: refused while its computer works there; after 30 days unseen (all pushed) → put aside, not deleted
+        with self.assertRaises(sw.ApiError) as e:
+            self.laptop.sync_remove_copy("shop", "desk")
+        self.assertIn("still works in it", e.exception.message)
+        (home / "shop@desk" / "a.txt").write_text("4")
+        self.laptop._share_devs[desk.device_id()]["at"] = 1
+        with self.assertRaises(sw.ApiError) as e:
+            self.laptop.sync_remove_copy("shop", "desk")
+        self.assertIn("not committed", e.exception.message)
+        git(home / "shop@desk", "checkout", "-q", "a.txt")
+        res = self.laptop.sync_remove_copy("shop", "desk")
+        self.assertFalse((home / "shop@desk").exists())
+        self.assertTrue(Path(res["to"]).is_dir())
+        self.assertIn("removed-copies", res["to"])
+        with self.assertRaises(sw.ApiError):
+            self.laptop.sync_remove_copy("shop", "laptop")     # no such copy
+
+    def test_work_another_computer_has_not_pushed_shows_here(self):
+        d = Path(self.tmp.name) / "desk2"
+        d.mkdir()
+        desk = sw.App(sw.Store(d / "simab.db"), sw.ServerConf("esi", "h"))
+        try:
+            desk.store.add_manual({"name": "shop", "remote": "~/shop@desk"})
+            desk._git_sum = {"shop": {"changes": 2, "ahead": 1}}
+            desk.share_sync()
+            self.laptop.share_sync()
+            self.laptop.share_sync()
+            shop = next(p for p in self.laptop.projects(max_age=0) if p["name"] == "shop")
+            self.assertEqual([(w["changes"], w["ahead"]) for w in shop["elsewhereWork"]], [(2, 1)])
+            desk._git_sum = {"shop": {"changes": 0, "ahead": 0}}       # pushed: the mark goes away
+            desk.share_sync()
+            self.laptop.share_sync()
+            shop = next(p for p in self.laptop.projects(max_age=0) if p["name"] == "shop")
+            self.assertEqual(shop["elsewhereWork"], [])
+        finally:
+            desk.shutdown_sessions()
+
     def test_a_shared_project_can_be_removed_from_this_list(self):
         self.laptop.share_sync()
         self.web.share_sync()
@@ -187,7 +335,7 @@ class Devices(base.TmpHome):
     def test_own_copy_script_makes_and_checks_the_copy(self):
         import subprocess
         g = self.git_repo(os.path.join(self.server_home.name, "shop"))
-        self.assertEqual(self.fake(None, sw.OWN_COPY_PY, ["make", "~/shop", "~/shop@desk"]), {"ok": True})
+        self.assertEqual(self.fake(None, sw.OWN_COPY_PY, ["make", "~/shop", "~/shop@desk"]), {"ok": True, "skipped": []})
         copy = os.path.join(self.server_home.name, "shop@desk")
         self.assertEqual(Path(copy, "a.txt").read_text(), "1")
         self.assertIn("already exists", self.fake(None, sw.OWN_COPY_PY, ["make", "~/shop", "~/shop@desk"])["error"])
@@ -216,9 +364,51 @@ class Devices(base.TmpHome):
         self.assertEqual(runs[-1][1], "~/shop@desk", "the copy made before is used again")
         desk.store.settings["ownCopy"] = False
         desk.add_project({"mode": "download", "remote": "~/shop", "name": "shop"})
-        self.assertEqual(runs[-1][1], "~/shop", "setting off: the shared folder")
+        self.assertEqual(runs[-1][1], "~/shop", "setting off (old True/False): the shared folder")
+        # auto (default): only while the laptop is on; it has not been seen for an hour → the shared folder
+        desk.store.settings["ownCopy"] = "auto"
+        desk._share_devs["lap"]["at"] -= 3600
+        self.assertFalse(desk._copy_of_other("~/shop", online_only=True))
+        self.assertTrue(desk._copy_of_other("~/shop"))
+        import shutil
+        shutil.rmtree(os.path.join(self.server_home.name, "shop@desk"))
+        desk.add_project({"mode": "download", "remote": "~/shop", "name": "shop"})
+        self.assertEqual(runs[-1][1], "~/shop", "auto, the other computer off: one shared folder")
+        desk.store.settings["ownCopy"] = "always"
+        desk.add_project({"mode": "download", "remote": "~/shop", "name": "shop"})
+        self.assertEqual(runs[-1][1], "~/shop@desk", "always: own copy even when it is off")
+        self.assertEqual(sw.App.own_copy_mode(desk, {"ownCopy": True}), "auto")
+        with self.assertRaises(sw.ApiError):
+            desk.store.update_settings({"ownCopy": "sometimes"})
         desk.add_project({"mode": "download", "remote": "~/blog", "name": "blog"})
         self.assertEqual(runs[-1][1], "~/blog")
+
+    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), "needs a non-root unix user")
+    def test_own_copy_skips_an_unreadable_database_folder_and_never_syncs_it(self):
+        """User 2026-11-28: cheshmeh's docker/data/main-db (owned by the container) broke the copy: Permission denied."""
+        self.git_repo(os.path.join(self.server_home.name, "shop"))
+        db = Path(self.server_home.name, "shop", "docker", "data", "main-db")
+        db.mkdir(parents=True)
+        Path(db, "x").write_text("x")
+        Path(self.server_home.name, "shop", "node_modules").mkdir()
+        os.chmod(db, 0)
+        try:
+            self.share("lap", "laptop", [{"name": "shop", "remote": "~/shop", "here": True}])
+            desk = self.laptop
+            desk.device_name = lambda: "desk"
+            desk.share_sync()
+            runs = []
+            desk.run_script = lambda argv, **kw: runs.append(argv) or (0, "Project 'shop' added")
+            desk.add_project({"mode": "download", "remote": "~/shop", "name": "shop"})
+            copy = Path(self.server_home.name, "shop@desk")
+            self.assertTrue(Path(copy, "a.txt").is_file())
+            self.assertFalse(Path(copy, "docker", "data", "main-db").exists())
+            self.assertFalse(Path(copy, "node_modules").exists(), "Not synced paths are not copied")
+            ign = runs[-1][runs[-1].index("--ignores") + 1].split(",")
+            self.assertIn("/docker/data/main-db", ign)
+            self.assertIn("node_modules", ign)
+        finally:
+            os.chmod(db, 0o755)
 
     def test_own_copy_and_back_to_the_shared_folder(self):
         import subprocess

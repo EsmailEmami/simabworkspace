@@ -283,7 +283,8 @@ class EndToEnd(unittest.TestCase):
 
     def onpc_proc(self, *args, cwd=None, chat="", env=None):
         return subprocess.Popen([sys.executable, self.onpc_file] + list(args), cwd=cwd or os.path.join(self.srv_dir, "web"),
-                                env=dict(os.environ, HOME=self.home, SIMAB_CHAT=chat, **(env or {})),
+                                env=dict({k: v for k, v in os.environ.items() if k not in ("SIMAB_PREFER", "SIMAB_PC")},
+                                         HOME=self.home, SIMAB_CHAT=chat, **(env or {})),   # never this session's own computer
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
     def onpc(self, *args, cwd=None, chat="", env=None):
@@ -683,6 +684,7 @@ class LocalOnly(EndToEnd):
     test_not_synced_folder_and_no_computer = test_stopping_onpc_stops_the_command = test_dev_server_in_the_background = None
     test_my_computers_project_runs_every_command_without_our_question = test_web_and_phone_see_and_answer_the_question = None
     test_a_project_can_be_tied_to_one_computer = test_phone_runs_a_command_of_this_computer = test_terminal_of_this_computer = None
+    test_a_chat_or_the_default_chooses_the_computer = test_a_chat_runs_only_on_the_computer_it_was_opened_on = None   # synced folder
 
     def setUp(self):
         super().setUp()

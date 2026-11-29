@@ -48,6 +48,7 @@ const state = {
 };
 let offline = false;
 let guardAlert = null;          // sync guard pause shown in Sync details
+let syncPaused = false, resumeError = '';   // Sync window: a paused project, a Resume the server refuses
 let extraSessions = [];
 const CONV_VS = '11111111-aaaa-bbbb-cccc-000000000001', CONV_OLD = '11111111-aaaa-bbbb-cccc-000000000002';
 let fakeRunning = { cheshmeh: [{ pid: 4242, sessionId: CONV_VS, cwd: '/home/esi/cheshmeh', status: 'busy', owner: 'vscode', relay: '', tab: '', tmux: '', started: Date.now() / 1000 - 600, updated: Date.now() / 1000 - 5 }] };
@@ -86,6 +87,9 @@ function tasksOp(op) {
   T.rev++;
   return tasksOp(null);
 }
+// other AI agents (agents.js): Settings → AI
+global.fakeAgents = [{ id: 'opencode', name: 'opencode', command: 'opencode acp', installed: true, on: false, models: [] },
+  { id: 'gemini', name: 'Gemini CLI', command: 'gemini --experimental-acp', installed: false, on: false }];
 // Computers (computers.js): this computer + the server's list of computers
 const fakePc = { posts: [], answers: [],
   me: { config: { on: false, name: 'desk', mode: 'new', allow: [], deny: ['sudo *'], projects: [], always: { cheshmeh: ['npm test'] }, output: 'chat' }, state: 'off', error: '', os: 'windows' },
@@ -124,11 +128,19 @@ global.fetch = (url, opts) => {
   else if (url.startsWith('/api/prereqs/')) res = { ok: true };
   else if (url.startsWith('/api/move/')) res = { ok: true };
   else if (url === '/api/sync/cheshmeh/approve') { res = { ok: true }; guardAlert = null; }
-  else if (url === '/api/sync/cheshmeh/details') res = { guard: guardAlert, name: 'cheshmeh', state: 'ok', label: 'in sync', status: 'watching', paused: false, local: '/l/cheshmeh', remote: '/home/esi/cheshmeh',
+  else if (url === '/api/sync/cheshmeh/computers') res = { base: '~/cheshmeh', here: '~/cheshmeh@laptop', folders: [
+    { folder: '~/cheshmeh@laptop', copy: 'laptop', mine: true, who: [{ name: 'laptop', here: true, online: true, sync: { state: 'ok', label: 'in sync', conflicts: 0 } }],
+      repos: [{ repo: '.', branch: 'main', head: 'aaaaaaa1', subject: 'mine', when: 1, dirty: 0, ahead: 0, behind: 0 }] },
+    { folder: '~/cheshmeh@desk', copy: 'desk', mine: false, who: [{ name: 'desk', dev: 'd2', online: false, seen: 1, sync: { state: 'ok', label: 'in sync', conflicts: 2 } }],
+      repos: [{ repo: '.', branch: 'main', head: 'bbbbbbb2', subject: 'desk work', when: 1, dirty: 1, ahead: 1, behind: 0 }] }] };
+  else if (url === '/api/sync/cheshmeh/details') res = { guard: guardAlert, name: 'cheshmeh', state: syncPaused ? 'paused' : 'ok', label: syncPaused ? 'paused' : 'in sync', status: 'watching', paused: syncPaused, local: '/l/cheshmeh', remote: '/home/esi/cheshmeh',
     server: 'esi@h', error: '', cycles: 3, ignores: ['node_modules'], defaultIgnores: ['node_modules', 'dist'], git: true, progress: null,
     mode: '', conflictMode: '',
     conflicts: [{ path: 'web/app.ts', local: [{ path: 'web/app.ts', was: 'file', now: 'file' }], server: [{ path: 'web/app.ts', was: 'file', now: 'deleted' }] }] };
   else if (url === '/api/sync/cheshmeh/mode') res = { ok: true, mode: body.mode };
+  else if (/^\/api\/sync\/[^/]+\/activity$/.test(url)) res = { name: 'shop', status: 'staging', progress: { files: 1, totalFiles: 3, percent: 30, bytes: 0, totalBytes: 0 },
+    now: [{ dir: 'down', path: 'web/big.bin', got: 1024, size: 4096, files: 1, totalFiles: 3 }],
+    recent: [{ dir: 'down', path: 'web/big.bin', size: 4096 }, { dir: 'up', path: 'api/main.go', size: 10 }], problems: [{ where: 'server', path: 'docker/data/main-db', error: 'permission denied' }], conflicts: 2 };
   else if (url === '/api/sync/cheshmeh/resolve') res = { ok: true };
   else if (url === '/api/sync/cheshmeh/ignores') res = { ok: true, ignores: body.ignores, deleted: body.delete && body.delete.server ? { server: { deleted: 1, errors: [] } } : {} };
   else if (url === '/api/sync/cheshmeh/ignores/preview') res = { added: ['*.log', '/tmp', 'dist'],
@@ -231,6 +243,7 @@ global.fetch = (url, opts) => {
     res = { path, parent: path === '/' ? '' : path.replace(/\/[^/]+$/, '') || '/', home: '/home/esi', git: false,
       dirs: (tree[path] || []).map((n) => ({ name: n, git: '', hidden: false })) };
   }
+  else if (url === '/api/sync/cheshmeh/resume' && resumeError) return Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({ error: resumeError }) });
   else if (url.startsWith('/api/git/shop/branches')) res = { current: 'dev', local: [{ name: 'dev', date: 0, subject: 'wip', upstream: 'origin/dev' }, { name: 'main', date: 0, subject: 'release' }],
     remote: [{ name: 'origin/dev', local: true }, { name: 'origin/feature/pay', date: 0, subject: 'payments', local: false }] };
   else if (url === '/api/git/shop/switch') {
@@ -238,9 +251,15 @@ global.fetch = (url, opts) => {
     res = { output: '', status: Object.assign({}, gitStatus, { branch: body.create ? body.branch : body.branch.replace(/^origin\//, '') }) };
   }
   else if (/^\/api\/sessions\/[^/]+\/win$/.test(url)) { const id = url.split('/')[3]; winOf[id] = body.win; res = { id, title: 'moved ' + id, alive: true, exitCode: null, url: '', win: body.win, moved: 1e12, spec: { kind: 'shell', project: '', where: 'local' } }; }
+  else if (url === '/api/agents' && method === 'GET') res = { agents: global.fakeAgents };
+  else if (url === '/api/agents' && method === 'POST') {
+    if (body.op === 'connect') global.fakeAgents.forEach((a) => { if (a.id === body.id) a.on = true; });
+    res = { agents: global.fakeAgents, probe: { ok: true } };
+  }
   else if (url === '/api/sessions' && method === 'POST') {
     res = { id: 's' + (++seq), title: body.kind + ' ' + (body.project || 'home'), alive: true, exitCode: null, url: '',
-      spec: Object.assign({ kind: body.kind, project: body.project || '', where: body.where || 'local', cmdId: body.cmdId || '' }, body.resume ? { resume: body.resume } : {}) };
+      spec: Object.assign({ kind: body.kind, project: body.project || '', where: body.where || 'local', cmdId: body.cmdId || '' }, body.resume ? { resume: body.resume } : {},
+        body.agent ? { agent: body.agent, agentName: body.agentName } : {}) };
   }
   if (url === '/api/projects' && global.holdProjects) {     // a slow refresh: answers when the test says so
     const snap = JSON.parse(JSON.stringify(res));
@@ -271,6 +290,7 @@ function loadRest() {
   localStorage.setItem('sw-setup-ok', '1');           // no setup dialog popping up by itself during the tests
   global.SW && require(path.join(ROOT, 'gui/static/computers.js'));
   global.SW && require(path.join(ROOT, 'gui/static/prompts.js'));
+  global.SW && require(path.join(ROOT, 'gui/static/agents.js'));
   document.readyState = 'interactive';
   domReady();
 }
@@ -344,7 +364,7 @@ const tests = {
     inp.value = '~/work/shop';
     q('.btn.primary', modal).pop().click(); await settle();
     const post = calls.filter((c) => c.url === '/api/add-project').pop();
-    assert.deepStrictEqual(post.body, { mode: 'download', remote: '/srv/shop', name: 'shop', local: '~/work/shop', git: true });
+    assert.deepStrictEqual(post.body, { mode: 'download', remote: '/srv/shop', name: 'shop', local: '~/work/shop', git: false, merge: false }, '.git is not synced by default');
     assert.strictEqual(modal.children.length, 0, 'closed after it started');
     document.body.querySelector('#menu-root').replaceChildren();
   },
@@ -359,7 +379,7 @@ const tests = {
 
   async 'project actions open tabs; Terminal goes to the server'() {
     q('.proj-head')[0].dispatch('click');
-    assert.deepStrictEqual(q('.act', q('.proj')[0]).map((b) => b.textContent.replace(/[0-9↑↓!✓]+$/, '')), ['Claude', 'Git', '⋯'], 'only Claude and Git as buttons');
+    assert.deepStrictEqual(q('.act', q('.proj')[0]).map((b) => b.textContent.replace(/[0-9↑↓!✓⟳⏸✕?%]+$/, '')), ['Chat', 'Git', 'Sync', '⋯'], 'Chat, Git and Sync as buttons');
     q('.act.more')[0].click();
     q('button').find((b) => b.textContent.trim() === 'Server terminal').click();
     await settle();
@@ -542,7 +562,8 @@ const tests = {
 
   async 'a Claude tab inside the real app loads history and streams (no name clashes)'() {
     const before = global.sockets.length;
-    byText('.act', 'Claude').click();
+    byText('.act', 'Chat').click();
+    q('button', q('.menu').pop()).find((b) => b.textContent.indexOf('Claude') === 0).click();
     await settle();
     const ws = global.sockets[global.sockets.length - 1];
     assert.ok(global.sockets.length > before, 'chat connected');
@@ -728,7 +749,7 @@ const tests = {
     await settle();
     const post = calls.filter((c) => c.url === '/api/add-project').pop();
     // my other computer already syncs this folder: its Not synced list, not the defaults
-    assert.deepStrictEqual(post.body, { mode: 'download', remote: '/home/esi/shop', local: '~/shop', name: '', git: true, streams: 4, ignores: ['node_modules', '/vendor'] });
+    assert.deepStrictEqual(post.body, { mode: 'download', remote: '/home/esi/shop', local: '~/shop', name: '', git: false, streams: 4, ignores: ['node_modules', '/vendor'] });
     assert.ok(q('.toast').some((t) => /shop: downloading in the background/.test(t.textContent)));
   },
 
@@ -784,6 +805,13 @@ const tests = {
     assert.ok(bar, 'progress bar shown');
     assert.strictEqual(bar.querySelector('i').style.cssText, 'width:25%');
     assert.match(bar.textContent, /25% · 5\.0 MB \/ 20\.0 MB · 1 h 5 min left · 30\/120 items/);
+    bar.click(); await settle();
+    const act = q('.modal').pop();
+    assert.match(act.textContent, /Sync activity — shop/);
+    assert.ok(calls.some((c) => c.url === '/api/sync/shop/activity'), 'click on the bar: live activity');
+    assert.deepStrictEqual(q('.sact-row', act).map((r) => r.className), ['sact-row down', 'sact-row err', 'sact-row down', 'sact-row up']);
+    assert.match(q('.sact-now', act)[0].textContent, /Now to this computer · 1 \/ 3 files↓web\/big\.bin1\.0 KB \/ 4\.0 KB/);
+    q('.icon-btn', act)[0].click(); await settle();
     state.projects[1].sync = { state: 'ok', label: 'in sync', progress: null };
     await new Promise((r) => setTimeout(r, 5200));
     await settle();
@@ -986,6 +1014,36 @@ const tests = {
 
   async 'move folders of a synced project'() {
     q('.proj-head')[0].querySelector('.icon-btn').click();
+    const menuTexts = q('button', document.body.querySelector('#menu-root')).map((b) => b.textContent.trim());
+    assert.ok(!menuTexts.some((t) => /^(Pause sync|Resume sync|Sync now|Not synced…|Move folders…|Stop syncing…)/.test(t)), 'sync options only in the Sync window');
+    q('button').find((b) => b.textContent.trim().indexOf('Sync…') === 0).click();
+    await settle();
+    const all = q('button', q('.modal').pop()).map((b) => b.textContent.trim());
+    ['Sync now', 'Live activity', 'Move folders…', 'Stop syncing…'].forEach((t) => assert.ok(all.indexOf(t) >= 0, t));
+    assert.ok(all.some((t) => /^(Pause|Resume) sync$/.test(t)) && all.some((t) => /\.git folders/.test(t)));
+    const md0 = q('.modal').pop();
+    assert.deepStrictEqual(q('.sy-tab', md0).map((b) => b.firstChild.textContent), ['Overview', 'Computers', 'Conflicts', 'What syncs', 'Where']);
+    // Computers: my copy and the desk's, what is not the same said in words, a count on the tab
+    const comp = q('.sy-pane', md0)[1];
+    assert.strictEqual(q('.sy-comp', comp).length, 2);
+    assert.match(comp.textContent, /This computer \(laptop\)/);
+    assert.match(comp.textContent, /⚒ desk — 1 file not committed/);
+    assert.match(comp.textContent, /⚒ desk — 1 commit not pushed/);
+    assert.match(comp.textContent, /2 conflicts/);                 // the desk's own sync state
+    assert.doesNotMatch(comp.textContent, /sync the same server folder right now/);   // each on its own copy
+    assert.ok(q('.gb', comp).some((x) => x.textContent === '≠ here'));
+    assert.strictEqual(q('.sy-n', q('.sy-tab', md0)[1])[0].textContent, '2');
+    assert.match(q('.sy-pane', md0)[0].textContent, /2 things not the same on your other computers/);
+    const rm = q('button', comp).find((x) => x.textContent === 'Remove this old copy…');
+    assert.ok(rm && rm.disabled, 'desk not seen for 30 days, but work not pushed: cannot remove');
+    const bringBtn = q('button', comp).find((x) => x.textContent === '↓ Bring desk’s work here');
+    assert.ok(bringBtn && bringBtn.disabled, 'desk has files not committed: cannot bring yet');
+    const sendBtn = q('button', comp).find((x) => x.textContent === '↑ Send my work to desk');
+    assert.ok(sendBtn && !sendBtn.disabled);
+    sendBtn.click();
+    await settle();
+    assert.deepStrictEqual(calls.filter((c) => c.url === '/api/sync/cheshmeh/bring').pop().body, { from: 'laptop', to: 'desk' });
+    assert.strictEqual(q('.ign-edit', md0).length, 1);
     q('button').find((b) => b.textContent.trim() === 'Move folders…').click();
     await settle();
     const modal = q('.modal').pop();
@@ -1002,6 +1060,8 @@ const tests = {
     const pr = global.SW.project('cheshmeh');
     pr.pcs = ['a1', 'b2'];
     q('.proj-head')[0].querySelector('.icon-btn').click();
+    q('button').find((b) => b.textContent.trim().indexOf('Sync…') === 0).click();
+    await settle();
     assert.ok(!q('button').find((b) => b.textContent.trim().indexOf('Back to the shared folder') === 0));
     q('button').find((b) => b.textContent.trim() === 'Own copy on the server…').click();
     await settle();
@@ -1012,8 +1072,11 @@ const tests = {
     pr.copyOf = '~/cheshmeh';
     global.SW.renderProjects();
     q('.proj-head')[0].querySelector('.icon-btn').click();
+    q('button').find((b) => b.textContent.trim().indexOf('Sync…') === 0).click();
+    await settle();
     assert.ok(!q('button').find((b) => b.textContent.trim() === 'Own copy on the server…'));
     assert.ok(q('button').find((b) => b.textContent.trim().indexOf('Back to the shared folder…') === 0));
+    q('button', q('.modal').pop()).find((b) => b.textContent === 'Close').click();       // close the Sync window
     document.body.click();
     const n = () => q('.toast').filter((t) => /cheshmeh: 2 new commits pushed — click to Pull/.test(t.textContent)).length;
     global.SW.pushedNotice({ cheshmeh: { behind: 0 } }, { cheshmeh: { behind: 2 } });
@@ -1031,12 +1094,39 @@ const tests = {
 
   async 'sync details show conflicts and resolve one'() {
     document.body.querySelector('#modal-root').replaceChildren();
+    // the Sync button beside Git: its mark says conflicts, a click opens the Sync window
+    const pr0 = global.SW.project('cheshmeh'), keepC = pr0.sync.conflicts;
+    pr0.sync.conflicts = 1;
+    global.SW.renderProjects();
+    const sbtn = q('.act.sync')[0];
+    assert.ok(sbtn, 'Sync button beside Git');
+    const acts = q('.act', sbtn.parentNode || q('.acts')[0]);
+    assert.ok(acts.indexOf(sbtn) > 0 && acts[acts.indexOf(sbtn) - 1].classList.contains('git'), 'right after Git');
+    assert.strictEqual(q('.gb', sbtn)[0].textContent, '!1');
+    assert.ok(q('.gb', sbtn)[0].classList.contains('conflict'));
+    assert.ok(!q('.gb', sbtn).some((x) => x.textContent === '⚒↑'));
+    pr0.elsewhereWork = [{ name: 'desk', changes: 0, ahead: 3 }];        // another computer has work not pushed
+    global.SW.renderProjects();
+    const mark = q('.gb', q('.act.sync')[0]).find((x) => x.textContent === '⚒↑');
+    assert.ok(mark);
+    assert.match(mark.getAttribute('title'), /desk: 3 commits not pushed/);
+    delete pr0.elsewhereWork;
+    global.SW.renderProjects();
+    sbtn.click();
+    await settle();
+    assert.match(q('.modal').pop().textContent, /Sync — cheshmeh/);
+    q('button', q('.modal').pop()).find((b) => b.textContent === 'Close').click();
+    pr0.sync.conflicts = keepC;
+    global.SW.renderProjects();
     q('.proj-head')[0].querySelector('.icon-btn').click();
-    q('button').find((b) => b.textContent.trim().indexOf('Sync details') === 0).click();
+    q('button').find((b) => b.textContent.trim().indexOf('Sync…') === 0).click();
     await settle();
     const modal = q('.modal').pop();
     assert.match(modal.textContent, /1 conflict/);
     assert.match(q('.conf', modal)[0].textContent, /web\/app\.ts/);
+    const active = q('.sy-tab', modal).find((b) => b.classList.contains('active'));
+    assert.strictEqual(active.firstChild.textContent, 'Conflicts', 'opens on Conflicts when there are some');
+    assert.strictEqual(q('.sy-n', active)[0].textContent, '1');
     q('button', modal).find((b) => b.textContent === 'Keep the server’s').click();
     await settle();
     const post = calls.filter((c) => c.url === '/api/sync/cheshmeh/resolve').pop();
@@ -1059,13 +1149,13 @@ const tests = {
     assert.strictEqual(menuButtons().filter((b) => b.textContent.indexOf('Docker containers…') === 0).length, 1);
     assert.ok(q('.star', menuButtons()[0])[0].classList.contains('on'));
     // the label changes (pause ↔ resume) but the star stays: stable id
-    q('.star', menuButtons().find((b) => /^(Pause|Resume) sync/.test(b.textContent)))[0].click();
+    q('.star', menuButtons().find((b) => b.textContent.indexOf('Sync…') === 0))[0].click();
     post = calls.filter((c) => c.url === '/api/settings').pop();
-    assert.deepStrictEqual(post.body, { starred: ['menu:Docker containers…', 'menu:Pause / resume sync'] });
+    assert.deepStrictEqual(post.body, { starred: ['menu:Docker containers…', 'menu:Sync…'] });
     // unstar
     q('.star', menuButtons()[0])[0].click();
     post = calls.filter((c) => c.url === '/api/settings').pop();
-    assert.deepStrictEqual(post.body, { starred: ['menu:Pause / resume sync'] });
+    assert.deepStrictEqual(post.body, { starred: ['menu:Sync…'] });
     document.body.querySelector('#menu-root').replaceChildren();
   },
 
@@ -1076,16 +1166,16 @@ const tests = {
     const lastStars = () => calls.filter((c) => c.url === '/api/settings').pop().body.starred;
     q('.proj-head')[0].querySelector('.icon-btn').click();
     for (const label of ['Git…', 'Files']) q('.star', buttons().find((b) => b.textContent.indexOf(label) === 0))[0].click();
-    // menu:Pause / resume sync (earlier test), Git…, Files — in the order they were starred
+    // menu:Sync… (earlier test), Git…, Files — in the order they were starred
     let top = q('.starred', root);
-    assert.deepStrictEqual(top.map((b) => b.getAttribute('data-star')), ['menu:Pause / resume sync', 'menu:Git…', 'menu:Files']);
+    assert.deepStrictEqual(top.map((b) => b.getAttribute('data-star')), ['menu:Sync…', 'menu:Git…', 'menu:Files']);
     assert.strictEqual(q('.grip', top[0]).length, 1);
     top.forEach((b, i) => { b.getBoundingClientRect = () => ({ top: i * 30, bottom: i * 30 + 30, height: 30, left: 0, right: 200, width: 200 }); });
     const ev = (type, y, id, kind) => dispatchEvent({ type, clientY: y, pointerId: id, pointerType: kind, preventDefault() {} });
     // a finger on the row itself does not drag (the menu scrolls)
     top[2].dispatch('pointerdown', { button: 0, pointerId: 3, pointerType: 'touch', clientY: 75, target: top[2] });
     ev('pointermove', 5, 3, 'touch'); ev('pointerup', 5, 3, 'touch');
-    assert.deepStrictEqual(lastStars(), ['menu:Pause / resume sync', 'menu:Git…', 'menu:Files']);
+    assert.deepStrictEqual(lastStars(), ['menu:Sync…', 'menu:Git…', 'menu:Files']);
     // the mouse drags "Files" above "Pause / resume sync"
     top[2].dispatch('pointerdown', { button: 0, pointerId: 1, pointerType: 'mouse', clientY: 75, target: top[2] });
     ev('pointermove', 73, 1, 'mouse');                               // under 5 px: not a drag yet
@@ -1093,9 +1183,9 @@ const tests = {
     ev('pointermove', 5, 1, 'mouse');
     assert.ok(top[2].classList.contains('dragging'));
     ev('pointerup', 5, 1, 'mouse');
-    assert.deepStrictEqual(lastStars(), ['menu:Files', 'menu:Pause / resume sync', 'menu:Git…']);
+    assert.deepStrictEqual(lastStars(), ['menu:Files', 'menu:Sync…', 'menu:Git…']);
     top = q('.starred', root);
-    assert.deepStrictEqual(top.map((b) => b.getAttribute('data-star')), ['menu:Files', 'menu:Pause / resume sync', 'menu:Git…']);
+    assert.deepStrictEqual(top.map((b) => b.getAttribute('data-star')), ['menu:Files', 'menu:Sync…', 'menu:Git…']);
     // the click that ends a drag does not run the entry
     const n = calls.length;
     top[0].click();
@@ -1106,7 +1196,7 @@ const tests = {
     const grip = q('.grip', top[0])[0];
     top[0].dispatch('pointerdown', { button: 0, pointerId: 4, pointerType: 'touch', clientY: 10, target: grip });
     ev('pointermove', 80, 4, 'touch'); ev('pointerup', 80, 4, 'touch');
-    assert.deepStrictEqual(lastStars(), ['menu:Pause / resume sync', 'menu:Git…', 'menu:Files']);
+    assert.deepStrictEqual(lastStars(), ['menu:Sync…', 'menu:Git…', 'menu:Files']);
     root.replaceChildren();
     await new Promise((r) => setTimeout(r, 450));
   },
@@ -1127,11 +1217,11 @@ const tests = {
     dispatchEvent({ type: 'pointermove', clientY: 3, pointerId: 9, preventDefault() {} });
     dispatchEvent({ type: 'pointerup', clientY: 3, pointerId: 9 });
     // menu stars stay where they were in the list, only the two commands swapped
-    assert.deepStrictEqual(lastStars(), ['menu:Pause / resume sync', 'menu:Git…', 'menu:Files', 'cmd:cheshmeh: server terminal', 'cmd:cheshmeh: files']);
+    assert.deepStrictEqual(lastStars(), ['menu:Sync…', 'menu:Git…', 'menu:Files', 'cmd:cheshmeh: server terminal', 'cmd:cheshmeh: files']);
     assert.strictEqual(q('.res', pal)[0].textContent.indexOf('cheshmeh: server terminal'), 0);
     q('.star', row('cheshmeh: server terminal'))[0].click();                // unstar both again
     q('.star', row('cheshmeh: files'))[0].click();
-    assert.deepStrictEqual(lastStars(), ['menu:Pause / resume sync', 'menu:Git…', 'menu:Files']);
+    assert.deepStrictEqual(lastStars(), ['menu:Sync…', 'menu:Git…', 'menu:Files']);
     dispatchEvent({ type: 'keydown', key: 'Escape', preventDefault() {}, stopPropagation() {} });
     await new Promise((r) => setTimeout(r, 450));                            // clicks right after a drag are ignored
   },
@@ -1163,7 +1253,9 @@ const tests = {
   async 'not synced: edit the list, add the defaults, save'() {
     document.body.querySelector('#modal-root').replaceChildren();
     q('.proj-head')[0].querySelector('.icon-btn').click();
-    q('button').find((b) => b.textContent.trim() === 'Not synced…').click();
+    q('button').find((b) => b.textContent.trim().indexOf('Sync…') === 0).click();
+    await settle();
+    q('.ign-edit', q('.modal').pop())[0].click();
     await settle();
     const modal = q('.modal').pop();
     const ta = q('textarea', modal)[0];
@@ -1186,14 +1278,16 @@ const tests = {
     save.click();
     await settle();
     const post = calls.filter((c) => c.url === '/api/sync/cheshmeh/ignores').pop();
-    assert.deepStrictEqual(post.body, { ignores: ['node_modules', '*.log', '/tmp', 'dist'], delete: { server: ['web/dist'] } });
+    assert.deepStrictEqual(post.body, { ignores: ['node_modules', '*.log', '/tmp', 'dist'], delete: { server: ['web/dist'] }, winner: '' });
     document.body.querySelector('#modal-root').replaceChildren();
   },
 
   async 'not synced: removing an entry saves at once, nothing to delete'() {
     document.body.querySelector('#modal-root').replaceChildren();
     q('.proj-head')[0].querySelector('.icon-btn').click();
-    q('button').find((b) => b.textContent.trim() === 'Not synced…').click();
+    q('button').find((b) => b.textContent.trim().indexOf('Sync…') === 0).click();
+    await settle();
+    q('.ign-edit', q('.modal').pop())[0].click();
     await settle();
     const modal = q('.modal').pop();
     q('textarea', modal)[0].value = '';
@@ -1201,7 +1295,7 @@ const tests = {
     q('.btn.primary', modal).pop().click();
     await settle();
     assert.ok(!calls.slice(n).some((c) => c.url.indexOf('/preview') > 0));
-    assert.deepStrictEqual(calls.filter((c) => c.url === '/api/sync/cheshmeh/ignores').pop().body, { ignores: [], delete: {} });
+    assert.deepStrictEqual(calls.filter((c) => c.url === '/api/sync/cheshmeh/ignores').pop().body, { ignores: [], delete: {}, winner: '' });
     document.body.querySelector('#modal-root').replaceChildren();
   },
 
@@ -1225,7 +1319,7 @@ const tests = {
     document.body.querySelector('#modal-root').replaceChildren();
     guardAlert = { kind: 'marker', reason: 'The folder on this computer lost its .simab-root (disk not mounted?)', t: 1 };
     q('.proj-head')[0].querySelector('.icon-btn').click();
-    q('button').find((b) => b.textContent.trim().indexOf('Sync details') === 0).click();
+    q('button').find((b) => b.textContent.trim().indexOf('Sync…') === 0).click();
     await settle();
     const md = q('.modal').pop();
     assert.match(md.textContent, /Paused by the sync guard: The folder on this computer lost its \.simab-root/);
@@ -1250,7 +1344,7 @@ const tests = {
   async 'sync details: sync mode selector shows current mode and can change it'() {
     document.body.querySelector('#modal-root').replaceChildren();
     q('.proj-head')[0].querySelector('.icon-btn').click();
-    q('button').find((b) => b.textContent.trim().indexOf('Sync details') === 0).click();
+    q('button').find((b) => b.textContent.trim().indexOf('Sync…') === 0).click();
     await settle(); await settle();
     const modal = q('.modal').pop();
     assert.ok(modal, 'modal opened');
@@ -1268,10 +1362,43 @@ const tests = {
     document.body.querySelector('#modal-root').replaceChildren();
   },
 
+  async 'quit with work the other computers cannot see: warns first, lists it, Git… opens'() {
+    document.body.querySelector('#modal-root').replaceChildren();
+    const pr = global.SW.project('cheshmeh'), keepG = global.SW.S.git, keepPcs = pr.pcs;
+    pr.pcs = ['a1', 'b2'];
+    global.SW.S.git = Object.assign({}, keepG, { cheshmeh: { changes: 2, ahead: 1, behind: 0 } });
+    assert.deepStrictEqual(global.SW.pendingWork().map((x) => x.text), ['cheshmeh: 2 files not committed, 1 commit not pushed']);
+    pr.pcs = ['a1'];                                    // on one computer only: nothing to warn about
+    assert.strictEqual(global.SW.pendingWork().length, 0);
+    pr.pcs = ['a1', 'b2'];
+    global.SW.quitApp();
+    const md = q('.modal').pop();
+    assert.match(md.textContent, /Your other computers will not see this work/);
+    assert.ok(q('button', md).find((b) => b.textContent === 'Quit anyway'));
+    q('button', md).find((b) => b.textContent === 'Cancel').click();
+    assert.ok(!calls.some((c) => c.url === '/api/quit'));
+    global.SW.S.git = keepG; pr.pcs = keepPcs;
+    document.body.querySelector('#modal-root').replaceChildren();
+  },
+  async 'Resume in the Sync window: a refusal stays in the window, not only a toast'() {
+    document.body.querySelector('#modal-root').replaceChildren();
+    syncPaused = true; resumeError = 'mutagen: unable to connect to beta';
+    q('.proj-head')[0].querySelector('.icon-btn').click();
+    q('button').find((b) => b.textContent.trim().indexOf('Sync…') === 0).click();
+    await settle();
+    const md = q('.modal').pop();
+    q('button', md).find((b) => b.textContent === 'Resume sync').click();
+    await settle(); await settle();
+    assert.match(q('.sy-pane', md)[0].textContent, /Could not resume: mutagen: unable to connect to beta/);
+    assert.ok(q('button', q('.sy-pane', md)[0]).find((b) => b.textContent === 'Resume sync'), 'can be tried again');
+    syncPaused = false; resumeError = '';
+    q('button', md).find((b) => b.textContent === 'Close').click();
+  },
+
   async 'sync details: Edit… opens the not-synced list'() {
     document.body.querySelector('#modal-root').replaceChildren();
     q('.proj-head')[0].querySelector('.icon-btn').click();
-    q('button').find((b) => b.textContent.trim().indexOf('Sync details') === 0).click();
+    q('button').find((b) => b.textContent.trim().indexOf('Sync…') === 0).click();
     await settle();
     q('.ign-edit', q('.modal').pop())[0].click();
     await settle();
@@ -1856,7 +1983,8 @@ const tests = {
     document.body.querySelector('#modal-root').replaceChildren();
     // the sidebar's Claude button: a chat without a project
     const n = calls.length;
-    document.body.querySelector('#btn-claude').click(); await settle();
+    document.body.querySelector('#btn-claude').click();
+    q('button', q('.menu').pop()).find((b) => b.textContent.indexOf('Claude') === 0).click(); await settle();
     const post = calls.slice(n).find((c) => c.url === '/api/sessions');
     assert.deepStrictEqual([post.body.kind, post.body.project], ['chat', undefined]);
     fakeRunning = { cheshmeh: [] };
@@ -2144,10 +2272,11 @@ const tests = {
     SW.closeTab(chat, true); await settle();
     // that chat is in another window of this app: nothing here
     fakePc.asks = { asks: [{ id: 'q5', project: 'cheshmeh', cmd: 'x', until: Date.now() / 1000 + 100, chat: 'aaaaaaaaaaaaaaaa', session: 'elsewhere' }], runs: [], now: Date.now() / 1000, output: 'chat' };
-    const nToasts = q('.toast').length;
+    const toastTexts = () => Array.from(new Set(q('.toast').map((t) => t.textContent.replace(/^×\d+/, ''))));
+    const nToasts = toastTexts().length;
     await global.SWComputers.poll(); await settle();
     assert.ok(!q('.modal').some((m) => /Run on this computer/.test(m.textContent)));
-    assert.strictEqual(q('.toast').length, nToasts, 'not even a toast');
+    assert.strictEqual(toastTexts().length, nToasts, 'not even a toast');
     // that chat is not open in this app (started on the web): one quiet toast; clicking it asks
     fakePc.asks = { asks: [{ id: 'q3', project: 'zzz', cmd: 'npm run build', until: Date.now() / 1000 + 100, chat: 'bbbbbbbbbbbbbbbb', session: '' }], runs: [], now: Date.now() / 1000, output: 'panel' };
     await global.SWComputers.poll(); await settle();
@@ -2720,6 +2849,38 @@ const tests = {
       global.SWFiles = undefined;
       assert.deepStrictEqual(await global.SW._missingParts(1), ['files.js']);    // gives up: said by name
     } finally { body.appendChild = add; global.SWFiles = keep; }
+  },
+
+  async 'other AI: Settings → AI connects opencode, then the project menu opens a chat with it'() {
+    document.body.querySelector('#modal-root').replaceChildren();
+    await global.SWAgents.load();
+    q('.act.more')[0].click();
+    const none = q('button').find((b) => b.textContent.indexOf('Other AI (opencode, …)…') === 0);
+    assert.ok(none, 'nothing connected yet: a way to Settings → AI');
+    none.click(); await settle();
+    const modal = q('.modal').pop();
+    assert.strictEqual(q('.set-tab.active', modal)[0].textContent, 'AI');
+    const rows = q('.ag-item', modal);
+    assert.deepStrictEqual(rows.map((r) => r.querySelector('b').textContent), ['opencode', 'Gemini CLI']);
+    assert.match(rows[1].textContent, /not installed/);
+    q('button', rows[0]).find((b) => b.textContent === 'Connect').click(); await settle();
+    assert.deepStrictEqual(calls.filter((c) => c.url === '/api/agents' && c.method === 'POST').pop().body, { op: 'connect', id: 'opencode' });
+    assert.match(q('.ag-item', modal)[0].textContent, /connected/);
+    localStorage.setItem('sw-set-tab', '');
+    document.body.querySelector('#modal-root').replaceChildren();
+    byText('.act', 'Chat').click();            // the Chat button: Claude or another AI
+    const names = q('button', q('.menu').pop()).map((b) => b.textContent);
+    assert.ok(names[0].indexOf('Claude') === 0 && /server/.test(names[0]), names.join('|'));
+    q('button', q('.menu').pop()).find((b) => b.textContent.indexOf('opencode') === 0).click(); await settle();
+    const post = calls.filter((c) => c.url === '/api/sessions' && c.method === 'POST').pop();
+    assert.strictEqual(post.body.agent, 'opencode');
+    assert.strictEqual(post.body.agentName, 'opencode');
+    assert.strictEqual(post.body.project, 'cheshmeh');
+    const tab = global.SW.S.tabs[global.SW.S.tabs.length - 1];
+    assert.strictEqual(tab.who, 'opencode');
+    assert.ok(tab.effortSel.classList.contains('hidden'), 'no Claude effort for another AI');
+    global.SW.closeTab(tab); await settle();
+    global.fakeAgents.forEach((a) => { a.on = false; });
   },
 
 };

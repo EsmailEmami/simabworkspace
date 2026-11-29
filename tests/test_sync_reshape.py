@@ -42,7 +42,6 @@ class GuardRebase(unittest.TestCase):
         os.makedirs(self.loc + "/node_modules/x")
         self.f = Fake(self.t)
         self.assertEqual(self.f.g.verify(session("p", self.loc, self.rem)), (None, None))
-        self.f.g.snapped["p"] = time.time()
 
     def s(self, lf, rf, **k):
         return sess(lf, rf, loc=self.loc, rem=self.rem, **k)
@@ -143,10 +142,9 @@ class SetIgnoresFlow(unittest.TestCase):
                       "conflicts": [{"root": "a", "alphaChanges": [], "betaChanges": []}], "excludedConflicts": 51}]
         self.app = sw.App(self.store, sw.ServerConf("esi", "h", "225", ""))
 
-    def test_order_snapshot_busy_script_rebase(self):
+    def test_order_busy_script_rebase(self):
         order, g = [], self.app.guard
         g.roots["shop"] = {"id": "abcdef0123456789"}
-        g.snapshot = lambda s, force=False: order.append(("snap", force, "shop" in self.app.reshaping))
 
         def script(a, **k):
             order.append(("script", a, g._busy("shop")))
@@ -155,8 +153,7 @@ class SetIgnoresFlow(unittest.TestCase):
         with mock.patch.object(sw, "mutagen_sessions", side_effect=lambda timeout=8, fresh=False: new if fresh else self.sess), \
                 mock.patch.object(self.app, "run_script", side_effect=script):
             self.app.set_ignores("shop", ["node_modules", "graphify-out"], winner="local")
-        self.assertEqual(order[0], ("snap", True, True))
-        self.assertEqual(order[1], ("script", ["ignore", "shop", "node_modules,graphify-out", "--winner", "local"], True))
+        self.assertEqual(order[0], ("script", ["ignore", "shop", "node_modules,graphify-out", "--winner", "local"], True))
         self.assertNotIn("shop", self.app.reshaping)
         self.assertTrue(g.roots["shop"]["fresh"])
         self.assertEqual(g.roots["shop"]["sig"], "new|node_modules\ngraphify-out")

@@ -17,7 +17,7 @@ MARKER = ".simab-root"
 ID_RE = re.compile(r"[A-Za-z0-9_-]{8,64}")
 INSTALL_PATH = "~/.simabworkspace/syncguard.py"
 DEFAULTS = {"on": True, "dropPct": 20, "dropMin": 20, "dropFiles": 500, "emptyFiles": 3, "fullFiles": 30,
-            "topDirs": True}
+            "topDirs": True, "pausedMin": 10}
 WINDOW = 180          # seconds: a drop is measured against the most files seen in this window
 
 

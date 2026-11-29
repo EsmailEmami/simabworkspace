@@ -92,6 +92,38 @@ class FilesTree(base.TmpHome):
         with self.assertRaises(sw.ApiError):
             sw.fs_call(self.app, self.p, "delete", "README.md")
 
+    def test_locate_a_file_named_in_a_chat(self):
+        Path(self.root, "src", "deep", "main.go").write_text("package deep\n")
+        Path(self.root, "src", "deep", "only.ts").write_text("x\n")
+        Path(self.root, "node_modules", "dep", "only.ts").write_text("x\n")
+        p = dict(self.p, remote="~/work/proj")
+
+        def loc(ref, proj=p):
+            return sw.fs_call(self.app, proj, "locate", ref)["files"]
+        self.assertEqual(loc("only.ts"), ["src/deep/only.ts"])            # a bare name; node_modules is skipped
+        self.assertEqual(sorted(loc("main.go")), ["src/deep/main.go", "src/main.go"])
+        self.assertEqual(loc("deep/main.go"), ["src/deep/main.go"])
+        self.assertEqual(loc("eep/main.go"), [])                          # whole folder names only
+        self.assertEqual(loc("./src/main.go"), ["src/main.go"])
+        self.assertEqual(loc("README.md"), ["README.md"])
+        self.assertEqual(loc("none.ts"), [])
+        # full server paths fit the copy on this computer; other full paths do not
+        self.assertEqual(loc("/home/esi/work/proj/src/main.go"), ["src/main.go"])
+        self.assertEqual(loc("~/work/proj/src/main.go"), ["src/main.go"])
+        self.assertEqual(loc("/srv/proj/src/main.go", dict(p, remote="/srv/proj")), ["src/main.go"])
+        self.assertEqual(loc(os.path.join(os.path.realpath(self.root), "src", "main.go")), ["src/main.go"])
+        self.assertEqual(loc(os.path.join(self.tmp.name, "secret", "key")), [])
+        self.assertEqual(loc("/home/esi/other/src/main.go"), [])
+        with self.assertRaises(sw.ApiError):
+            loc("../secret/key")
+
+    def test_locate_on_the_server(self):
+        self.app = sw.App(self.store, sw.ServerConf("esi", "h"))
+        p = dict(self.p, local="", localExists=False, remote=self.root)
+        with mock.patch.object(sw, "remote_python", side_effect=run_like_server):
+            self.assertEqual(sw.fs_call(self.app, p, "locate", "main.go")["files"], ["src/main.go"])
+            self.assertEqual(sw.fs_call(self.app, p, "locate", self.root + "/src/main.go")["files"], ["src/main.go"])
+
     def test_on_the_server_same_answers(self):
         self.app = sw.App(self.store, sw.ServerConf("esi", "h"))
         p = dict(self.p, local="", localExists=False, remote=self.root)

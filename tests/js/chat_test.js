@@ -1037,6 +1037,119 @@ const tests = {
     assert.strictEqual(self.devsEl.querySelector('.pc-port').textContent, ':4200 ↗', 'an old app sends only url');
   },
 
+  async 'a file named in the text: hover says where it is, a click opens it there at its line'() {
+    const { tab, feed } = newTab();
+    const wait = () => new Promise((r) => setTimeout(r, 5));
+    const api0 = global.apiImpl, open0 = global.SW.openSession, menu0 = global.SW.showMenu;
+    const urls = [], opened = [];
+    let menu = null, answer = () => [];
+    global.apiImpl = (m, u) => {
+      urls.push(decodeURIComponent(u));
+      return Promise.resolve({ files: answer(decodeURIComponent(u)) });
+    };
+    global.SW.openSession = (spec) => Promise.resolve({ openAt: (p, l) => opened.push([spec.project, p, l]) });
+    global.SW.showMenu = (x, y, items) => { menu = items; };
+    const say = (id, text) => {
+      feed({ t: 'e', e: { type: 'assistant', message: { id, content: [{ type: 'text', text }] } } });
+      const all = byClass(tab.msgs, 'ic-file');
+      return all[all.length - 1];
+    };
+    try {
+      feed({ t: 's', state: { alive: true }, events: [] });
+      feed({ t: 'e', e: { type: 'assistant', message: { id: 'r1', content: [{ type: 'tool_use', id: 'r', name: 'Read', input: { file_path: '/home/esi/p/web/src/base-index.component.ts' } }] } } });
+      // only the name: the file this chat has read
+      answer = (u) => u === 'fs/p/locate?path=/home/esi/p/web/src/base-index.component.ts' ? ['web/src/base-index.component.ts'] : [];
+      let el = say('m1', 'در `base-index.component.ts:42` :');
+      el.dispatch('mouseenter'); await wait();
+      assert.strictEqual(el.title, 'web/src/base-index.component.ts:42');
+      const n = urls.length;
+      el.dispatch('click'); await wait();
+      assert.strictEqual(urls.length, n, 'found once, not asked again');
+      assert.deepStrictEqual(opened.pop(), ['p', 'web/src/base-index.component.ts', 42]);
+      // selecting a part of the name with the mouse is not a click
+      const sel0 = window.getSelection;
+      window.getSelection = () => 'base-index';
+      el.dispatch('click'); await wait();
+      window.getSelection = sel0;
+      assert.strictEqual(opened.length, 0);
+      // not used here: searched in the project; more than one → pick
+      answer = (u) => u === 'fs/p/locate?path=main.go' ? ['a/main.go', 'b/main.go'] : [];
+      el = say('m2', '`main.go`');
+      el.dispatch('click', { clientX: 1, clientY: 1 }); await wait();
+      assert.deepStrictEqual(menu.map((i) => i.label), ['a/main.go', 'b/main.go']);
+      menu[1].action(); await wait();
+      assert.deepStrictEqual(opened.pop(), ['p', 'b/main.go', 0]);
+      // a full path in another project: the server's files
+      answer = (u) => u === 'fs/~/locate?path=/home/esi/x@pc/y.py' ? ['x@pc/y.py'] : [];
+      el = say('m3', '`/home/esi/x@pc/y.py#L7`');
+      el.dispatch('click'); await wait();
+      assert.deepStrictEqual(opened.pop(), [undefined, 'x@pc/y.py', 7]);
+      // nowhere: no empty Files tab
+      answer = () => [];
+      el = say('m4', '`gone.ts`');
+      el.dispatch('click'); await wait();
+      assert.strictEqual(opened.length, 0);
+      assert.match(toasts[toasts.length - 1], /File not found: gone\.ts/);
+    } finally {
+      global.apiImpl = api0; global.SW.openSession = open0; global.SW.showMenu = menu0;
+    }
+  },
+
+  async 'text selected in the chat: a Copy button by the mouse; it copies and goes away'() {
+    const { tab, feed } = newTab();
+    const wait = () => new Promise((r) => setTimeout(r, 5));
+    const tips = () => byClass(document.body, 'copy-tip');
+    const sel0 = window.getSelection, nav0 = Object.getOwnPropertyDescriptor(global, 'navigator');
+    const iw0 = window.innerWidth;
+    let text = 'some words', node = null;
+    const copied = [];
+    window.innerWidth = 1000;
+    window.getSelection = () => ({ anchorNode: node, focusNode: node, toString: () => text });
+    Object.defineProperty(global, 'navigator', { configurable: true, writable: true, value: { clipboard: { writeText: (t) => { copied.push(t); return Promise.resolve(); } } } });
+    const drag = async (extra) => {
+      document.dispatch('pointerdown', { target: node });
+      tab.pane.dispatch('pointerdown', { target: node });
+      global.dispatchEvent(Object.assign({ type: 'pointerup', pointerType: 'mouse', button: 0, clientX: 300, clientY: 200 }, extra || {}));
+      await wait();
+    };
+    try {
+      feed({ t: 's', state: { alive: true }, events: [] });
+      feed({ t: 'e', e: { type: 'assistant', message: { id: 'm1', content: [{ type: 'text', text: 'some words here' }] } } });
+      node = byClass(tab.msgs, 'md')[0];
+      await drag();
+      assert.strictEqual(tips().length, 1);
+      assert.strictEqual(tips()[0].style.top, '160px');
+      let kept = false;
+      tips()[0].dispatch('mousedown', { preventDefault() { kept = true; } });
+      assert.ok(kept, 'pressing it keeps the selection');
+      tips()[0].click(); await wait();
+      assert.deepStrictEqual(copied, ['some words']);
+      assert.strictEqual(tips()[0].textContent, 'Copied');
+      // selecting again: one button only; near the top it goes under the mouse
+      await drag({ clientY: 10 });
+      assert.strictEqual(tips().length, 1);
+      assert.strictEqual(tips()[0].style.top, '28px');
+      document.dispatch('keydown', { key: 'Control' });
+      assert.strictEqual(tips().length, 1);
+      text = ''; document.dispatch('selectionchange');
+      assert.strictEqual(tips().length, 0, 'nothing selected any more');
+      await drag();
+      assert.strictEqual(tips().length, 0, 'a plain click shows nothing');
+      text = 'x';
+      await drag({ pointerType: 'touch' });
+      await drag({ button: 2 });
+      assert.strictEqual(tips().length, 0, 'not for a finger or the right button');
+      node = document.body;
+      tab.pane.dispatch('pointerdown', { target: tab.scroller });
+      global.dispatchEvent({ type: 'pointerup', pointerType: 'mouse', button: 0, clientX: 5, clientY: 200 });
+      await wait();
+      assert.strictEqual(tips().length, 0, 'only text of the chat');
+    } finally {
+      window.getSelection = sel0; window.innerWidth = iw0;
+      if (nav0) Object.defineProperty(global, 'navigator', nav0); else delete global.navigator;
+    }
+  },
+
   'markdown: code, lists, tables, links'() {
     const md = global.SWChat.markdown('# عنوان\n\nمتن `کد` و **پررنگ** https://x.dev\n\n- یک\n- دو\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```go\nfmt.Println(1)\n```');
     assert.strictEqual(md.querySelectorAll('h3').length, 1);

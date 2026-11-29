@@ -32,6 +32,7 @@ kbd { font: 11px var(--mono); padding: 0 5px; border: 1px solid var(--line2); bo
 .hidden { display: none !important; }
 .muted { color: var(--faint); }
 .grow { flex: 1; }
+::selection { background: #3d6fd6; color: #fff; }
 ::-webkit-scrollbar { width: 9px; height: 9px; }
 ::-webkit-scrollbar-thumb { background: #262c36; border-radius: 9px; border: 2px solid transparent; background-clip: padding-box; }
 ::-webkit-scrollbar-track { background: transparent; }
@@ -282,6 +283,8 @@ html.tear-in body { animation: tear-in .28s ease-out; }
 .md hr { border: none; border-top: 1px solid var(--line2); margin: 10px 0; }
 .md a { color: var(--accent); }
 code.ic { font: 12px var(--mono); padding: 1px 5px; border-radius: 4px; background: var(--bg3); color: #c0caf5; unicode-bidi: isolate; word-break: break-all; }
+.copy-tip { position: fixed; z-index: 60; width: 62px; height: 26px; padding: 0; border: 1px solid var(--line2); border-radius: 6px; background: var(--bg3); color: var(--text); font-size: 12px; text-align: center; box-shadow: 0 6px 18px #000a; user-select: none; }
+.copy-tip:hover { background: #222937; border-color: var(--accent); }
 code.ic.ic-file { cursor: pointer; text-decoration: underline dotted; }
 code.ic.ic-file:hover { background: var(--bg4, #2a2f45); }
 .tablewrap { overflow-x: auto; margin-bottom: 8px; }

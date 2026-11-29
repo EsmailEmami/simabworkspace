@@ -23,12 +23,59 @@
   var TOOL_FA = {};   // tool names are shown as-is (Bash, Read, Edit…)
 
   // ------------------------------------------------------------------ markdown (DOM, no innerHTML)
-  var _curProject = null;   // set by markdown(src, proj); used by inline() for file-ref links
-  var FILE_RE = /^((?:[\w.-]+\/)*[\w.-]+\.(js|ts|jsx|tsx|py|html|css|json|md|sh|yaml|yml|go|rs|rb|java|cpp|c|h|vue|svelte|txt|sql|toml|scss|less|tf|kt|swift|cs|fs))(?::\d+(?:-\d+)?)?$/;
-  function openCodeRef(proj, ref) {
-    var path = ref.replace(/:[\d-]+$/, '');
-    SW.openSession({ kind: 'files', project: proj || undefined }).then(function (t) { if (t && t.openFile) t.openFile(path); });
+  var _curChat = null;      // set by markdown(src, chat); used by inline() for file-ref links
+  var FILE_RE = /^((?:~?\/|\.\/)?(?:[\w.@+()\[\]-]+\/)*[\w.@+()\[\]-]+\.(?:js|ts|jsx|tsx|py|html|css|json|md|sh|yaml|yml|go|rs|rb|java|cpp|c|h|vue|svelte|txt|sql|toml|scss|less|tf|kt|swift|cs|fs))(?:(?::|#L)(\d+)(?:[-:]L?\d+)?)?$/;
+
+  // Where a path named in the text really is → [{ project, path }]. Claude often writes only the
+  // file's name: first the files this chat has used, then a search in the project's folder.
+  function locateRef(chat, path) {
+    var proj = chat.info.spec.project || '';
+    function ask(key, p) {
+      return api('GET', 'fs/' + encodeURIComponent(key || '~') + '/locate?path=' + encodeURIComponent(p)).then(function (d) {
+        return (d.files || []).map(function (f) { return { project: key, path: f }; });
+      });
+    }
+    function full(p) {      // a full path can also be in another project: then the server's files
+      return ask(proj, p).catch(function () { return []; }).then(function (r) { return r.length || !proj ? r : ask('', p); });
+    }
+    if (/^~?\//.test(path)) return full(path);
+    var tail = '/' + path.replace(/^(\.\/)+/, '');
+    var used = Object.keys(chat.usedFiles || {}).filter(function (f) { return f.slice(-tail.length) === tail; }).slice(-5);
+    return Promise.all(used.map(function (f) { return full(f).catch(function () { return []; }); })).then(function (rs) {
+      var hits = [].concat.apply([], rs);
+      return hits.length ? hits : ask(proj, path);
+    });
   }
+
+  function fileRef(el, chat, m) {
+    var path = m[1], line = parseInt(m[2], 10) || 0, at = line ? ':' + line : '', job = null;
+    function find() {
+      if (!job) {
+        job = locateRef(chat, path).then(function (hits) {
+          el.title = hits.length ? hits.map(function (x) { return x.path + at; }).join('\n') : 'File not found: ' + path;
+          if (!hits.length) job = null;            // it may be made later
+          return hits;
+        }, function (e) { job = null; throw e; });
+      }
+      return job;
+    }
+    function open(hit) {
+      return SW.openSession({ kind: 'files', project: hit.project || undefined, title: hit.project ? undefined : 'Files · server' })
+        .then(function (t) { if (t && t.openAt) return t.openAt(hit.path, line); });
+    }
+    el.classList.add('ic-file');
+    el.title = path + at;
+    el.addEventListener('mouseenter', function () { find().catch(function () { /* a click says why */ }); });
+    el.addEventListener('click', function (ev) {
+      if (String(window.getSelection ? window.getSelection() : '')) return;      // the end of selecting text, not a click
+      find().then(function (hits) {
+        if (!hits.length) { toast('File not found: ' + path); return; }
+        if (hits.length === 1) return open(hits[0]);
+        SW.showMenu(ev.clientX, ev.clientY, hits.map(function (x) { return { label: x.path + at, action: function () { open(x); } }; }));
+      }).catch(fail);
+    });
+  }
+
   function inline(text) {
     var out = [];
     var re = /(`[^`]+`)|(\*\*[^*]+\*\*)|(\[[^\]]+\]\((https?:\/\/[^)\s]+)\))|(https?:\/\/[^\s)<]+)|(\*[^*\s][^*]*\*)/g;
@@ -38,7 +85,8 @@
       if (m[1]) {
         var code = m[1].slice(1, -1);
         var cel = h('code', { class: 'ic', dir: 'ltr' }, code);
-        if (_curProject !== null && FILE_RE.test(code)) { cel.classList.add('ic-file'); (function (c) { cel.addEventListener('click', function () { openCodeRef(_curProject, c); }); })(code); }
+        var ref = _curChat && FILE_RE.exec(code);
+        if (ref) fileRef(cel, _curChat, ref);
         out.push(cel);
       }
       else if (m[2]) out.push(h('strong', null, inline(m[2].slice(2, -2))));
@@ -60,9 +108,37 @@
         } }, 'copy')), pre);
   }
 
-  function markdown(src, proj) {
-    var prev = _curProject;
-    if (proj !== undefined) _curProject = proj;
+  // ------------------------------------------------------------------ Copy button over selected text
+  var tip = null;
+  function hideTip() { if (tip) { tip.remove(); tip = null; } }
+  function selectedIn(el) {
+    var s = window.getSelection && window.getSelection(), t = s ? String(s) : '';
+    return t.trim() && el.contains(s.anchorNode) && el.contains(s.focusNode) ? t : '';
+  }
+  function showTip(el, x, y) {
+    hideTip();
+    var text = selectedIn(el);
+    if (!text) return;
+    var b = h('button', { class: 'copy-tip', title: 'Copy the selected text', onclick: function () {
+      Promise.resolve().then(function () { return navigator.clipboard.writeText(text); }).then(function () {
+        b.textContent = 'Copied';
+        setTimeout(function () { if (tip === b) hideTip(); }, 900);
+      }).catch(fail);
+    } }, 'Copy');
+    b.addEventListener('mousedown', function (e) { e.preventDefault(); });      // the text stays selected
+    b.style.left = Math.max(4, Math.min(x - 31, window.innerWidth - 66)) + 'px';
+    b.style.top = (y >= 44 ? y - 40 : y + 18) + 'px';
+    tip = b;
+    document.body.append(b);
+  }
+  document.addEventListener('pointerdown', function (e) { if (tip && !tip.contains(e.target)) hideTip(); }, true);
+  document.addEventListener('wheel', hideTip, { capture: true, passive: true });
+  document.addEventListener('keydown', function (e) { if (['Control', 'Shift', 'Alt', 'Meta'].indexOf(e.key) < 0) hideTip(); }, true);
+  document.addEventListener('selectionchange', function () { if (tip && !String(window.getSelection())) hideTip(); });
+
+  function markdown(src, chat) {
+    var prev = _curChat;
+    if (chat) _curChat = chat;
     var root = h('div', { class: 'md' });
     var lines = String(src || '').replace(/\r/g, '').split('\n');
     var i = 0, para = [];
@@ -146,7 +222,7 @@
       i++;
     }
     flush();
-    _curProject = prev;
+    _curChat = prev;
     return root;
   }
 
@@ -274,6 +350,7 @@
     this.mode = 'default';
     this.model = '';
     this.cards = {};          // tool_use_id -> card
+    this.usedFiles = {};      // full paths Claude's tools named: what a bare file name in the text means
     this.agents = {};         // running sub-agents (Task/Agent tool calls) -> live info
     this.perms = {};          // request_id -> card
     this.groups = {};         // assistant message id -> element
@@ -401,7 +478,14 @@
     //  would break a selection you are just starting)
     this.pane.addEventListener('pointerdown', function (e) {
       if (!self.scroller.contains(e.target)) { setTimeout(function () { self.updateAway(); }, 0); return; }
-      var done = function () { window.removeEventListener('pointerup', done, true); window.removeEventListener('pointercancel', done, true); setTimeout(function () { self.updateAway(); }, 0); };
+      var done = function (ev) {
+        window.removeEventListener('pointerup', done, true); window.removeEventListener('pointercancel', done, true);
+        setTimeout(function () {
+          self.updateAway();
+          // a finger has the phone's own copy menu; the right button opens the browser's
+          if (ev && ev.type === 'pointerup' && ev.pointerType !== 'touch' && !ev.button) showTip(self.scroller, ev.clientX, ev.clientY);
+        }, 0);
+      };
       window.addEventListener('pointerup', done, true);
       window.addEventListener('pointercancel', done, true);
     });
@@ -1052,7 +1136,7 @@
     if (el._timer) { clearTimeout(el._timer); el._timer = null; }
     if (el._mdTimer) {
       clearTimeout(el._mdTimer); el._mdTimer = null;
-      if (el._fullText !== undefined) el.replaceChildren(markdown(el._fullText, el._mdProject || ''));
+      if (el._fullText !== undefined) el.replaceChildren(markdown(el._fullText, this));
     }
     if (el._onDone) { var f = el._onDone; el._onDone = null; f(); }
     this.scrollEnd();
@@ -1061,18 +1145,17 @@
   // Stream text as markdown incrementally: re-render every 80 ms so headings, bold etc.
   // appear in formatted form while typing, not all at once at the end.
   P.liveMarkdown = function (el, text) {
-    if (!el._mdProject) el._mdProject = this.info.spec.project || '';
     el._fullText = (el._fullText || '') + text;
     var self = this;
     if (window.SWChat.instant) {
-      el.replaceChildren(markdown(el._fullText, el._mdProject));
+      el.replaceChildren(markdown(el._fullText, self));
       self.scrollEnd();
       return;
     }
     if (el._mdTimer) return;
     el._mdTimer = setTimeout(function () {
       el._mdTimer = null;
-      el.replaceChildren(markdown(el._fullText, el._mdProject));
+      el.replaceChildren(markdown(el._fullText, self));
       self.scrollEnd();
       if (el._onDone) { var f = el._onDone; el._onDone = null; f(); }
     }, 80);
@@ -1094,7 +1177,7 @@
       if (!b.text || !b.text.trim()) return null;
       this.turnText = true;
       (this.turnSpeech = this.turnSpeech || []).push(b.text);
-      var md = markdown(b.text, this.info.spec.project || '');
+      var md = markdown(b.text, this);
       md._md = b.text;                                   // "Read aloud" reads the words, not the layout
       return md;
     }
@@ -1106,6 +1189,10 @@
   P.onAssistant = function (e) {
     var self = this;
     var msg = e.message || {};
+    (msg.content || []).forEach(function (b) {
+      var f = b.type === 'tool_use' && b.input && (b.input.file_path || b.input.notebook_path);
+      if (typeof f === 'string' && f[0] === '/') self.usedFiles[f] = 1;
+    });
     if (e.parent_tool_use_id) { this.subagent(e.parent_tool_use_id, msg); return; }
     // Claude's own "API Error: …" stand-in answer: the result line under it says it once, with a hint and Retry
     if (msg.model === '<synthetic>' && (msg.content || []).some(function (b) { return b.type === 'text' && /^API Error/.test(b.text || ''); })) {
@@ -1330,7 +1417,7 @@
     this.setBusy(false);
     this.draft = null;
     if (!this.turnText && e.result && typeof e.result === 'string' && e.result.trim() && !e.is_error) {
-      this.add(h('div', { class: 'amsg' }, markdown(e.result)));     // safety net: always show the answer
+      this.add(h('div', { class: 'amsg' }, markdown(e.result, this)));     // safety net: always show the answer
       this.turnSpeech = [e.result];
     }
     this.turnText = false;
@@ -1721,7 +1808,7 @@
     var fb = h('textarea', { class: 'inp hidden', dir: 'auto', rows: 3, placeholder: 'What should change in the plan?' });
     var card = h('div', { class: 'perm-card plan-card' },
       h('div', { class: 'perm-title' }, 'Claude’s plan'),
-      h('div', { class: 'plan-body' }, markdown(input.plan || '')),
+      h('div', { class: 'plan-body' }, markdown(input.plan || '', this)),
       h('div', { class: 'perm-actions' },
         h('button', { class: 'btn primary sm', title: 'Start, editing files without asking', onclick: function () {
           self.answer(rid, true, false, '', null, [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }]);
@@ -2121,6 +2208,7 @@
   };
 
   P.dispose = function () {
+    hideTip();
     this.closed = true;
     clearInterval(this.timer);
     if (this.voice) this.voice.destroy();

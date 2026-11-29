@@ -4200,7 +4200,7 @@ class GitRepo:
 # (python3 -c) — so both sides behave the same. Paths never leave the project:
 # every request is resolved with realpath and must stay inside the project root.
 FS_PY = r'''
-import os, sys, json, base64, subprocess
+import os, sys, json, base64, subprocess, time
 
 FS_SKIP = {"node_modules", "dist", "build", ".angular", "vendor", "tmp", ".next", ".cache", ".dart_tool",
            "__pycache__", ".venv", ".gradle", ".nuxt", "coverage"}
@@ -4298,6 +4298,34 @@ def fs_read(root, rel):
 
 
 WALK_SKIP = FS_SKIP | {".git", ".idea", "docker/data"}
+
+
+def fs_locate(root, ref, limit=20, seconds=8):
+    """The files a path named in a chat can mean, relative to root. A full path: that file only.
+    Else the file at that place, or (none there) every file whose path ends with it."""
+    root, _ = fs_resolve(root, "")
+    ref = os.path.expanduser(ref) if ref.startswith("~/") else ref
+    if ref.startswith("/"):
+        full = os.path.realpath(ref)
+        inside = full.startswith(root.rstrip(os.sep) + os.sep) and os.path.isfile(full)
+        return {"files": [os.path.relpath(full, root).replace(os.sep, "/")] if inside else [], "more": False}
+    while ref.startswith("./"):
+        ref = ref[2:]
+    _, full = fs_resolve(root, ref)
+    if ref and os.path.isfile(full):
+        return {"files": [ref], "more": False}
+    out, end, tail, name = [], time.time() + seconds, "/" + ref, ref.split("/")[-1]
+    for d, dirs, files in os.walk(root):
+        if time.time() > end:
+            return {"files": out, "more": True}
+        dirs[:] = sorted(x for x in dirs if x not in WALK_SKIP and not x.startswith("."))
+        if name in files:
+            rel = os.path.relpath(os.path.join(d, name), root).replace(os.sep, "/")
+            if ("/" + rel).endswith(tail):
+                out.append(rel)
+                if len(out) >= limit:
+                    return {"files": out, "more": True}
+    return {"files": out, "more": False}
 
 
 def fs_git_files(folder, prefix):
@@ -4513,8 +4541,11 @@ def fs_main(argv):
             os.replace(tmp, dest)
             print(json.dumps({"path": fs_rel(root_real, dest), "size": len(data)}))
             return
-        if op not in ("list", "read", "all"):
+        if op not in ("list", "read", "all", "locate"):
             raise FsError("bad request")
+        if op == "locate":
+            print(json.dumps(fs_locate(root, rel)))
+            return
         if op == "all":
             print(json.dumps({"files": fs_all(root)}))
             return
@@ -5563,8 +5594,16 @@ def fs_remote(project: dict, conf, args: list, **kw):
 
 def fs_call(app, project: dict, op: str, path: str, where: str = None) -> dict:
     """List a folder / read a file of a project, on this machine or on the server."""
-    if op not in ("list", "read"):
+    if op not in ("list", "read", "locate"):
         raise ApiError(404, "not found")
+    if op == "locate" and isinstance(path, str):
+        # Claude names server paths; made relative here, so they also fit the copy on this computer
+        base = (project.get("remote") or "").rstrip("/")
+        if base.startswith("~/"):
+            m = re.match(r"(?:~|/root|/home/[^/]+|/Users/[^/]+)/" + re.escape(base[2:]) + "/(.+)", path, re.S)
+            path = m.group(1) if m else path
+        elif base.startswith("/") and path.startswith(base + "/"):
+            path = path[len(base) + 1:]
     if not isinstance(path, str) or not fs_path_ok(path):
         raise ApiError(400, "bad path")
     if app.web:
@@ -5578,7 +5617,7 @@ def fs_call(app, project: dict, op: str, path: str, where: str = None) -> dict:
     if where == "local":
         ns = fs_local()
         try:
-            res = ns["fs_list"](project["local"], path) if op == "list" else ns["fs_read"](project["local"], path)
+            res = ns["fs_" + op](project["local"], path)
         except ns["FsError"] as e:
             raise ApiError(400, str(e))
         except OSError as e:

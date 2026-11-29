@@ -495,6 +495,27 @@
     }).catch(function (e) { if (still()) self.vbody.replaceChildren(h('div', { class: 'muted files-note' }, e.message)); });
   };
 
+  // Open a file named somewhere else (a chat): show it in the tree too, at that line
+  P.openAt = function (path, line) {
+    var self = this;
+    return this.openFile(path).then(function () {
+      if (!self.file || self.file.path !== path) return;          // unsaved changes were kept
+      self.reveal(path).catch(function () { /* the file itself is open */ });
+      if (line && self.file.data && typeof self.file.data.text === 'string') self.goLine(line);
+    });
+  };
+
+  P.goLine = function (line) {
+    var ta = this.editor;
+    if (!ta) return;
+    var rows = ta.value.split('\n'), n = Math.min(Math.max(1, line), rows.length);
+    var at = rows.slice(0, n - 1).join('\n').length + (n > 1 ? 1 : 0);
+    ta.focus({ preventScroll: true });
+    ta.selectionStart = ta.selectionEnd = at;
+    this.markLine();
+    this.vbody.scrollTop = Math.max(0, 8 + (n - 1) * LINE_H - (this.vbody.clientHeight || 0) / 3);
+  };
+
   P.content = function (d) {
     if (d.image) {
       return h('div', { class: 'files-img' }, h('img', { src: d.image, alt: d.path, onclick: function () { SW.viewImage(d.image); } }));
@@ -552,6 +573,7 @@
     });
     if (f) { f.editing = true; f.dirty = false; }
     this.editor = ta;
+    this.markLine = caretLine;
     paint();
     return h('div', { class: 'files-code ft-editor' }, nums, h('div', { class: 'ft-stack' }, cur, view, ta));
   };

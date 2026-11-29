@@ -61,6 +61,16 @@ class StoreTests(TmpHome):
         self.assertEqual(sw.Store(self.store.path).settings["composer"], "always")
         self.assertEqual(oct(self.store.path.stat().st_mode & 0o777), "0o600")
 
+    def test_old_setting_values_do_not_block_saving(self):
+        # ownCopy was a checkbox: Settings showed an empty list and Save said "invalid value for ownCopy"
+        for old, new in ((True, "auto"), (False, "never"), ("always", "always"), ("gone", "auto")):
+            self.store.data["settings"].update(ownCopy=old, copyPull="gone")
+            self.store.save()
+            st = sw.Store(self.store.path)
+            self.assertEqual((st.settings["ownCopy"], st.settings["copyPull"]), (new, "notify"))
+            s = st.update_settings({**{k: st.settings[k] for k in sw.SETTING_CHOICES}, "browser": "default"})
+            self.assertEqual((s["browser"], s["ownCopy"]), ("default", new))
+
     def test_starred_setting(self):
         self.assertEqual(self.store.settings["starred"], [])
         s = self.store.update_settings({"starred": [" menu:Git… ", "cmd:shop: files", "menu:Git…", "", "x" * 300]})

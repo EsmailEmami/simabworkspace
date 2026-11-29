@@ -455,6 +455,11 @@ class Store:
             d["manual"] = []
         s = dict(DEFAULT_SETTINGS)
         s.update({k: v for k, v in (d.get("settings") or {}).items() if k in DEFAULT_SETTINGS})
+        if isinstance(s["ownCopy"], bool):       # a checkbox in older versions
+            s["ownCopy"] = "auto" if s["ownCopy"] else "never"
+        for k, ok in SETTING_CHOICES.items():    # a value an older version left: the list is empty, every Save fails
+            if s[k] not in ok:
+                s[k] = DEFAULT_SETTINGS[k]
         d["settings"] = s
         d.setdefault("projects", {})
         d.setdefault("manual", [])

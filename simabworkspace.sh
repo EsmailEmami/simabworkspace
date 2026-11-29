@@ -49,19 +49,7 @@
 #    1.66.3  2026-11-25  Linux installer adds the app-menu entry; Share a port chooses the computer; only connected computers that have the project are offered; the sidebar mark names the computer
 #    1.67.0  2026-11-25  Same on every device: starter message, project name and colour, stars, chat default mode/model/effort; Add project on a new computer starts with the Not synced list of that folder
 #    1.68.0  2026-11-25  Several computers on: a chat runs on one (the one it was opened on, the next only while it is off); Settings → Sync: Sync all to this computer, Copy from another computer (starter, run commands, names, colours)
-#    1.73.0  2026-11-28  Sync activity: click a project's sync bar (or ⋯ → Sync activity, Sync details → Live activity) to see live what comes to this computer and goes to the server; new projects do not sync .git by default
-#    1.74.0  2026-11-28  History shows what was done on your other computers and on the web too, each row marked ⚒ computer / Web / here
-#    1.75.0  2026-11-28  One Sync window per project: ⋯ → Sync… has every sync option (pause, not synced, .git, own copy, move, stop) with status and conflicts
-#    1.76.0  2026-11-28  Sync window in tabs (Overview, Conflicts, What syncs, Where); project Sessions list every computer's conversations again (⚒ chip), opening one continues a copy here
-#    1.78.1  2026-11-28  The Claude button is now Chat: pick Claude or another AI (opencode, …) for a new chat
-#    1.78.3  2026-11-28  Tab bar: scroll wheel scrolls the strip instead of switching tabs
-#    1.78.2  2026-11-28  Resume / Pause in the Sync window show their result there; a Resume that leaves it paused says why
-#    1.78.0  2026-11-28  Other AI beside Claude: opencode, Gemini CLI, Codex, Qwen Code or your own ACP agent run on your computer, in the same chat panel (Settings → AI, project ⋯ → New chat: …; web via the Computers link + MFA unlock); chat text can be selected again on Linux
-#    1.77.0  2026-11-28  Sync button beside Git; Sync → Computers tab: every computer's copy, bring / send work, remove old copies; ⚒↑ when another computer has work not pushed; quit warns about work not pushed; own copy only when the other computer is on (auto/always/never)
-#    1.72.2  2026-11-28  Own server copy: folders the server user cannot read (a container database, docker/data/main-db) and Not synced paths are left out of the copy, and the unreadable ones join Not synced
-#    1.72.1  2026-11-27  Sync to this computer: a folder that already has files can be merged (a "Merge" choice after the error) instead of a dead end
-#    1.72.0  2026-11-27  Not synced: a change is safe (snapshot, recreate, guard counts start again, optional winner for the first round, then two-way-safe); new defaults (graphify-out, .dev-run, *.log); guard: a new list / recreated session / CLI resume is no mass delete, every pause logged, a long pause told; Mutagen left-out conflicts counted + one side wins all; sync list never blocks; git name/email check; onpc keeps remote URLs and ssh commands; a new project takes run commands from my other computers
-#    1.71.0  2026-11-27  Two computers: a chat runs only on the computer it was opened on and its tab stays there; each computer gets its own server copy (folder@computer), changes cross via git push / pull, a Pull notice after the other one pushes
+#    1.78.4  2026-11-29  Files tab: Chat button (✳) opens Claude chat; file paths in chat output are clickable (opens Files tab)
 #    1.70.2  2026-11-27  Linux Wayland: the window opens under XWayland so the dock shows the logo, not a gear
 #    1.70.1  2026-11-27  Tab drag: a gap shows where the tab lands and the tabs slide; a tab dragged out opens a smaller window under the mouse that fades in
 #    1.70.0  2026-11-27  Sidebar: no file tree; a Files button under Usage opens the Files tab of the active project
@@ -431,7 +419,7 @@
 
 set -u -o pipefail
 
-VERSION="1.78.3"
+VERSION="1.78.4"
 APP="simabworkspace"
 LABEL="simabworkspace=managed"
 
@@ -440,7 +428,7 @@ DEFAULT_HOST="${SIMAB_HOST:-}"
 DEFAULT_PORT="${SIMAB_PORT:-22}"
 
 # Folders that are never synced (rebuilt locally / too big / server-only data).
-DEFAULT_IGNORES="node_modules,.angular,dist,tmp,docker/data,.dart_tool,build,.next,.nuxt,.cache,__pycache__,.venv,.gradle,graphify-out,.dev-run,*.log"
+DEFAULT_IGNORES="node_modules,.angular,dist,tmp,docker/data,.dart_tool,build,.next,.nuxt,.cache,__pycache__,.venv,.gradle"
 
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/$APP"
 CONFIG_FILE="$CONFIG_DIR/config"
@@ -1230,16 +1218,14 @@ add_project_menu() {
   esac
 }
 
-# add_project [SERVER_FOLDER] [--local PATH] [--name NAME] [--git on|off] [--yes] [--no-wait] [--merge]
-#   --merge: the local folder may already have files; they are merged (differences become conflicts).
+# add_project [SERVER_FOLDER] [--local PATH] [--name NAME] [--git on|off] [--yes] [--no-wait]
 #   Download a project from the server to this machine, then sync it.
 #   Without arguments it asks (folder list, local folder, …); --yes never asks.
 add_project() {
   title "Add project"
-  local rpath="" lpath="" name="" git="" yes=0 nowait=0 ign_given=0 ign_list="" paused=0 merge=0
+  local rpath="" lpath="" name="" git="" yes=0 nowait=0 ign_given=0 ign_list="" paused=0
   while [ $# -gt 0 ]; do
     case "$1" in
-      --merge)   merge=1; shift ;;
       --local)   lpath="${2:-}"; shift 2 ;;
       --ignores) ign_given=1; ign_list="${2:-}"; shift 2 ;;
       --name)    name="${2:-}"; shift 2 ;;
@@ -1318,8 +1304,8 @@ add_project() {
   if [ -d "$lpath" ] && [ -n "$(ls -A "$lpath" 2>/dev/null)" ]; then
     warn "$lpath is not empty. Its files will be MERGED with the server copy (both directions)."
     warn "Files that differ on both sides become conflicts (nothing is overwritten)."
-    if [ $yes -eq 1 ] && [ $merge -eq 0 ]; then err "Not merging automatically — pick an empty or new local folder."; return 1; fi
-    [ $yes -eq 1 ] || confirm "Continue?" n || return 1
+    if [ $yes -eq 1 ]; then err "Not merging automatically — pick an empty or new local folder."; return 1; fi
+    confirm "Continue?" n || return 1
   fi
   # never make the parents: a missing /media/…/DISK2 means the disk is not mounted, not "create it"
   if [ ! -d "$(dirname "$lpath")" ]; then
@@ -1441,24 +1427,18 @@ project_action() {
 #   git on  (default): .git folders are synced too
 #   git off          : .git / .svn / .hg are skipped (--ignore-vcs)
 #   ignores ""       : nothing is ignored
-#   winner local|server: one first round where that side wins every conflict (two-way-resolved: alpha wins,
-#     so the winner is made alpha); callers recreate it two-way-safe once it is in sync (ignore_set --winner)
 create_session() {
-  local vcs="--no-ignore-vcs" ign=() mode=two-way-safe a="$2" b="$3"
+  local vcs="--no-ignore-vcs" ign=()
   [ "${5:-on}" = "off" ] && vcs="--ignore-vcs"
   [ -n "$4" ] && ign=(--ignore "$4")
   [ "${6:-0}" = "1" ] && ign+=(--paused)   # not an ignore — rides along in the same array
-  case "${7:-}" in
-    local)  mode=two-way-resolved ;;
-    server) mode=two-way-resolved; a="$3"; b="$2" ;;
-  esac
   mutagen sync create \
     --name "$1" \
     --label "$LABEL" \
-    --sync-mode "$mode" \
+    --sync-mode two-way-safe \
     "$vcs" \
     ${ign[@]+"${ign[@]}"} \
-    "$a" "$b"
+    "$2" "$3"
 }
 
 # session_git <session json> -> "on" | "off"
@@ -1715,27 +1695,14 @@ git_toggle() {
   wait_sync "$new_name" && ok "In sync."
 }
 
-# ignore_set [name] [list|--default] [--winner local|server] [--force] — what is never synced for a project
-# (comma list of Mutagen ignore patterns: "node_modules" anywhere, "/dist" only at the top, "*.log"…).
+# ignore_set [name] [list|--default] — what is never synced for a project (comma list of
+# Mutagen ignore patterns: "node_modules" anywhere, "/dist" only at the top, "*.log"…).
 # Mutagen cannot change this on a live session, so it is recreated with the same name,
 # folders and git setting. Files already copied stay where they are.
-# A new session has no history: every file that differs on the two sides is a conflict (two-way-safe).
-#   --winner local|server: the first round lets that side win them all (two-way-resolved), then the
-#                          session is recreated two-way-safe (the sides are equal then: no conflicts)
-#   --force              : recreate even when the list is the same (a winner round, back to two-way-safe)
 ignore_set() {
   title "Not synced"
   daemon_running || daemon_start
-  local name="${1:-}" want="${2-__ask__}" winner="" force=0
-  shift 2 2>/dev/null || shift $#
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --winner) winner="${2:-}"; shift ;;
-      --force)  force=1 ;;
-    esac
-    shift
-  done
-  case "$winner" in ""|local|server) ;; *) err "--winner: local or server"; return 1 ;; esac
+  local name="${1:-}" want="${2-__ask__}"
   [ -z "$name" ] && { name=$(pick_project "Project") || return 1; }
   local s
   s=$(sessions_json | jq -c --arg n "$name" 'first(.[] | select((.name // .identifier) == $n)) // empty')
@@ -1764,25 +1731,15 @@ ignore_set() {
   case "$want" in --default|-) want="$DEFAULT_IGNORES" ;; esac
   # tidy: split on commas/new lines, trim, drop empty and repeated entries, keep the order
   want=$(printf '%s' "$want" | tr '\n' ',' | awk -v RS=',' '{ gsub(/^[ \t\r]+|[ \t\r]+$/, ""); if ($0 != "" && !seen[$0]++) printf "%s%s", (n++ ? "," : ""), $0 }')
-  [ "$want" = "$cur" ] && [ -z "$winner" ] && [ $force -eq 0 ] && { ok "No change."; return 0; }
+  [ "$want" = "$cur" ] && { ok "No change."; return 0; }
 
   info "Syncing pending changes first…"
   wait_sync "$name" flush || { confirm "Continue anyway?" n || return 1; }
   mutagen sync terminate "$name" >/dev/null || { err "Could not stop the old sync."; return 1; }
-  if ! create_session "$new_name" "$lpath" "$url" "$want" "$git" 0 "$winner" >/dev/null; then
+  if ! create_session "$new_name" "$lpath" "$url" "$want" "$git" >/dev/null; then
     err "Could not recreate the sync (check the list). Restoring the old one."
     create_session "$new_name" "$lpath" "$url" "$cur" "$git" >/dev/null
     return 1
-  fi
-  if [ -n "$winner" ]; then
-    info "First round: $( [ "$winner" = local ] && echo "this computer's" || echo "the server's") version wins every conflict…"
-    if ! wait_sync "$new_name"; then
-      warn "The first round did not finish: '$new_name' stays two-way-resolved — run: simabworkspace ignore $new_name '$want' --force"
-      return 1
-    fi
-    mutagen sync terminate "$new_name" >/dev/null || { err "Could not stop the first round."; return 1; }
-    create_session "$new_name" "$lpath" "$url" "$want" "$git" >/dev/null || { err "Could not recreate the sync two-way-safe."; return 1; }
-    ok "Both sides equal — back to two-way-safe."
   fi
   ok "'$new_name': not synced: ${want:-(nothing)}"
   info "Copies made before stay on both sides — delete them by hand where they are not needed."

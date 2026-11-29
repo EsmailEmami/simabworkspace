@@ -23,13 +23,24 @@
   var TOOL_FA = {};   // tool names are shown as-is (Bash, Read, Edit…)
 
   // ------------------------------------------------------------------ markdown (DOM, no innerHTML)
+  var _curProject = null;   // set by markdown(src, proj); used by inline() for file-ref links
+  var FILE_RE = /^((?:[\w.-]+\/)*[\w.-]+\.(js|ts|jsx|tsx|py|html|css|json|md|sh|yaml|yml|go|rs|rb|java|cpp|c|h|vue|svelte|txt|sql|toml|scss|less|tf|kt|swift|cs|fs))(?::\d+(?:-\d+)?)?$/;
+  function openCodeRef(proj, ref) {
+    var path = ref.replace(/:[\d-]+$/, '');
+    SW.openSession({ kind: 'files', project: proj || undefined }).then(function (t) { if (t && t.openFile) t.openFile(path); });
+  }
   function inline(text) {
     var out = [];
     var re = /(`[^`]+`)|(\*\*[^*]+\*\*)|(\[[^\]]+\]\((https?:\/\/[^)\s]+)\))|(https?:\/\/[^\s)<]+)|(\*[^*\s][^*]*\*)/g;
     var last = 0, m;
     while ((m = re.exec(text))) {
       if (m.index > last) out.push(text.slice(last, m.index));
-      if (m[1]) out.push(h('code', { class: 'ic', dir: 'ltr' }, m[1].slice(1, -1)));
+      if (m[1]) {
+        var code = m[1].slice(1, -1);
+        var cel = h('code', { class: 'ic', dir: 'ltr' }, code);
+        if (_curProject !== null && FILE_RE.test(code)) { cel.classList.add('ic-file'); (function (c) { cel.addEventListener('click', function () { openCodeRef(_curProject, c); }); })(code); }
+        out.push(cel);
+      }
       else if (m[2]) out.push(h('strong', null, inline(m[2].slice(2, -2))));
       else if (m[3]) out.push(h('a', { href: m[4], target: '_blank', rel: 'noopener' }, m[3].slice(1, m[3].indexOf(']'))));
       else if (m[5]) out.push(h('a', { href: m[5], target: '_blank', rel: 'noopener', dir: 'ltr' }, m[5]));
@@ -49,7 +60,9 @@
         } }, 'copy')), pre);
   }
 
-  function markdown(src) {
+  function markdown(src, proj) {
+    var prev = _curProject;
+    if (proj !== undefined) _curProject = proj;
     var root = h('div', { class: 'md' });
     var lines = String(src || '').replace(/\r/g, '').split('\n');
     var i = 0, para = [];
@@ -133,6 +146,7 @@
       i++;
     }
     flush();
+    _curProject = prev;
     return root;
   }
 
@@ -1038,7 +1052,7 @@
     if (el._timer) { clearTimeout(el._timer); el._timer = null; }
     if (el._mdTimer) {
       clearTimeout(el._mdTimer); el._mdTimer = null;
-      if (el._fullText !== undefined) el.replaceChildren(markdown(el._fullText));
+      if (el._fullText !== undefined) el.replaceChildren(markdown(el._fullText, el._mdProject || ''));
     }
     if (el._onDone) { var f = el._onDone; el._onDone = null; f(); }
     this.scrollEnd();
@@ -1047,17 +1061,18 @@
   // Stream text as markdown incrementally: re-render every 80 ms so headings, bold etc.
   // appear in formatted form while typing, not all at once at the end.
   P.liveMarkdown = function (el, text) {
+    if (!el._mdProject) el._mdProject = this.info.spec.project || '';
     el._fullText = (el._fullText || '') + text;
     var self = this;
     if (window.SWChat.instant) {
-      el.replaceChildren(markdown(el._fullText));
+      el.replaceChildren(markdown(el._fullText, el._mdProject));
       self.scrollEnd();
       return;
     }
     if (el._mdTimer) return;
     el._mdTimer = setTimeout(function () {
       el._mdTimer = null;
-      el.replaceChildren(markdown(el._fullText));
+      el.replaceChildren(markdown(el._fullText, el._mdProject));
       self.scrollEnd();
       if (el._onDone) { var f = el._onDone; el._onDone = null; f(); }
     }, 80);
@@ -1079,7 +1094,7 @@
       if (!b.text || !b.text.trim()) return null;
       this.turnText = true;
       (this.turnSpeech = this.turnSpeech || []).push(b.text);
-      var md = markdown(b.text);
+      var md = markdown(b.text, this.info.spec.project || '');
       md._md = b.text;                                   // "Read aloud" reads the words, not the layout
       return md;
     }

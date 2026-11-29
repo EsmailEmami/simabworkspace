@@ -470,14 +470,6 @@
         });
         case 'login': return go('Sign in', function () { md.close(); SW.openSession({ kind: 'claude', where: 'server' }); toast('Sign in to Claude in this terminal (it asks the first time), then close it', 'ok', { timeout: 9000 }); });
         case 'computer': return go('Connect', function () { api('POST', 'pc', { on: true }).then(function () { S.pc = { on: true }; setTimeout(run, 4000); }).catch(fail); });
-        case 'git-identity': {
-          var gn = h('input', { class: 'inp', placeholder: 'Your name', value: it.name || '' });
-          var ge = h('input', { class: 'inp', placeholder: 'you@example.com', value: it.email || '' });
-          return h('span', { class: 'setup-git' }, gn, ge, go('Save', function (e) {
-            var btn = e.currentTarget; btn.disabled = true;
-            api('POST', 'setup-check/git', { name: gn.value, email: ge.value }).then(run).catch(function (er) { btn.disabled = false; fail(er); });
-          }));
-        }
         case 'sshfs': return go('Prepare now', function (e) { e.currentTarget.disabled = true; e.currentTarget.textContent = 'Fetching…'; api('POST', 'setup-check/sshfs').then(run).catch(fail); });
         default: return null;
       }
@@ -641,11 +633,6 @@
   function decorate() {
     (S.tabs || []).forEach(function (t) {
       if (!t.setWhere || !t.info || !t.info.spec || t.info.spec.kind !== 'chat') return;
-      if (t.info.spec.agent) {             // opencode, …: the whole chat runs on the user's computer (agents.js)
-        var dn = S.web ? ((info && info.devices || []).filter(function (d) { return d.id === t.info.spec.dev; })[0] || {}).name : myName();
-        t.setWhere('⌂ ' + (dn || 'your computer'), (t.info.spec.agentName || 'This AI') + ' runs on ' + (dn || 'your computer') + ', in the project’s folder there', 'lo');
-        return;
-      }
       var p = (S.projects || []).filter(function (x) { return x.name === t.info.spec.project; })[0];
       var st = p ? buildState(p.name, null, t.info.spec.pc, t.info.spec.prefer || (S.web ? '' : undefined)) : null;
       var name = p ? p.name : '';

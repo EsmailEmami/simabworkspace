@@ -199,8 +199,9 @@
     this.tree.addEventListener('dragover', function (ev) { ev.preventDefault(); if (ev.target === self.tree) self.tree.classList.add('ft-drop'); });
     this.tree.addEventListener('dragleave', function (ev) { if (!self.tree.contains(ev.relatedTarget)) self.tree.classList.remove('ft-drop'); });
     this.tree.addEventListener('drop', function (ev) { ev.preventDefault(); self.tree.classList.remove('ft-drop'); self.uploadFiles(ev.dataTransfer, ''); });
+    this.chatBtn = h('button', { class: 'icon-btn files-chat', title: 'Open Claude chat', onclick: function () { SW.openSession({ kind: 'chat', project: self.project || undefined }); } }, '✳');
     this.side = h('div', { class: 'files-side' },
-      h('div', { class: 'files-bar' }, this.filter, this.gitBtn,
+      h('div', { class: 'files-bar' }, this.filter, this.gitBtn, this.chatBtn,
         h('button', { class: 'icon-btn', title: 'New file', onclick: function () { self.create(false); } }, '+'),
         h('button', { class: 'icon-btn', title: 'New folder', onclick: function () { self.create(true); } }, '▢'),
         h('button', { class: 'icon-btn', title: 'Refresh', onclick: function () { self.refresh(); } }, '⟳')),

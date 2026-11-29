@@ -178,7 +178,7 @@
         fetch('/api/login', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-SW': '1' },
           body: JSON.stringify({ host: host.value.trim(), port: port.value.trim(), user: user.value.trim(), password: pw.value, code: code.value.trim() }) })
           .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { if (!r.ok) { var x = new Error(d.error || ('HTTP ' + r.status)); x.code = d.code; throw x; } }); })
-          .then(function () { reloadPage(); })
+          .then(function () { location.reload(); })
           .catch(function (e2) {
             go.disabled = false; go.textContent = 'Sign in'; err.textContent = e2.message; err.classList.remove('hidden');
             if (e2.code) { codeField.classList.remove('hidden'); code.value = ''; code.focus(); return; }    // the password was right
@@ -624,7 +624,7 @@
   }
 
   function logout() {
-    fetch('/api/logout', { method: 'POST', credentials: 'same-origin', headers: { 'X-SW': '1' } }).then(function () { reloadPage(); }, function () { reloadPage(); });
+    fetch('/api/logout', { method: 'POST', credentials: 'same-origin', headers: { 'X-SW': '1' } }).then(function () { location.reload(); }, function () { location.reload(); });
   }
 
   // The app was restarted (e.g. updated): this window's key no longer works.
@@ -1382,11 +1382,6 @@
         h('button', { class: 'icon-btn', title: 'Split down (Alt+-)', onclick: function () { splitGroup(g, 'bottom'); } }, '⊟'),
         this.closeBtn));
     this.bar.addEventListener('dblclick', function (e) { if (e.target === g.bar || e.target === g.tabsEl) toggleZoom(g); });
-    this.tabsEl.addEventListener('wheel', function (e) {
-      if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return; // native horizontal scroll: let it through
-      e.preventDefault();
-      g.tabsEl.scrollLeft += e.deltaY;
-    }, { passive: false });
     // the whole tab bar is one drop target: a gap opens where the tab will land and the other tabs slide
     this.bar.addEventListener('dragover', function (e) {
       if (!(dragTab || foreignDrag(e))) return;
@@ -1542,14 +1537,6 @@
     return Math.max(1, Math.round(node.sizes[i] / sum * 1000));
   }
 
-  // a drag that never ended (its classes block text selection everywhere): the next press clears them
-  // (a new press means every earlier drag is over: one mouse has one button down)
-  var drags = [];
-  document.addEventListener('pointerdown', function () {
-    drags.slice().forEach(function (end) { end(); });
-    document.body.classList.remove('resizing-h', 'resizing-v', 'star-drag');
-  }, true);
-
   // drag with mouse, finger or pen: start(e) returns {move(e), up()}; the page does not scroll meanwhile
   function onDrag(el, start) {
     el.addEventListener('pointerdown', function (e) {
@@ -1557,31 +1544,17 @@
       e.preventDefault();
       var d = start(e);
       if (!d) return;
-      // the mouse let go outside the window (Linux / Wayland send no pointerup then): end it anyway —
-      // else the page keeps body.resizing-* and no text can be selected any more
-      try { if (el.setPointerCapture) el.setPointerCapture(e.pointerId); } catch (x) { /* old browsers */ }
-      var ended = false;
-      drags.push(end);
-      function move(ev) {
+      function move(ev) { if (ev.pointerId === e.pointerId) d.move(ev); }
+      function up(ev) {
         if (ev.pointerId !== e.pointerId) return;
-        if (ev.pointerType === 'mouse' && ev.buttons === 0) { end(); return; }
-        d.move(ev);
-      }
-      function up(ev) { if (!ev || ev.pointerId === undefined || ev.pointerId === e.pointerId) end(); }
-      function end() {
-        if (ended) return;
-        ended = true;
-        drags = drags.filter(function (f) { return f !== end; });
         window.removeEventListener('pointermove', move);
         window.removeEventListener('pointerup', up);
         window.removeEventListener('pointercancel', up);
-        window.removeEventListener('blur', end);
         d.up();
       }
       window.addEventListener('pointermove', move);
       window.addEventListener('pointerup', up);
       window.addEventListener('pointercancel', up);
-      window.addEventListener('blur', end);
     });
   }
 
@@ -2331,11 +2304,9 @@
       if (!shown.length) { pastBox.replaceChildren(h('div', { class: 'muted' }, past.length ? 'No match' : 'No conversations yet')); return; }
       pastBox.replaceChildren.apply(pastBox, shown.slice(0, all ? 60 : 40).map(function (c) {
         return h('div', { class: 'sess' },
-          h('button', { class: 'sess-main', onclick: function () { md.close(); openSession(Object.assign({ kind: 'chat', project: c.proj, resume: c.id, title: 'Claude · ' + sessionTitle(c) }, c.where ? { adopt: c.dir } : {})); } },
+          h('button', { class: 'sess-main', onclick: function () { md.close(); openSession({ kind: 'chat', project: c.proj, resume: c.id, title: 'Claude · ' + sessionTitle(c) }); } },
             h('div', { class: 'st', dir: 'auto' }, sessionTitle(c)),
-            h('div', { class: 'sm' }, c.where ? h('span', { class: 'hfrom', title: c.where === 'shared' ? 'Made in the shared server folder (web / before own copies) — opening it here continues a copy'
-              : 'Made on the computer ' + c.where + ' (its own server copy) — opening it here continues a copy' }, c.where === 'shared' ? 'shared' : '⚒ ' + c.where) : null,
-              (c.where ? ' ' : '') + (all ? pname(c.proj) + ' · ' : '') + window.SWChat.fmtTime(c.mtime) + ' · ' + plural(c.prompts, 'message'))));
+            h('div', { class: 'sm' }, (all ? pname(c.proj) + ' · ' : '') + window.SWChat.fmtTime(c.mtime) + ' · ' + plural(c.prompts, 'message'))));
       }));
     }
     filter.addEventListener('input', renderPast);
@@ -2523,12 +2494,8 @@
         list.length > 1 ? h('label', { class: 'check' }, on, h('span', null, p.name, h('small', null, p.remote))) : null,
         localFolderField(list.length > 1 ? 'Folder on this computer' : 'Put “' + p.name + '” on this computer at', inp)) };
     });
-    var git = h('input', { type: 'checkbox', checked: false });
+    var git = h('input', { type: 'checkbox', checked: true });
     var errBox = h('div', { class: 'add-err hidden' });
-    // a folder that already has files: offered only after the script refused it, never by default
-    var merge = h('input', { type: 'checkbox' });
-    var mergeRow = h('label', { class: 'check hidden' }, merge, h('span', null, 'Merge with the files already in the folder',
-      h('small', null, 'Files that differ on both sides become conflicts — nothing is overwritten.')));
     var go = h('button', { class: 'btn primary', onclick: function () {
       var todo = rows.filter(function (r) { return r.on.checked; });
       if (!todo.length) return;
@@ -2538,12 +2505,9 @@
       var bad = [];
       todo.reduce(function (chain, r) {
         return chain.then(function () {
-          return api('POST', 'add-project', { mode: 'download', remote: r.p.remote, name: r.p.name, local: r.inp.value.trim(), git: git.checked, merge: merge.checked })
+          return api('POST', 'add-project', { mode: 'download', remote: r.p.remote, name: r.p.name, local: r.inp.value.trim(), git: git.checked })
             .then(function () { r.on.checked = false; r.el.classList.add('done'); })
-            .catch(function (e) {
-              if (/Not merging automatically/.test(e.message)) mergeRow.classList.remove('hidden');
-              bad.push(r.p.name + ': ' + e.message);
-            });
+            .catch(function (e) { bad.push(r.p.name + ': ' + e.message); });
         });
       }, Promise.resolve()).then(function () {
         refreshProjects();
@@ -2557,8 +2521,8 @@
     var md = openModal({ title: 'Sync to this computer', body: [
       h('div', { class: 'muted', style: 'font-size:12.5px;margin-bottom:10px' }, 'Downloads from the server, then keeps both sides in sync. Use a new or empty folder.'),
       h('div', { class: 'sync-here-list' }, rows.map(function (r) { return r.el; })),
-      h('label', { class: 'check' }, git, h('span', null, 'Sync the .git folders too', h('small', null, 'Off: Git runs on the server only. On: Git works the same on both sides.'))),
-      errBox, mergeRow], foot: [h('button', { class: 'btn', onclick: function () { md.close(); } }, 'Cancel'), go] });
+      h('label', { class: 'check' }, git, h('span', null, 'Sync the .git folders too', h('small', null, 'So Git works the same on both sides.'))),
+      errBox], foot: [h('button', { class: 'btn', onclick: function () { md.close(); } }, 'Cancel'), go] });
   }
 
   // Settings → From your other computers: sync every project here at once; copy another computer's
@@ -2670,7 +2634,6 @@
       { label: 'Starter message…', disabled: !r, k: p.starter ? 'on' : '', action: function () { starterDialog(p); } },
       { label: 'Commands run on…', disabled: !r, k: window.SWComputers ? window.SWComputers.menuLabel(p.name) : '', action: function () { if (window.SWComputers) window.SWComputers.open(p.name); } },
       { label: 'Claude text terminal (TUI)', disabled: !r || !!p.localOnly, action: function () { openSession({ kind: 'claude', where: 'server', project: p.name }); } },
-      { header: 'Other AI' }].concat(agentItems(p, ''), [
       { header: 'Open' },
       { label: 'Files', disabled: !r && !p.localExists, action: function () { openFiles(p); } },
       { label: 'Changes — review, commit', disabled: !r && !p.localExists, action: function () { openSession({ kind: 'changes', project: p.name }); } },
@@ -2695,33 +2658,31 @@
       { label: 'Colour…', action: function () { colorDialog(p); } },
       { label: 'History…', action: function () { historyDialog(p.name); } },
       { label: 'Run commands…', action: function () { editCommands(p); } },
-      sync ? { id: 'Sync…', label: 'Sync…', k: (p.sync && p.sync.guard ? 'paused by guard' : p.sync && p.sync.conflicts ? plural(p.sync.conflicts, 'conflict') : p.sync ? p.sync.label : ''),
-        action: function () { syncDetails(p); } } : null,
+      sync ? { header: 'Sync · ' + (p.sync ? p.sync.label : '') } : null,
+      sync && p.sync.guard ? { label: 'Check again', action: function () { guardRecheck(p); } } : null,
+      sync && p.sync.guard ? { label: 'Resume anyway…', action: function () { guardApprove(p); } } : null,
+      sync ? { label: 'Sync now', action: function () { syncAction(p, 'flush'); } } : null,
+      sync ? (p.sync && p.sync.paused ? { id: 'Pause / resume sync', label: 'Resume sync', action: function () { syncAction(p, 'resume'); } } : { id: 'Pause / resume sync', label: 'Pause sync', action: function () { syncAction(p, 'pause'); } }) : null,
+      sync ? { id: 'Sync details…', label: 'Sync details' + (p.sync && p.sync.conflicts ? ' · ' + plural(p.sync.conflicts, 'conflict') : '') + '…', action: function () { syncDetails(p); } } : null,
+      sync ? { id: '.git sync', label: p.sync && p.sync.git === false ? 'Sync .git folders too' : 'Stop syncing .git folders', action: function () {
+        var on = !(p.sync && p.sync.git !== false);
+        confirmDlg(on ? 'Sync the .git folders of “' + p.name + '” too? Git then works the same on both sides. (Do not run git on both sides at the same moment.)'
+          : 'Stop syncing the .git folders of “' + p.name + '”? Each side then keeps its own git history.', on ? 'Sync .git' : 'Stop', !on).then(function (ok) {
+          if (ok) api('POST', 'git-sync/' + encodeURIComponent(p.name), { on: on }).then(function () { toast('Updating sync settings — this takes a moment', 'ok'); setTimeout(refreshProjects, 4000); }).catch(fail);
+        });
+      } } : null,
+      sync ? { label: 'Not synced…', action: function () { ignoresDialog(p); } } : null,
+      sync && !p.copyOf && (p.pcs || []).length > 1 ? { label: 'Own copy on the server…', action: function () { ownCopyDialog(p, true); } } : null,
+      sync && p.copyOf ? { label: 'Back to the shared folder…', k: 'own copy', action: function () { ownCopyDialog(p, false); } } : null,
+      sync ? { label: 'Move folders…', action: function () { moveDialog(p); } } : null,
+      sync ? { label: 'Stop syncing…', action: function () {
+        confirmDlg('Stop syncing “' + p.name + '”? Files stay on both sides; they just stop syncing. It stays in the list as a server project.', 'Stop syncing', true).then(function (ok) {
+          if (ok) api('POST', 'sync/' + encodeURIComponent(p.name) + '/stop').then(function () { toast(p.name + ': sync stopped', 'ok'); refreshProjects(); }).catch(fail);
+        });
+      } } : null,
       '-',
       { label: 'Remove…', action: function () { removeProjectDialog(p); } }
-    ])), { star: 'menu' });
-  }
-
-  // the Chat button: which AI the new chat talks to — Claude on the server, or one on the user's computer
-  function chatMenu(p, anchor) {
-    var r = !p || hasRemote(p);
-    var items = [{ header: 'New chat' + (p ? ' · ' + p.name : ' (no project)') },
-      { label: 'Claude', k: 'server', disabled: !r, action: function () { openSession(p ? { kind: 'chat', project: p.name } : { kind: 'chat' }); } }];
-    agentItems(p, '').forEach(function (it) {
-      var m = /^New chat: (.*)$/.exec(it.label || '');
-      items.push(m ? Object.assign({}, it, { label: m[1], k: it.k || (it.disabled ? it.k : '⌂ this computer') }) : it);
-    });
-    if (window.SWAgents && SWAgents.list().some(function (a) { return a.on; })) items.push('-', { label: 'Other AI settings…', action: function () { try { localStorage.setItem('sw-set-tab', 'AI'); } catch (e) { /* private mode */ } settingsDialog(); } });
-    menuAt(anchor, items);
-  }
-
-  // other AI agents (agents.js): they work in the project's folder on the user's computer
-  function agentItems(p, prefix) {
-    if (!window.SWAgents) return [];
-    var here = S.web || !p || p.localExists;
-    return SWAgents.items(p ? p.name : '', prefix).map(function (it) {
-      return here || !/^(.*: )?New chat/.test(it.label) ? it : Object.assign({}, it, { disabled: true, k: 'no copy here' });
-    });
+    ]), { star: 'menu' });
   }
 
 
@@ -2808,16 +2769,6 @@
     return out;
   }
 
-  // where a History row was done: this device, another computer (⚒ name) or the web on the server
-  function isHere(it) { return !it.from || it.from.here; }
-  function histFrom(it) {
-    var f = it.from;
-    if (!f) return null;
-    var label = f.web ? 'Web' : '⚒ ' + f.name;
-    return h('span', { class: 'hfrom' + (f.here ? ' here' : ''), title: f.here ? 'Done here (' + label + ')'
-      : f.web ? 'Done on the web version (on the server)' : 'Done on the computer ' + f.name }, f.here ? 'here' : label);
-  }
-
   function historyDialog(onlyProject) {
     var list = h('div', { class: 'hist' }, h('div', { class: 'muted' }, 'Loading…'));
     var q = h('input', { class: 'inp', placeholder: 'Search what you did…', dir: 'auto', autofocus: true });
@@ -2849,15 +2800,13 @@
           h('span', { class: 'htime mono' }, new Date(it.t * 1000).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })),
           h('span', { class: 'hk', title: k[1] }, k[0]),
           it.project ? h('span', { class: 'hproj mono', style: 'color:' + c }, it.project) : h('span', { class: 'hproj muted' }, 'home'),
-          histFrom(it),
           ttl ? h('span', { class: 'htext titled', title: ttl + (said ? '\n' + said : '') },
             h('span', { class: 'httl', dir: 'auto' }, ttl), said ? h('span', { class: 'hsaid', dir: 'auto' }, said) : null)
             : h('span', { class: 'htext', dir: 'auto', title: it.text }, (it.kind.indexOf('git-') === 0 ? k[1] + (it.text ? ': ' : '') : '') + (it.text || k[1])),
           detail ? h('span', { class: 'hdetail mono', title: detail }, detail) : null,
           acts.map(function (a) { return h('button', { class: 'btn sm', title: a.title || '', onclick: function () { md.close(); a.fn(); } }, a.label); }),
-          isHere(it) ? h('button', { class: 'btn sm hdel', title: it.session ? 'Remove this conversation from History (Claude keeps it)' : 'Remove from History',
-            onclick: function () { removeRows(it.session ? { session: it.session } : { ids: [it.id] }); } }, '×')
-            : h('span', { class: 'btn sm hdel', style: 'visibility:hidden' }, '×')));
+          h('button', { class: 'btn sm hdel', title: it.session ? 'Remove this conversation from History (Claude keeps it)' : 'Remove from History',
+            onclick: function () { removeRows(it.session ? { session: it.session } : { ids: [it.id] }); } }, '×')));
       });
       list.replaceChildren.apply(list, out);
       clearBtn.disabled = !shown.length;
@@ -2867,7 +2816,6 @@
     function removeRows(body) {
       api('POST', 'activity-delete', body).then(function () {
         items = items.filter(function (it) {
-          if (!isHere(it)) return true;               // another device's rows: removed only there
           return body.clear ? (body.project && it.project !== body.project)
             : body.session ? it.session !== body.session : body.ids.indexOf(it.id) < 0;
         });
@@ -2876,10 +2824,8 @@
     }
     var clearBtn = h('button', { class: 'btn danger', style: 'flex:none', title: 'Remove the entries shown from History', onclick: function () {
       var text = q.value.trim(), shown = render();
-      shown = shown.filter(isHere);
-      if (!shown.length) { toast('Only what was done on this ' + (S.web ? 'web' : 'computer') + ' can be cleared here', 'warn'); return; }
       var what = text ? shown.length + ' matching entr' + (shown.length === 1 ? 'y' : 'ies') : proj.value ? 'all of “' + proj.value + '”' : 'everything';
-      confirmDlg('Clear ' + what + ' done here from History? Other computers keep theirs; Claude conversations are kept.', 'Clear', true).then(function (ok) {
+      confirmDlg('Clear ' + what + ' from History? Claude conversations themselves are kept.', 'Clear', true).then(function (ok) {
         if (ok) removeRows(text ? { ids: shown.map(function (it) { return it.id; }) } : { clear: true, project: proj.value });
       });
     } }, 'Clear');
@@ -2910,7 +2856,7 @@
     q.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); searchChats(); } });
     var inChats = h('button', { class: 'btn', style: 'flex:none', title: 'Search the text of every Claude conversation (Enter)', onclick: searchChats }, 'Search in chats');
     var md = openModal({ title: 'History', size: 'wide', body: [h('div', { class: 'row', style: 'flex:none' }, q, inChats, proj, clearBtn), list] });
-    api('GET', 'activity?all=1&limit=2000').then(function (d) { items = d.items || []; render(); loadTitles(); })
+    api('GET', 'activity?limit=2000').then(function (d) { items = d.items || []; render(); loadTitles(); })
       .catch(function (e) { list.replaceChildren(h('div', { class: 'muted' }, e.message)); });
     // the titles come from the server, one list per project that has conversations here
     function loadTitles() {
@@ -3975,26 +3921,6 @@
     });
   }
 
-  // the Sync button's mark: the worst first — guard / error / conflicts / copying / syncing / paused / ✓
-  function syncBadgeInfo(p) {
-    var y = p.sync || {};
-    if (y.guard) return ['conflict', '⏸!', 'paused by the sync guard — ' + (y.guard.reason || 'check')];
-    if (y.state === 'err') return ['conflict', '✕', y.label + (y.error ? ' — ' + y.error : '')];
-    if (y.conflicts) return ['conflict', '!' + y.conflicts, plural(y.conflicts, 'conflict')];
-    if (y.progress) return ['ahead', y.progress.percent + '%', progressLabel(y.progress)];
-    if (y.state === 'busy') return ['ahead', '⟳', y.label];
-    if (y.paused || y.state === 'paused') return ['changes', '⏸', 'paused'];
-    if (y.state === 'warn' || y.state === 'unknown') return ['changes', '?', y.label || 'unknown'];
-    return ['clean', '✓', y.label || 'in sync'];
-  }
-  function syncBadge(p) {
-    var b = syncBadgeInfo(p), ew = p.elsewhereWork || [];
-    return h('span', { class: 'gbs' }, h('span', { class: 'gb ' + b[0] + (b[1] === '⟳' ? ' spin' : ''), title: b[2] }, b[1]),
-      ew.length ? h('span', { class: 'gb changes', title: ew.map(function (w) {
-        return w.name + ': ' + [w.changes ? plural(w.changes, 'file') + ' not committed' : '', w.ahead ? plural(w.ahead, 'commit') + ' not pushed' : ''].filter(Boolean).join(', ');
-      }).join('\n') + ' — Sync → Computers' }, '⚒↑') : null);
-  }
-
   function projEl(p) {
     var open = S.open.has(p.name);
     var count = S.tabs.filter(function (t) { return t.info.spec.project === p.name && !t.gone; }).length;
@@ -4019,15 +3945,14 @@
     var pr = sync && sync.progress;
     if (pr) {
       var prLabel = progressLabel(pr);
-      el.append(h('div', { class: 'sbar click', title: prLabel + ' — click: what is coming and going', onclick: function (e) { e.stopPropagation(); syncActivity(p); } },
+      el.append(h('div', { class: 'sbar', title: prLabel },
         h('i', { style: 'width:' + pr.percent + '%' }), h('span', null, prLabel)));
     }
     var r = hasRemote(p);
     var body = h('div', { class: 'proj-body' });
     body.append(h('div', { class: 'acts' },
-      h('button', { class: 'act', title: 'New chat in this project: Claude (on the server) or another AI on your computer', onclick: function (e) { e.stopPropagation(); chatMenu(p, e.currentTarget); } }, 'Chat'),
+      h('button', { class: 'act', disabled: !r, title: 'Chat with Claude in this project (runs on the server)', onclick: function () { openSession({ kind: 'chat', project: p.name }); } }, 'Claude'),
       h('button', { class: 'act git', disabled: !r && !p.localExists, title: 'Changes, commit, pull, push', onclick: function () { gitDialog(p); } }, 'Git', gitBadges(p.name)),
-      sync ? h('button', { class: 'act git sync', title: 'Sync: ' + syncBadgeInfo(p)[2] + ' — click for everything about the sync', onclick: function () { syncDetails(p); } }, 'Sync', syncBadge(p)) : null,
       h('button', { class: 'act more', title: 'Terminal, VS Code, Docker, ports, history…', onclick: function (e) { e.stopPropagation(); projectMenu(p, e.currentTarget); } }, '⋯')));
     var onPc = (p.buildsOn === 'computers' || p.buildsOn === 'local') && (p.localExists || S.web);   // builds on the user's computer
     var cmdRows = [];
@@ -4252,7 +4177,7 @@
     var name = h('input', { class: 'inp mono', placeholder: 'empty = folder name' });
     var local = h('input', { class: 'inp mono', placeholder: '~/projects/my-project' });
     var remote = h('input', { class: 'inp mono', placeholder: '~/my-project' });
-    var git = h('input', { type: 'checkbox', checked: false });
+    var git = h('input', { type: 'checkbox', checked: true });
     // the first copy: Mutagen alone sends one file at a time; N = that many ssh connections at once
     var streams = h('select', { class: 'inp' }, [[0, 'One by one (sync only)'], [2, '2 at once'], [4, '4 at once'], [8, '8 at once'], [16, '16 at once']]
       .map(function (o) { return h('option', { value: String(o[0]) }, o[1]); }));
@@ -4305,7 +4230,7 @@
       return [h('div', { class: 'field' }, h('label', null, 'Not synced'), ign,
         h('div', { class: 'muted', style: 'font-size:11.5px;margin-top:4px' }, 'One per line: ', h('span', { class: 'mono' }, 'node_modules'), ' anywhere, ',
           h('span', { class: 'mono' }, '/dist'), ' only at the top, ', h('span', { class: 'mono' }, '*.log'), ' by name. Change it later in ⋯ → Not synced…')),
-        h('label', { class: 'check' }, git, h('span', null, 'Sync the .git folders too', h('small', null, 'Off: Git runs on the server only. On: Git works the same on both sides.'))),
+        h('label', { class: 'check' }, git, h('span', null, 'Sync the .git folders too', h('small', null, 'So Git works the same on both sides.'))),
         h('div', { class: 'field' }, h('label', null, 'First copy'), streams,
           h('div', { class: 'muted', style: 'font-size:11.5px;margin-top:4px' }, 'More at once = faster with many files. Then the sync takes over.'))];
     };
@@ -4499,8 +4424,6 @@
         field('Command', inp('claudeCmd', { class: 'inp mono' })),
         field('Default mode', sel('chatMode', [['default', 'Ask before edits'], ['acceptEdits', 'Auto-accept edits'], ['plan', 'Plan'], ['auto', 'Auto']]))),
       chk('keepComposer', 'Keep the message box shown', 'A chat no longer hides it a few seconds after you leave the tab.'),
-      h('div', { class: 'sec' }, 'AI'),
-      window.SWAgents ? SWAgents.rows() : null,
       h('div', { class: 'sec' }, 'Terminal'),
       h('div', { class: 'row' }, field('Font size', inp('fontSize', { type: 'number', min: 9, max: 32, class: 'inp mono' }))),
       chk('copyOnSelect', 'Copy on select'),
@@ -4548,7 +4471,6 @@
           field('Snapshot every (min)', inp('guardSnapEvery', { type: 'number', min: 0, class: 'inp mono' })),
           field('Snapshots kept', inp('guardSnapKeep', { type: 'number', min: 1, class: 'inp mono' }))),
         chk('guardTopDirs', 'Pause when a top folder disappears'),
-        field('Tell me when a sync stays paused (min, 0 = off)', inp('guardPausedMin', { type: 'number', min: 0, class: 'inp mono' })),
         otherPcsRow(),
 
         h('div', { class: 'sec' }, 'This machine'),
@@ -4565,8 +4487,6 @@
           field('Command', inp('claudeCmd', { class: 'inp mono' })),
           field('Default mode', sel('chatMode', [['default', 'Ask before edits'], ['acceptEdits', 'Auto-accept edits'], ['plan', 'Plan'], ['auto', 'Auto']]))),
         chk('keepComposer', 'Keep the message box shown', 'A chat no longer hides it a few seconds after you leave the tab.'),
-        h('div', { class: 'sec' }, 'AI'),
-        window.SWAgents ? SWAgents.rows() : null,
         h('div', { class: 'sec' }, 'Terminal'),
         h('div', { class: 'row' },
           field('Font size', inp('fontSize', { type: 'number', min: 9, max: 32, class: 'inp mono' })),
@@ -4577,8 +4497,7 @@
         snd.el,
         chk('dockerWatch', 'Watch the projects’ docker containers', 'Tells you when a container on the server crashes, keeps restarting or turns unhealthy.'),
       chk('shareDevices', 'Same projects and tabs on every device', 'The installed app and the web version show each other’s projects; chats, Files, Changes and Tasks tabs open and close on all of them.'),
-        h('div', { class: 'row' }, field('Own server copy for this computer', sel('ownCopy', [['auto', 'Only when the other computer is on now'], ['always', 'Always (folder@this-computer)'], ['never', 'Never — one shared folder']]))),
-        h('div', { class: 'muted', style: 'font-size:12px;margin:-4px 0 8px' }, 'When you add a project another computer syncs. With an own copy, changes go across only with git push / pull (Sync → Computers).'),
+        chk('ownCopy', 'Own server copy on each computer', 'A project another computer already syncs gets its own server folder (folder@this-computer). Changes go across only with git push / pull.'),
         h('div', { class: 'row' }, field('When another computer pushes', sel('copyPull', [['notify', 'Tell me (Pull button)'], ['auto', 'Pull by itself when nothing is changed here'], ['off', 'Nothing']]))),
         h('div', { class: 'sec' }, 'Uninstall'),
         h('div', { class: 'svc' }, h('span', { class: 'muted' }, 'Stops all syncing (files stay on both sides) and removes settings and this app.'),
@@ -4694,14 +4613,8 @@
   }
 
   // ------------------------------------------------------------------ not synced (ignores)
-  // the restarted sync has no history: every file that differs is a conflict, unless one side wins the first round
-  var WINNERS = [['', 'Ask me for each file (safe)'], ['local', 'This computer’s version wins'], ['server', 'The server’s version wins']];
-  function winnerSelect() {
-    return h('select', { class: 'inp' }, WINNERS.map(function (w) { return h('option', { value: w[0] }, w[1]); }));
-  }
   function ignoresDialog(p) {
     var ta = h('textarea', { class: 'inp mono', rows: 10, spellcheck: 'false', placeholder: 'node_modules\n/dist\n*.log' });
-    var winSel = winnerSelect(), sharedBox = h('div');
     var errBox = h('div', { class: 'add-err' });
     var defaults = [], current = [], step = 1, found = null, boxes = {};
     function listOf() { return ta.value.split(/[\n,]/).map(function (x) { return x.trim(); }).filter(Boolean); }
@@ -4710,8 +4623,8 @@
     function send(list) {
       var del = {};
       ['server', 'local'].forEach(function (w) { if (boxes[w] && boxes[w].checked) del[w] = found[w].items.map(function (x) { return x.path; }); });
-      busy(true, winSel.value ? 'Syncing…' : 'Saving…'); errBox.textContent = '';
-      api('POST', 'sync/' + encodeURIComponent(p.name) + '/ignores', { ignores: list, delete: del, winner: winSel.value }).then(function (r) {
+      busy(true, 'Saving…'); errBox.textContent = '';
+      api('POST', 'sync/' + encodeURIComponent(p.name) + '/ignores', { ignores: list, delete: del }).then(function (r) {
         md.close();
         var bits = [], errs = [];
         Object.keys(r.deleted || {}).forEach(function (w) {
@@ -4743,9 +4656,7 @@
         h('span', { class: 'mono' }, 'node_modules'), ' anywhere, ', h('span', { class: 'mono' }, '/dist'), ' only at the top, ',
         h('span', { class: 'mono' }, '*.log'), ' by name.'),
       ta,
-      h('div', { class: 'muted', style: 'font-size:12px;margin-top:8px' }, 'Saving restarts this project’s sync (a snapshot of the server folder first). Copies made before stay unless you delete them in the next step.'),
-      h('label', { class: 'field', style: 'margin-top:10px' }, h('span', null, 'A file that differs on the two sides'), winSel),
-      sharedBox];
+      h('div', { class: 'muted', style: 'font-size:12px;margin-top:8px' }, 'Saving restarts this project’s sync. Copies made before stay unless you delete them in the next step.')];
     body.replaceChildren.apply(body, first.concat([errBox]));
     var save = h('button', { class: 'btn primary', disabled: true, onclick: function () {
       var list = listOf();
@@ -4796,335 +4707,65 @@
       ta.value = current.join('\n');
       defaults = d.defaultIgnores || [];
       save.disabled = false; addDef.disabled = !defaults.length; addGit.disabled = false;
-      var sh = d.sharedIgnores;
-      if (sh && sh.slice().sort().join('\n') !== current.slice().sort().join('\n'))
-        sharedBox.replaceChildren(h('div', { class: 'muted', style: 'font-size:12px;margin-top:8px' }, 'Your other computer skips: ',
-          h('span', { class: 'mono' }, sh.join(', ') || 'nothing'), ' ',
-          h('a', { href: '#', onclick: function (e) { e.preventDefault(); ta.value = sh.join('\n'); } }, 'Use this list')));
     }).catch(function (e) { errBox.textContent = e.message; });
   }
 
   // ------------------------------------------------------------------ sync details + conflicts
-  // Live: what is coming to this computer (↓) and going to the server (↑), asked every second while open
-  var ARROW = { down: '↓', up: '↑' }, DIRS = { down: 'to this computer', up: 'to the server' };
-  function syncActivity(p) {
-    var head = h('div', { class: 'sact-head' }), nowBox = h('div', { class: 'sact-now' }), list = h('div', { class: 'sact-list mono' });
-    var md = openModal({ title: 'Sync activity — ' + p.name, size: 'wide', body: [head, nowBox, h('div', { class: 'sact-k' }, 'Last files'), list],
-      foot: [h('span', { class: 'grow' }), h('button', { class: 'btn', onclick: function () { md.close(); } }, 'Close')],
-      onclose: function () { clearInterval(timer); } });
-    var timer = setInterval(load, 1000), busy = false;
-    function row(x) {
-      return h('div', { class: 'sact-row ' + x.dir, title: x.path }, h('b', null, ARROW[x.dir] || '·'), h('span', { class: 'p' }, x.path || '…'),
-        x.size ? h('small', null, (x.got != null && x.got < x.size ? fmtBytes(x.got) + ' / ' : '') + fmtBytes(x.size)) : null);
-    }
-    function load() {
-      if (busy) return;
-      busy = true;
-      api('GET', 'sync/' + encodeURIComponent(p.name) + '/activity').then(function (d) {
-        busy = false;
-        head.replaceChildren.apply(head, [h('span', { class: 'st' }, d.status || ''),
-          d.progress ? h('div', { class: 'sbar' }, h('i', { style: 'width:' + d.progress.percent + '%' }), h('span', null, progressLabel(d.progress))) : null,
-          d.conflicts ? h('span', { class: 'gb conflict' }, '⇅' + d.conflicts + ' conflicts') : null,
-          d.error ? h('div', { class: 'add-err' }, d.error) : null].filter(Boolean));
-        nowBox.replaceChildren.apply(nowBox, d.now && d.now.length
-          ? d.now.map(function (x) { return h('div', null, h('div', { class: 'sact-k' }, 'Now ' + (DIRS[x.dir] || '') + (x.totalFiles ? ' · ' + x.files + ' / ' + x.totalFiles + ' files' : '')), row(x)); })
-          : [h('div', { class: 'muted' }, 'Nothing moving right now.')]);
-        var rows = (d.recent || []).map(row);
-        (d.problems || []).forEach(function (q) { rows.unshift(h('div', { class: 'sact-row err', title: q.error }, h('b', null, '!'), h('span', { class: 'p' }, q.where + ': ' + q.path + ' — ' + q.error))); });
-        list.replaceChildren.apply(list, rows.length ? rows : [h('div', { class: 'muted' }, 'Nothing seen yet — files show here while they move.')]);
-      }).catch(function (e) { busy = false; nowBox.replaceChildren(h('div', { class: 'add-err' }, e.message)); clearInterval(timer); });
-    }
-    load();
-  }
-
-  function gitSyncToggle(p, done) {
-    var on = !(p.sync && p.sync.git !== false);
-    confirmDlg(on ? 'Sync the .git folders of “' + p.name + '” too? Git then works the same on both sides. (Do not run git on both sides at the same moment.)'
-      : 'Stop syncing the .git folders of “' + p.name + '”? Each side then keeps its own git history.', on ? 'Sync .git' : 'Stop', !on).then(function (ok) {
-      if (ok) api('POST', 'git-sync/' + encodeURIComponent(p.name), { on: on }).then(function () {
-        toast('Updating sync settings — this takes a moment', 'ok'); setTimeout(function () { refreshProjects(); if (done) done(); }, 4000);
-      }).catch(fail);
-    });
-  }
-  function stopSyncing(p, done) {
-    confirmDlg('Stop syncing “' + p.name + '”? Files stay on both sides; they just stop syncing. It stays in the list as a server project.', 'Stop syncing', true).then(function (ok) {
-      if (ok) api('POST', 'sync/' + encodeURIComponent(p.name) + '/stop').then(function () { toast(p.name + ': sync stopped', 'ok'); refreshProjects(); if (done) done(); }).catch(fail);
-    });
-  }
-
-  // the one Sync window of a project, in tabs: Overview · Conflicts · What syncs · Where
   function syncDetails(p) {
-    var TABS = ['Overview', 'Computers', 'Conflicts', 'What syncs', 'Where'];
-    var CT = 1, CF = 2, WS = 3, WH = 4;          // tab indexes
-    var tabBtns = TABS.map(function (t, i) { return h('button', { class: 'sy-tab', onclick: function () { show(i, true); } }, h('span', null, t), h('span', { class: 'sy-n hidden' })); });
-    var panes = TABS.map(function () { return h('div', { class: 'sy-pane hidden' }, h('div', { class: 'muted' }, 'Loading…')); });
-    var cur = -1, chosen = false;
-    function show(i, byHand) {
-      cur = i; if (byHand) chosen = true;
-      tabBtns.forEach(function (b, j) { b.classList.toggle('active', j === i); });
-      panes.forEach(function (x, j) { x.classList.toggle('hidden', j !== i); });
-    }
-    show(0);
+    var body = h('div', null, h('div', { class: 'muted' }, 'Loading…'));
     var syncNowBtn = h('button', { class: 'btn', onclick: function () { syncAction(p, 'flush'); setTimeout(load, 1500); } }, 'Sync now');
     var reconnectBtn = h('button', { class: 'btn hidden', onclick: function () { syncAction(p, 'resume'); setTimeout(load, 2000); } }, 'Reconnect');
-    var md = openModal({ title: 'Sync — ' + p.name, size: 'wide sy-modal', body: [h('div', { class: 'sy-tabs' }, tabBtns), h('div', { class: 'sy-body' }, panes)],
-      foot: [syncNowBtn, reconnectBtn, h('button', { class: 'btn', onclick: function () { syncActivity(p); } }, 'Live activity'), h('span', { class: 'grow' }), h('button', { class: 'btn', onclick: function () { md.close(); } }, 'Close')] });
-    function away(fn) { return function () { md.close(); fn(); }; }
-    function btn(label, fn, cls, title) { return h('button', { class: 'btn sm' + (cls ? ' ' + cls : ''), title: title || '', onclick: fn }, label); }
-    // one option: what it is, one line why, its button on the right
-    function opt(title, text, button, cls) {
-      return h('div', { class: 'sy-opt' + (cls ? ' ' + cls : '') }, h('div', { class: 'sy-opt-t' }, h('b', null, title), h('span', null, text)), button);
-    }
-    function resolve(c, keep, b) {
-      b.disabled = true;
+    var md = openModal({ title: 'Sync — ' + p.name, size: 'wide', body: body,
+      foot: [syncNowBtn, reconnectBtn, h('span', { class: 'grow' }), h('button', { class: 'btn', onclick: function () { md.close(); } }, 'Close')] });
+    function kv(k, v, cls) { return h('div', { class: 'kv' }, h('span', { class: 'k' }, k), h('span', { class: 'v mono ' + (cls || '') }, v)); }
+    function resolve(c, keep, btn) {
+      btn.disabled = true;
       api('POST', 'sync/' + encodeURIComponent(p.name) + '/resolve', { path: c.path, keep: keep }).then(function () {
         toast(c.path + ': kept the ' + (keep === 'local' ? 'local' : 'server') + ' version', 'ok');
         setTimeout(load, 1500);
-      }).catch(function (e) { b.disabled = false; fail(e); });
-    }
-    // the sync restarted with the same list: one side wins every conflict (first round), or two-way-safe again
-    function recreate(d, winner, b) {
-      var what = winner ? (winner === 'local' ? 'this computer’s' : 'the server’s') + ' version wins every conflict' : 'back to two-way-safe';
-      if (winner && !confirm(p.name + ': ' + what + ' — the other side’s version of each conflicting file is overwritten. A snapshot of the server folder is taken first. Go on?')) return;
-      b.disabled = true; b.textContent = 'Syncing…';
-      api('POST', 'sync/' + encodeURIComponent(p.name) + '/ignores', { ignores: d.ignores || [], winner: winner, force: true }).then(function () {
-        toast(p.name + ': ' + what, 'ok', { timeout: 8000 }); refreshProjects(); load();
-      }).catch(function (e) { b.disabled = false; fail(e); load(); });
+      }).catch(function (e) { btn.disabled = false; fail(e); });
     }
     function change(list) {
       if (!list.length) return h('span', { class: 'muted' }, 'unchanged');
-      return list.slice(0, 3).map(function (c) { return h('div', { class: 'mono' }, (c.path && list.length > 1 ? c.path + ': ' : '') + c.was + ' → ' + c.now); });
-    }
-    function overview(d, q) {
-      var isErr = d.state === 'err', sy = q.sync || {};
-      var out = [];
-      if (d.guard) out.push(h('div', { class: 'sy-alert err' }, h('div', null, 'Paused by the sync guard: ' + d.guard.reason),
-        h('div', { class: 'sy-acts' }, h('button', { class: 'btn sm', onclick: function (ev) { guardRecheck(d, ev.currentTarget, load); } }, 'Check again'),
-          h('button', { class: 'btn sm', onclick: function () { guardApprove(d, load); } }, 'Resume anyway…'))));
-      if (d.mode === 'two-way-resolved') out.push(h('div', { class: 'sy-alert warn' }, h('div', null, 'One side wins every conflict now (two-way-resolved).'),
-        h('div', { class: 'sy-acts' }, h('button', { class: 'btn sm', onclick: function (ev) { recreate(d, '', ev.currentTarget); } }, 'Back to two-way-safe'))));
-      var nconf = d.conflicts.length + (d.moreConflicts || 0);
-      out.push(h('div', { class: 'sy-hero ' + (d.state || '') },
-        h('span', { class: 'sy-dot' }),
-        h('div', { class: 'sy-hero-t' }, h('b', null, d.label), h('span', null, (d.paused ? 'paused' : d.status) + ' · ' + plural(d.cycles || 0, 'cycle') +
-          (nconf ? ' · ' : ''), nconf ? h('a', { href: '#', onclick: function (e) { e.preventDefault(); show(CF, true); } }, plural(nconf, 'conflict')) : null)),
-        sy.paused || d.paused ? btn('Resume sync', function (ev) { runAction('resume', ev.currentTarget); }, 'primary')
-          : btn('Pause sync', function (ev) { runAction('pause', ev.currentTarget); })));
-      if (actionMsg) out.splice(d.guard ? 1 : 0, 0, h('div', { class: 'sy-alert ' + actionMsg[0] }, h('div', null, actionMsg[1]),
-        actionMsg[0] === 'err' ? h('div', { class: 'sy-acts' }, h('button', { class: 'btn sm', onclick: function () { syncActivity(p); } }, 'Live activity')) : null));
-      if (d.progress) out.push(h('div', { class: 'sbar', style: 'margin:0 0 12px' }, h('i', { style: 'width:' + d.progress.percent + '%' }), h('span', null, progressLabel(d.progress))));
-      out.push(h('div', { class: 'sy-sides' },
-        h('div', { class: 'sy-side' }, h('span', { class: 'sy-cap' }, '⌂ This computer'), h('div', { class: 'mono' }, d.local)),
-        h('div', { class: 'sy-arrow' }, '⇄'),
-        h('div', { class: 'sy-side' }, h('span', { class: 'sy-cap' }, '☁ Server · ' + d.server), h('div', { class: 'mono' }, d.remote))));
-      if (d.error) out.push(h('div', { class: 'sy-alert err' }, 'Last error: ' + d.error));
-      out.push(compSummary);
-      if (isErr) out.push(h('div', { class: 'muted', style: 'font-size:12px' }, 'Click Reconnect (below) to restore the sync after a network outage.'));
-      return out;
-    }
-    function conflictsPane(d) {
-      var nconf = d.conflicts.length + (d.moreConflicts || 0);
-      if (!nconf) return [h('div', { class: 'sy-empty' }, h('div', { class: 'sy-big ok' }, '✓'), 'No conflicts — nothing changed on both sides.')];
-      var out = [h('div', { class: 'sy-bar' },
-        h('div', { class: 'muted' }, plural(nconf, 'conflict') + ' — the same file changed on both sides. Nothing was overwritten; the version you keep is copied over the other.' +
-          (d.moreConflicts ? ' Mutagen lists ' + d.conflicts.length + '; the rest appear as these are solved.' : '')),
-        h('div', { class: 'sy-acts' },
-          h('button', { class: 'btn sm', onclick: function (ev) { recreate(d, 'local', ev.currentTarget); } }, 'This computer wins all'),
-          h('button', { class: 'btn sm', onclick: function (ev) { recreate(d, 'server', ev.currentTarget); } }, 'The server wins all')))];
-      out.push(h('div', { class: 'conflicts' }, d.conflicts.map(function (c) {
-        var b1 = h('button', { class: 'btn sm', onclick: function () { resolve(c, 'local', b1); } }, 'Keep this machine’s');
-        var b2 = h('button', { class: 'btn sm', onclick: function () { resolve(c, 'server', b2); } }, 'Keep the server’s');
-        return h('div', { class: 'conf' },
-          h('div', { class: 'conf-top' }, h('span', { class: 'cpath mono' }, c.path || '(project root)'),
-            h('span', { class: 'cacts' }, b1, b2, h('button', { class: 'btn sm', title: 'Open in VS Code', onclick: function () { openCode(p); } }, 'VS Code'))),
-          h('div', { class: 'csides' }, h('div', null, h('b', null, 'this machine'), change(c.local)), h('div', null, h('b', null, 'server'), change(c.server))));
-      })));
-      return out;
-    }
-    function whatPane(d, q) {
-      var sy = q.sync || {}, ig = d.ignores || [], sh = d.sharedIgnores;
-      var out = [h('div', { class: 'sy-card' },
-        h('div', { class: 'sy-card-h' }, h('b', null, 'Not synced'), h('span', { class: 'muted' }, ig.length + (ig.length === 1 ? ' entry' : ' entries')),
-          h('span', { class: 'grow' }), h('a', { href: '#', class: 'ign-edit btn sm', onclick: function (e) { e.preventDefault(); md.close(); ignoresDialog(q); } }, 'Edit…')),
-        h('div', { class: 'sy-chips' }, ig.length ? ig.map(function (x) { return h('span', { class: 'sy-chip mono' }, x); }) : h('span', { class: 'muted' }, 'Everything syncs')))];
-      if (sh && sh.slice().sort().join('\n') !== ig.slice().sort().join('\n')) out.push(h('div', { class: 'sy-alert warn' },
-        h('div', null, 'Your other computer skips a different list: ', h('span', { class: 'mono' }, sh.join(', ') || 'nothing')),
-        h('div', { class: 'sy-acts' }, h('button', { class: 'btn sm', onclick: away(function () { ignoresDialog(q); }) }, 'Compare…'))));
-      out.push(opt('.git folders', d.git ? 'Synced — git works the same on both sides.' : 'Not synced — git runs on the server only.',
-        btn(sy.git === false || !d.git ? 'Sync .git folders too' : 'Stop syncing .git folders', function () { gitSyncToggle(q, load); })));
-      return out;
-    }
-    function wherePane(q) {
-      var out = [];
-      if (!q.copyOf && (q.pcs || []).length > 1) out.push(opt('Own copy on the server', 'This computer gets its own server folder; your other computer gets its changes only through git.',
-        btn('Own copy on the server…', away(function () { ownCopyDialog(q, true); }))));
-      if (q.copyOf) out.push(opt('Own copy on the server', 'This computer syncs with its own server folder (' + q.remote + ').',
-        btn('Back to the shared folder…', away(function () { ownCopyDialog(q, false); }))));
-      out.push(opt('Move folders', 'Put the folder on this computer or on the server somewhere else.', btn('Move folders…', away(function () { moveDialog(q); }))));
-      out.push(h('div', { class: 'sy-danger-h' }, 'Danger zone'));
-      out.push(opt('Stop syncing', 'Files stay on both sides; the project stays in the list as a server project.',
-        btn('Stop syncing…', function () { stopSyncing(q, function () { md.close(); }); }, 'danger'), 'danger'));
-      return out;
-    }
-    // Resume / Pause from this window: the answer stays here (a toast is easy to miss), and a Resume that
-    // leaves it paused says so with mutagen's own reason
-    var actionMsg = null, wantResume = 0;
-    function runAction(action, b) {
-      if (b) { b.disabled = true; b.textContent = action === 'resume' ? 'Resuming…' : 'Pausing…'; }
-      actionMsg = null;
-      api('POST', 'sync/' + encodeURIComponent(p.name) + '/' + action).then(function () {
-        wantResume = action === 'resume' ? Date.now() : 0;
-        setTimeout(refreshProjects, 600);
-        setTimeout(load, 1500); setTimeout(load, 5000);
-      }).catch(function (e) {
-        actionMsg = ['err', (action === 'resume' ? 'Could not resume: ' : 'Could not pause: ') + e.message];
-        load(); refreshProjects();
-      });
+      return list.slice(0, 3).map(function (c) { return h('div', { class: 'mono' }, (c.path || '(this path)') + ': ' + c.was + ' → ' + c.now); });
     }
     function load() {
       api('GET', 'sync/' + encodeURIComponent(p.name) + '/details').then(function (d) {
-        if (wantResume && !d.paused) { wantResume = 0; actionMsg = ['ok', 'Resumed — ' + d.label]; }
-        else if (wantResume && d.paused && Date.now() - wantResume > 4000 && !d.guard)
-          actionMsg = ['err', 'Still paused after Resume' + (d.error ? ' — mutagen says: ' + d.error : ' — mutagen gave no reason. Press Resume again, or open Live activity.')];
-        var q = project(p.name) || p;
         var isErr = d.state === 'err';
         syncNowBtn.classList.toggle('hidden', isErr);
         reconnectBtn.classList.toggle('hidden', !isErr);
-        var nconf = d.conflicts.length + (d.moreConflicts || 0);
-        panes[0].replaceChildren.apply(panes[0], overview(d, q));
-        panes[CF].replaceChildren.apply(panes[CF], conflictsPane(d));
-        panes[WS].replaceChildren.apply(panes[WS], whatPane(d, q));
-        panes[WH].replaceChildren.apply(panes[WH], wherePane(q));
-        var n = tabBtns[CF].lastChild;
-        n.textContent = nconf ? String(nconf) : ''; n.classList.toggle('hidden', !nconf);
-        if (!chosen) show(nconf && !d.guard ? CF : 0);
-      }).catch(function (e) { panes[0].replaceChildren(h('div', { class: 'add-err' }, e.message)); show(0); });
-    }
-    panes[WH].replaceChildren.apply(panes[WH], wherePane(project(p.name) || p));
-    // Computers: the shared server folder and every computer's own copy, side by side with their git state
-    var compSummary = h('div', { class: 'sy-csum' });
-    function agoS(t) { return t ? ago(new Date(t * 1000).toISOString()) + ' ago' : ''; }
-    function folderName(f) {
-      var me = f.who.filter(function (w) { return w.here; })[0];
-      return f.mine ? 'This computer' + (me && !me.web ? ' (' + me.name + ')' : me && me.web ? ' (web)' : '') : f.copy ? '⚒ ' + ((f.who[0] && f.who[0].name) || f.copy) : 'Shared folder';
-    }
-    // what is not the same between a copy and mine, in words; [] = same
-    function compDiffs(f, mineF) {
-      var out = [], nm = folderName(f);
-      f.repos.forEach(function (r) {
-        var rn = r.repo === '.' ? '' : r.repo + ': ';
-        var m = mineF && mineF.repos.filter(function (x) { return x.repo === r.repo; })[0];
-        if (r.dirty) out.push(['warn', nm + ' — ' + rn + plural(r.dirty, 'file') + ' not committed']);
-        if (r.ahead) out.push(['warn', nm + ' — ' + rn + plural(r.ahead, 'commit') + ' not pushed']);
-        if (!f.mine && m && m.head && r.head && m.head !== r.head && !r.ahead && !r.dirty)
-          out.push(['info', nm + ' — ' + rn + 'on another commit (' + r.head.slice(0, 7) + ' · ' + r.subject + ')']);
-        if (f.mine && r.behind) out.push(['info', 'Here — ' + rn + plural(r.behind, 'new commit') + ' to pull']);
-      });
-      return out;
-    }
-    function compBadges(r, m) {
-      var b = [];
-      if (m && !m.isMine && m.head && r.head) b.push(m.head === r.head ? h('span', { class: 'gb clean' }, '= here') : h('span', { class: 'gb behind', title: 'not the commit you have here' }, '≠ here'));
-      if (r.dirty) b.push(h('span', { class: 'gb changes', title: plural(r.dirty, 'file') + ' not committed' }, '✎' + r.dirty));
-      if (r.ahead) b.push(h('span', { class: 'gb ahead', title: plural(r.ahead, 'commit') + ' not pushed' }, '↑' + r.ahead));
-      if (r.behind) b.push(h('span', { class: 'gb behind', title: plural(r.behind, 'commit') + ' to pull' }, '↓' + r.behind));
-      if (r.ahead == null) b.push(h('span', { class: 'gb', title: 'no upstream branch' }, 'no upstream'));
-      return h('span', { class: 'gbs' }, b);
-    }
-    function computersPane(c) {
-      var mineF = c.folders.filter(function (f) { return f.mine; })[0];
-      var issues = [];
-      c.folders.forEach(function (f) { issues = issues.concat(compDiffs(f, mineF)); });
-      var others = c.folders.length - 1;
-      var head = !others ? h('div', { class: 'sy-alert' }, 'Only this computer works on this project on the server.')
-        : !issues.length ? h('div', { class: 'sy-alert ok' }, '✓ Every copy is on the same commit and nothing is waiting to be committed or pushed.')
-        : h('div', { class: 'sy-alert warn' }, h('div', null, h('b', null, 'Not the same everywhere'),
-            h('ul', { class: 'sy-issues' }, issues.map(function (x) { return h('li', { class: x[0] }, x[1]); })),
-            h('div', { class: 'muted', style: 'font-size:12px' }, 'Copies meet only through git: commit + push where the work is, then pull on the others.')),
-          h('div', { class: 'sy-acts' }, h('button', { class: 'btn sm', onclick: away(function () { gitDialog(project(p.name) || p); }) }, 'Git here…')));
-      // one click: that copy's committed work here (push there, pull here) — or mine to it
-      function bring(from, to, label, b) {
-        b.disabled = true; b.textContent = 'Working…';
-        api('POST', 'sync/' + encodeURIComponent(p.name) + '/bring', { from: from, to: to }).then(function (r) {
-          var bad = (r.repos || []).filter(function (x) { return !x.ok; });
-          if (bad.length) toast(bad.map(function (x) { return x.why; }).join('\n'), 'warn', { timeout: 12000 });
-          else toast(label + ' — done', 'ok');
-          loadComputers(); refreshProjects();
-        }).catch(function (e) { fail(e); loadComputers(); });
-      }
-      function moveBtns(f) {
-        if (f.mine || !mineF || !f.repos.length) return null;
-        var nm = folderName(f).replace(/^⚒ /, '');
-        var theirsAhead = f.repos.some(function (r) { return r.ahead; });
-        var differ = f.repos.some(function (r) { var m = mineF.repos.filter(function (x) { return x.repo === r.repo; })[0]; return r.ahead || (m && m.head !== r.head); });
-        var myAhead = mineF.repos.some(function (r) { return r.ahead; });
-        var dirtyThere = f.repos.some(function (r) { return r.dirty; }), dirtyHere = mineF.repos.some(function (r) { return r.dirty; });
-        if (!differ && !myAhead) return null;
-        var b1 = h('button', { class: 'btn sm' + (theirsAhead ? ' primary' : ''), disabled: dirtyThere, title: dirtyThere ? nm + ' has files not committed — commit them there first'
-          : 'Push ' + nm + '’s commits and pull them here (all on the server)', onclick: function () { bring(f.copy, mineF.copy, nm + '’s work is here', b1); } }, '↓ Bring ' + nm + '’s work here');
-        var b2 = h('button', { class: 'btn sm', disabled: dirtyHere, title: dirtyHere ? 'Files not committed here — commit them first'
-          : 'Push my commits and pull them into ' + nm + '’s copy', onclick: function () { bring(mineF.copy, f.copy, 'Your work is in ' + nm, b2); } }, '↑ Send my work to ' + nm);
-        return h('div', { class: 'sy-acts' }, b1, b2);
-      }
-      var crowd = c.folders.filter(function (f) { return f.who.filter(function (w) { return w.online && !w.web; }).length > 1; })[0];
-      var crowdNote = crowd && crowd.mine && !(project(p.name) || p).copyOf ? h('div', { class: 'sy-alert warn' },
-        h('div', null, crowd.who.filter(function (w) { return w.online && !w.web; }).map(function (w) { return w.here ? 'This computer' : w.name; }).join(' and ') +
-          ' sync the same server folder right now — files of both mix. Give this computer its own copy?'),
-        h('div', { class: 'sy-acts' }, h('button', { class: 'btn sm', onclick: away(function () { ownCopyDialog(project(p.name) || p, true); }) }, 'Own copy on the server…'))) : null;
-      // an old computer's copy nobody works in for 30 days, everything pushed: put it aside (kept in the server's cache)
-      function staleBtn(f) {
-        var month = Date.now() / 1000 - 30 * 86400;
-        if (f.mine || !f.copy || f.who.some(function (w) { return w.online || (w.seen || 0) > month; })) return null;
-        var clean = f.repos.every(function (r) { return !r.dirty && r.ahead === 0; });
-        var b = h('button', { class: 'btn sm danger', disabled: !clean, title: clean ? 'Moves it to ~/.cache/simabworkspace/removed-copies on the server (not deleted)'
-          : 'Something in it is not committed or not pushed', onclick: function () {
-          confirmDlg('Put aside ' + f.folder + '? Nobody worked in it for 30 days and everything in it is pushed. It moves to ~/.cache/simabworkspace/removed-copies on the server.', 'Put aside', true).then(function (ok) {
-            if (!ok) return;
-            b.disabled = true;
-            api('POST', 'sync/' + encodeURIComponent(p.name) + '/remove-copy', { copy: f.copy }).then(function () {
-              toast(f.folder + ' put aside', 'ok'); loadComputers();
-            }).catch(function (e) { b.disabled = false; fail(e); });
-          });
-        } }, 'Remove this old copy…');
-        return h('div', { class: 'sy-acts' }, h('span', { class: 'muted', style: 'font-size:12px' }, 'Not used for 30 days. '), b);
-      }
-      var cards = c.folders.map(function (f) {
-        return h('div', { class: 'sy-comp' + (f.mine ? ' mine' : '') },
-          h('div', { class: 'sy-comp-h' }, h('b', null, folderName(f)), h('span', { class: 'mono muted' }, f.folder),
-            h('span', { class: 'grow' }),
-            f.who.map(function (w) {
-              var y = w.sync, st = !y ? '' : y.conflicts ? plural(y.conflicts, 'conflict') : y.paused ? 'paused' : y.label;
-              return h('span', { class: 'sy-who' + (w.online ? ' on' : ''), title: w.here ? 'this device' : w.online ? 'connected now' : 'last seen ' + agoS(w.seen) },
-                h('i', { class: 'dot ' + (w.online ? 'ok' : '') }), w.web ? 'Web' : w.name, w.here || w.online ? '' : ' · ' + agoS(w.seen),
-                st ? h('span', { class: 'sy-wst ' + (y.conflicts || y.state === 'err' ? 'err' : y.paused ? 'warn' : '') }, ' · ' + st) : null);
-            }),
-            !f.who.length ? h('span', { class: 'muted', style: 'font-size:12px' }, f.copy ? 'its computer has not been seen' : 'no device works here') : null),
-          f.repos.length ? h('div', { class: 'sy-repos' }, f.repos.map(function (r) {
-            var m = mineF && !f.mine ? mineF.repos.filter(function (x) { return x.repo === r.repo; })[0] : null;
-            return h('div', { class: 'sy-repo' },
-              h('span', { class: 'mono sy-rn' }, r.repo === '.' ? '(root)' : r.repo),
-              h('span', { class: 'mono muted' }, r.branch),
-              h('span', { class: 'sy-rc', dir: 'auto', title: r.head }, h('span', { class: 'mono' }, (r.head || '').slice(0, 7)), ' ', r.subject, h('span', { class: 'muted' }, r.when ? ' · ' + agoS(r.when) : '')),
-              compBadges(r, m ? { head: m.head, isMine: false } : { isMine: true }));
-          })) : h('div', { class: 'muted', style: 'font-size:12px' }, 'No git repository here'),
-          moveBtns(f), staleBtn(f));
-      });
-      var refresh = h('button', { class: 'btn sm', onclick: function () { loadComputers(); } }, 'Refresh');
-      compSummary.replaceChildren(!others ? '' : h('div', { class: 'sy-alert ' + (issues.length ? 'warn' : 'ok') },
-        h('div', null, issues.length ? plural(issues.length, 'thing') + ' not the same on your other computers' : '✓ Same commit on all ' + c.folders.length + ' copies'),
-        h('div', { class: 'sy-acts' }, h('button', { class: 'btn sm', onclick: function () { show(CT, true); } }, 'Computers'))));
-      var nb = tabBtns[CT].lastChild;
-      nb.textContent = issues.length ? String(issues.length) : ''; nb.classList.toggle('hidden', !issues.length); nb.classList.add('warn');
-      return [head, crowdNote].concat(cards, [h('div', { class: 'sy-acts', style: 'justify-content:flex-end' }, refresh)]).filter(Boolean);
-    }
-    function loadComputers() {
-      panes[CT].replaceChildren(h('div', { class: 'muted' }, 'Reading every copy on the server…'));
-      api('GET', 'sync/' + encodeURIComponent(p.name) + '/computers').then(function (c) {
-        panes[CT].replaceChildren.apply(panes[CT], computersPane(c));
-      }).catch(function (e) { panes[CT].replaceChildren(h('div', { class: 'add-err' }, e.message)); });
+        var rows = [
+          h('div', { class: 'kvs' },
+            kv('status', d.label + (d.paused ? '' : ' (' + d.status + ')'), d.state),
+            kv('this machine', d.local), kv('server', d.server + ':' + d.remote),
+            kv('.git folders', d.git ? 'synced' : 'not synced'),
+            kv('sync cycles', String(d.cycles)),
+            h('div', { class: 'kv' }, h('span', { class: 'k' }, 'not synced'),
+              h('span', { class: 'v mono' }, (d.ignores || []).join(', ') || '—', ' ',
+                h('a', { href: '#', class: 'ign-edit', onclick: function (e) { e.preventDefault(); md.close(); ignoresDialog(p); } }, 'Edit…'))),
+            d.error ? kv('last error', d.error, 'err') : null,
+            isErr ? h('div', { class: 'kv' }, h('span', { class: 'k' }), h('span', { class: 'v muted', style: 'font-size:12px' }, 'Click Reconnect to restore the sync after a network outage.')) : null)];
+        if (d.guard) rows.unshift(h('div', { class: 'add-err', style: 'margin-bottom:10px' }, 'Paused by the sync guard: ' + d.guard.reason + ' ',
+          h('button', { class: 'btn sm', onclick: function (ev) { guardRecheck(d, ev.currentTarget, load); } }, 'Check again'), ' ',
+          h('button', { class: 'btn sm', onclick: function () { guardApprove(d, load); } }, 'Resume anyway…')));
+        if (d.progress) rows.push(h('div', { class: 'sbar', style: 'margin:10px 0' }, h('i', { style: 'width:' + d.progress.percent + '%' }),
+          h('span', null, progressLabel(d.progress))));
+        rows.push(h('div', { class: 'sec' }, d.conflicts.length ? plural(d.conflicts.length, 'conflict') + ' — the same file changed on both sides' : 'No conflicts'));
+        if (d.conflicts.length) {
+          rows.push(h('div', { class: 'muted', style: 'font-size:12px;margin-bottom:8px' }, 'Nothing was overwritten. Pick which version to keep — it is copied over the other one. For folders, or to merge by hand, open VS Code.'));
+          rows.push(h('div', { class: 'conflicts' }, d.conflicts.map(function (c) {
+            var b1 = h('button', { class: 'btn sm', onclick: function () { resolve(c, 'local', b1); } }, 'Keep this machine’s');
+            var b2 = h('button', { class: 'btn sm', onclick: function () { resolve(c, 'server', b2); } }, 'Keep the server’s');
+            return h('div', { class: 'conf' },
+              h('div', { class: 'cpath mono' }, c.path || '(project root)'),
+              h('div', { class: 'csides' }, h('div', null, h('b', null, 'this machine'), change(c.local)), h('div', null, h('b', null, 'server'), change(c.server))),
+              h('div', { class: 'cacts' }, b1, b2, h('button', { class: 'btn sm', onclick: function () { openCode(p); } }, 'Open in VS Code')));
+          })));
+        }
+        body.replaceChildren.apply(body, rows);
+      }).catch(function (e) { body.replaceChildren(h('div', { class: 'add-err' }, e.message)); });
     }
     load();
-    loadComputers();
   }
 
   // ------------------------------------------------------------------ docker on the server
@@ -5588,7 +5229,6 @@
         items.push({ label: n + ': Claude, continue last chat', grp: n, action: function () { resumeLatest(n); } });
         items.push({ label: n + ': Claude sessions — running and past', grp: n, action: function () { claudeSessionsDialog(p); } });
         items.push({ label: n + ': starter message for new Claude chats', grp: n, action: function () { starterDialog(p); } });
-        agentItems(p, n + ': ').forEach(function (it) { if (!it.disabled) items.push(Object.assign({ grp: n }, it)); });
         items.push({ label: n + ': Claude, past chats…', grp: n, action: function () { pickClaudeSession(n, function (sid, title) { openSession({ kind: 'chat', project: n, resume: sid, title: 'Claude · ' + title }); }); } });
         items.push({ label: n + ': server terminal', grp: n, action: function () { openSession({ kind: 'shell', where: 'server', project: n }); } });
         items.push({ label: n + ': VS Code on server', grp: n, action: function () { openEditor(p, 'server'); } });
@@ -5617,7 +5257,6 @@
     items.push({ label: 'Tasks — your to-do list', grp: 'app', action: function () { openTasks(); } });
     items.push({ label: 'Go to file…', grp: 'app', action: function () { setTimeout(function () { quickOpen(); }, 0); } });
     items.push({ label: 'Claude (no project, home folder)', grp: 'app', action: function () { openSession({ kind: 'chat' }); } });
-    agentItems(null, '').forEach(function (it) { items.push(Object.assign({ grp: 'app' }, it, { label: it.label + ' (no project)' })); });
     items.push({ label: 'Claude sessions — all projects', grp: 'app', action: function () { claudeSessionsDialog(null); } });
     items.push({ label: 'Server terminal (home)', grp: 'app', action: function () { openSession({ kind: 'shell', where: 'server' }); } });
     items.push({ label: 'Local terminal (home)', grp: 'app', action: function () { openSession({ kind: 'shell', where: 'local' }); } });
@@ -5873,14 +5512,6 @@
           }
           // notify once when sync transitions into an error state
           var prev = (S.syncStates || {})[p.name];
-          var pk = p.sync && p.sync.pausedSince;
-          if (pk && (S.pausedSeen || {})[p.name] !== pk) {
-            (S.pausedSeen = S.pausedSeen || {})[p.name] = pk;
-            var mins = Math.max(1, Math.round((Date.now() / 1000 - pk) / 60));
-            toast(p.name + ': sync paused for ' + mins + ' min — nothing is copied between this computer and the server' +
-              (p.sync.guard ? ' (' + p.sync.guard.reason + ')' : ''), 'err', { sticky: true, onclick: (function (q) { return function () { syncDetails(q); }; })(p) });
-            notify('Sync still paused', p.name + ': paused for ' + mins + ' min');
-          }
           var gk = p.sync && p.sync.guard ? p.sync.guard.t : 0;
           if (gk && (S.guardSeen || {})[p.name] !== gk) {
             (S.guardSeen = S.guardSeen || {})[p.name] = gk;
@@ -5935,7 +5566,6 @@
         if ((sp.kind === 'chat' || sp.kind === 'claude') && sp.resume) spec.resume = sp.resume;
         if (sp.kind === 'chat' && sp.relay) spec.relay = sp.relay;
         if (sp.kind === 'chat' && sp.watch) spec.watch = true;      // the same Claude on the server, if it still works
-        if (sp.kind === 'chat' && sp.agent) { spec.agent = sp.agent; spec.agentName = sp.agentName; spec.dev = sp.dev; }   // opencode, … (agents.js)
         return openSession(spec, { background: i > 0 });
       });
     });
@@ -6002,38 +5632,11 @@
   function openTasks(project) { return window.SWTasks ? window.SWTasks.open(project) : Promise.resolve(null); }
   function taskCount(project) { var n = window.SWTasks ? window.SWTasks.openCount(project) : 0; return n ? n + ' open' : ''; }
 
-  // work that the other computers cannot see yet: files not committed / commits not pushed, on a project
-  // that is on more than one computer (or this computer's own server copy)
-  function pendingWork() {
-    return (S.projects || []).filter(function (p) {
-      var g = S.git && S.git[p.name];
-      return g && (g.changes || g.ahead) && (p.copyOf || (p.pcs || []).length > 1);
-    }).map(function (p) {
-      var g = S.git[p.name];
-      return { p: p, text: p.name + ': ' + [g.changes ? plural(g.changes, 'file') + ' not committed' : '', g.ahead ? plural(g.ahead, 'commit') + ' not pushed' : ''].filter(Boolean).join(', ') };
-    });
-  }
-  function reloadPage() { S.leaving = true; location.reload(); }      // our own reloads never ask
   function quitApp() {
-    var pend = pendingWork();
-    if (pend.length) {
-      var md = openModal({ title: 'Your other computers will not see this work', body: [
-        h('div', { class: 'muted', style: 'margin-bottom:8px' }, 'Commit and push it first, then pull on the other computer (or use Sync → Computers there).'),
-        h('ul', { class: 'sy-issues' }, pend.map(function (x) {
-          return h('li', { class: 'warn' }, x.text, ' ', h('a', { href: '#', onclick: function (e) { e.preventDefault(); md.close(); gitDialog(x.p); } }, 'Git…'));
-        }))],
-        foot: [h('button', { class: 'btn', onclick: function () { md.close(); } }, 'Cancel'), h('span', { class: 'grow' }),
-          h('button', { class: 'btn danger', onclick: function () { md.close(); quitNow(); } }, 'Quit anyway')] });
-      return;
-    }
-    quitNow();
-  }
-  function quitNow() {
     confirmDlg('Quit? Every terminal, Claude chat and running command is stopped. (Closing the window instead keeps them running.)', 'Quit', true).then(function (ok) {
       if (!ok) return;
       api('POST', 'quit').catch(function () {}).then(function () {
         S.tabs.forEach(function (t) { t.closed = true; });
-        S.leaving = true;
         document.body.replaceChildren(h('div', { class: 'empty' }, h('div', { class: 'empty-inner' }, h('p', { class: 'empty-title' }, 'Stopped'), h('p', { class: 'muted' }, 'Run simabworkspace gui to start again.'))));
         setTimeout(function () { window.close(); }, 400);
       });
@@ -6103,7 +5706,7 @@
     (function poll() {
       tries++;
       fetch('/api/ping', { headers: { 'X-Token': token } }).then(function (r) { return r.json(); }).then(function (d) {
-        if (d && d.version === version) reloadPage(); else setTimeout(poll, 1000);
+        if (d && d.version === version) location.reload(); else setTimeout(poll, 1000);
       }).catch(function () { if (tries < 90) setTimeout(poll, 1000); else box.querySelector('.muted').textContent = 'The app did not come back — run: simabworkspace gui'; });
     })();
   }
@@ -6115,7 +5718,7 @@
     confirmDlg: confirmDlg, promptDlg: promptDlg, openModal: openModal, openSession: openSession, showMenu: showMenu, renameTab: renameTab, renderTitle: renderTitle,
     notify: notify, sound: sound, pickClaudeSession: pickClaudeSession, layoutItemsFor: layoutItems, tabEl: tabEl, viewImage: viewImage,
     claudeInTerminal: claudeInTerminal, fullLocal: fullLocal, projectColor: projectColor, openTasks: openTasks, serverTerminal: serverTerminal, serverFiles: serverFiles,
-    pushedNotice: pushedNotice, pendingWork: pendingWork, quitApp: quitApp, gitCode: gitCode, diffEl: diffEl, parseConflicts: parseConflicts, mergeText: mergeText, gitDialog: gitDialog, branchPicker: branchPicker, serverFolderDialog: serverFolderDialog, starterDialog: starterDialog,
+    pushedNotice: pushedNotice, gitCode: gitCode, diffEl: diffEl, parseConflicts: parseConflicts, mergeText: mergeText, gitDialog: gitDialog, branchPicker: branchPicker, serverFolderDialog: serverFolderDialog, starterDialog: starterDialog,
     claudeSessionsDialog: claudeSessionsDialog, claudeStop: claudeStop, claudeTakeOver: claudeTakeOver, runningConv: runningConv, refreshRunning: refreshRunning,
     settingsDialog: function () { settingsDialog(); }, healthDialog: function () { return healthDialog(); },
     moveToNewWindow: moveToNewWindow, moveToWindow: moveToWindow, syncTabs: syncTabs, wid: function () { return WID; }, heartbeat: heartbeat, reportError: function (m, w, st) { reportClientError(m, w, st); }, saveLayout: function () { saveLayout(); }
@@ -6124,18 +5727,13 @@
   // ------------------------------------------------------------------ boot
   function wire() {
     $('#btn-palette').addEventListener('click', openPalette);
-    // closing the app window with work the other computers cannot see: the browser asks once
-    if (!S.web) window.addEventListener('beforeunload', function (e) {
-      if (S.leaving || !pendingWork().length) return;
-      e.preventDefault(); e.returnValue = '';
-    });
     $('#update-note').addEventListener('click', updateDialog);
     $('#usage').addEventListener('click', usageDialog);
     $('#server-stats').addEventListener('click', statsDialog);
     $('#btn-usage').addEventListener('click', usageDialog);
     $('#btn-history').addEventListener('click', function () { historyDialog(); });
     var bc = $('#btn-claude');
-    if (bc) bc.addEventListener('click', function (e) { e.stopPropagation(); chatMenu(null, bc); });
+    if (bc) bc.addEventListener('click', function () { openSession({ kind: 'chat' }); });
     var bt = $('#btn-terminal');
     if (bt) bt.addEventListener('click', serverTerminal);
     var bf = $('#btn-files');
@@ -6171,11 +5769,7 @@
     // an extra window starts with the sidebar hidden: it is for the tabs
     var wk = localStorage.getItem(wkey('sw-work'));
     if (WID ? wk !== '0' : wk === '1') setWorkMode(true);
-    document.addEventListener('visibilitychange', function () {
-      if (document.hidden) return;
-      refreshProjects();
-      if (S.active && !String(window.getSelection ? window.getSelection() : '')) S.active.focus();     // a selection stays selected
-    });
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) { refreshProjects(); if (S.active) S.active.focus(); } });
     // back to the window: what you can see now is seen
     window.addEventListener('focus', function () {
       L.groups.forEach(function (g) { if (g.active && g.active.isChat && !Object.keys(g.active.perms || {}).length) g.active.el.classList.remove('done'); });

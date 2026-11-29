@@ -283,8 +283,7 @@ class EndToEnd(unittest.TestCase):
 
     def onpc_proc(self, *args, cwd=None, chat="", env=None):
         return subprocess.Popen([sys.executable, self.onpc_file] + list(args), cwd=cwd or os.path.join(self.srv_dir, "web"),
-                                env=dict({k: v for k, v in os.environ.items() if k not in ("SIMAB_PREFER", "SIMAB_PC")},
-                                         HOME=self.home, SIMAB_CHAT=chat, **(env or {})),   # never this session's own computer
+                                env=dict(os.environ, HOME=self.home, SIMAB_CHAT=chat, **(env or {})),
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
     def onpc(self, *args, cwd=None, chat="", env=None):

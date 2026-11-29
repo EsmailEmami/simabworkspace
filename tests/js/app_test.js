@@ -123,7 +123,8 @@ global.fetch = (url, opts) => {
   }
   else if (url.startsWith('/api/starter/')) res = { starter: (body.text || '').trim() };
   else if (url.startsWith('/api/git-summary')) res = { summary: { cheshmeh: { changes: 3, ahead: 1, behind: 2, conflicts: 0, repos: 2, branch: 'main', branches: 1, repo: null, where: 'local' }, shop: { changes: 0, ahead: 0, behind: 0, conflicts: 0, repos: 1, branch: 'dev', branches: 1, repo: '', where: 'server' } } };
-  else if (url === '/api/connection') res = { user: 'esi', host: 'h', port: '225', key: '', keys: [{ path: '/home/me/.ssh/id_ed25519', type: 'ed25519', comment: 'me' }], autostart: true, daemon: true };
+  else if (url === '/api/connection') res = { user: 'esi', host: 'h', port: '225', key: '', keys: [{ path: '/home/me/.ssh/id_ed25519', type: 'ed25519', comment: 'me' }], autostart: true, daemon: true,
+    browsers: [{ id: 'chrome', name: 'Google Chrome' }, { id: 'firefox', name: 'Firefox' }] };
   else if (url === '/api/prereqs' && method === 'GET') res = { items: [{ name: 'mutagen', ok: true, version: '0.18', why: 'sync', sudo: false }, { name: 'jq', ok: false, version: '', why: 'scripts', sudo: false }], docker: false, wsl: false, sudoWithoutPassword: false };
   else if (url.startsWith('/api/prereqs/')) res = { ok: true };
   else if (url.startsWith('/api/move/')) res = { ok: true };
@@ -974,6 +975,47 @@ const tests = {
     S.share = null;
     document.body.querySelector('#modal-root').replaceChildren();
     document.body.querySelector('#menu-root').replaceChildren();
+  },
+
+  async 'settings: the browser the window opens in — an installed one, the default or a command'() {
+    const keep = global.SW.S.settings;
+    const open = async (browser) => {
+      document.body.querySelector('#modal-root').replaceChildren();
+      global.SW.S.settings = Object.assign({}, keep, { browser });
+      document.body.querySelector('#btn-settings').click();
+      q('button').find((b) => b.textContent.trim() === 'Settings…').click();
+      await settle();
+      const modal = q('.modal').pop();
+      const sel = q('.br-sel', modal)[0];
+      return { modal, sel, cmd: sel.parentNode.querySelectorAll('input')[0] };
+    };
+    const pick = (d, v) => { d.sel.value = v; d.sel.dispatch('change'); };
+    const saved = async (d) => {
+      q('.btn.primary', d.modal).pop().click();
+      await settle();
+      q('button', d.modal).find((b) => b.getAttribute('title') === 'Close (Esc)').click();      // the fake server sends no settings back: still open
+      return calls.filter((c) => c.url === '/api/settings').pop().body.browser;
+    };
+    let d = await open('');
+    assert.deepStrictEqual(d.sel.querySelectorAll('option').map((o) => o.value), ['', 'default', 'chrome', 'firefox', 'custom']);
+    assert.strictEqual(d.sel.value, '');
+    assert.ok(d.cmd.classList.contains('hidden'));
+    pick(d, 'firefox');
+    assert.strictEqual(await saved(d), 'firefox');
+    d = await open('firefox');
+    assert.strictEqual(d.sel.value, 'firefox', 'the saved one is chosen once the list is here');
+    assert.ok(d.cmd.classList.contains('hidden'));
+    pick(d, 'custom');
+    assert.ok(!d.cmd.classList.contains('hidden'));
+    d.cmd.value = 'opera {url}';
+    assert.strictEqual(await saved(d), 'opera {url}');
+    d = await open('opera {url}');
+    assert.deepStrictEqual([d.sel.value, d.cmd.value], ['custom', 'opera {url}']);
+    pick(d, 'default');
+    assert.strictEqual(await saved(d), 'default');
+    global.SW.S.settings = keep;
+    localStorage.setItem('sw-sounds-2', '');       // Save wrote them too
+    document.body.querySelector('#modal-root').replaceChildren();
   },
 
   async 'settings: a sound or a voice per chat state, kept on this device'() {

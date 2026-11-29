@@ -219,6 +219,35 @@ class StartMenuAndBrowser(WinOn):
         self.assertEqual(c[-1], [sw.WEBBROWSER, "http://127.0.0.1:1/#t=abc"])
         self.assertFalse(any(x[0] in ("cmd.exe", "wsl.exe") for x in c))
 
+    def test_chosen_browser(self):
+        u, pf = "http://127.0.0.1:1/#t=abc", self.root / "pf"
+        edge = make_exe(pf / "Microsoft" / "Edge" / "Application" / "msedge.exe")
+        chrome = make_exe(pf / "Google" / "Chrome" / "Application" / "chrome.exe")
+        ff = make_exe(pf / "Mozilla Firefox" / "firefox.exe")
+        with mock.patch.dict(os.environ, {"ProgramFiles": str(pf)}, clear=True):
+            self.assertEqual([b["id"] for b in sw.installed_browsers()], ["chrome", "edge", "firefox"])
+            c = sw.browser_candidates(u, "P", "chrome")
+            self.assertEqual(c[0][0], str(chrome))
+            self.assertIn("--user-data-dir=P-chrome", c[0])          # never Edge's profile
+            c = sw.browser_candidates(u, "P", "edge")
+            self.assertEqual(c[0][0], str(edge))
+            self.assertIn("--user-data-dir=P", c[0])                 # the automatic one keeps its profile
+            self.assertEqual(sw.browser_candidates(u, "P", "firefox")[0], [str(ff), u])
+            self.assertEqual(sw.browser_candidates(u, "P", "default")[0], [sw.WEBBROWSER, u])
+            self.assertEqual(sw.browser_candidates(u, "P", "brave")[0][0], str(edge))     # not installed: automatic
+
+    def test_browser_command_keeps_backslashes(self):
+        exe = make_exe(self.root / "my browser.exe")
+        for cmd, argv in ((f'"{exe}" --new-window', [str(exe), "--new-window", "URL"]),
+                          ("C:\\b\\x.exe --app={url}", ["C:\\b\\x.exe", "--app=URL"])):
+            with mock.patch.object(sw, "Store") as store, mock.patch.object(sw, "app_url", return_value="URL"), \
+                    mock.patch.object(sw.shutil, "which", side_effect=lambda b: b), \
+                    mock.patch.object(sw, "detached_kwargs", return_value={}), \
+                    mock.patch.object(sw.subprocess, "Popen") as p, mock.patch("builtins.print"):
+                store.return_value.settings = {"browser": cmd}
+                sw.open_window({"port": 1})
+            self.assertEqual(p.call_args[0][0], argv)
+
     def test_autostart_in_startup_folder(self):
         with mock.patch.dict(os.environ, {"APPDATA": str(self.root)}), mock.patch.object(sw, "which", return_value="C:/b/mutagen.exe"):
             self.assertFalse(sw.autostart_enabled())

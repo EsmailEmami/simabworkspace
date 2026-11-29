@@ -81,6 +81,7 @@ lists them with a link to review the changes.
 Run commands can be **shared with the project**: they are saved in `.simab.json` in the
 project folder (commit it), so every device and everyone on the project gets them.
 Everything the installer asked can be changed later in **⚙ Settings**.
+The browser the window opens in: **⚙ Settings → This machine → Open the window in**.
 
 | | |
 |---|---|

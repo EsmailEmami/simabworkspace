@@ -2408,6 +2408,32 @@ class SyncDetailsAndConflicts(TmpHome):
                 os.environ.pop("WAYLAND_DISPLAY", None)
                 self.assertNotIn("--ozone-platform=x11", sw.browser_candidates("http://127.0.0.1:1/", "P")[0])
 
+    def test_linux_chosen_browser(self):
+        have = ("microsoft-edge", "firefox", "brave-browser", "xdg-open")
+        with mock.patch.object(sw, "is_wsl", return_value=False), mock.patch.object(sw.sys, "platform", "linux"), \
+                mock.patch.object(sw.shutil, "which", side_effect=lambda b: "/usr/bin/" + b if b in have else None):
+            first = lambda choice: sw.browser_candidates("U", "P", choice)[0]
+            self.assertEqual([b["id"] for b in sw.installed_browsers()], ["edge", "brave", "firefox"])
+            self.assertEqual(first("")[0], "microsoft-edge")
+            self.assertEqual(first("default"), ["xdg-open", "U"])
+            self.assertEqual(first("firefox"), ["firefox", "U"])
+            self.assertEqual(first("brave")[:3], ["brave-browser", "--app=U", "--user-data-dir=P-brave"])
+            self.assertEqual(first("vivaldi")[0], "microsoft-edge")
+
+    def test_wsl_chosen_browser(self):
+        start = ["cmd.exe", "/c", "start", ""]
+        with mock.patch.object(sw, "is_wsl", return_value=True), mock.patch.object(sw.os, "listdir", return_value=["me"]), \
+                mock.patch.object(sw.os.path, "isfile", side_effect=lambda f: f in (
+                    "/mnt/c/Users/me/AppData/Local/Google/Chrome/Application/chrome.exe",
+                    "/mnt/c/Program Files/Mozilla Firefox/firefox.exe")):
+            first = lambda choice: sw.browser_candidates("U", "P", choice)[0]
+            self.assertEqual([b["id"] for b in sw.installed_browsers()], ["chrome", "firefox"])
+            self.assertEqual(first(""), start + ["msedge", "--app=U"])
+            self.assertEqual(first("chrome"), start + ["chrome", "--app=U"])
+            self.assertEqual(first("firefox"), start + ["firefox", "U"])
+            self.assertEqual(first("default"), start + ["U"])
+            self.assertEqual(first("brave"), start + ["msedge", "--app=U"])     # not installed: no Windows error box
+
     def test_linux_shortcut(self):
         with mock.patch.dict(os.environ, {"HOME": self.tmp.name}), mock.patch.object(sw, "is_wsl", return_value=False), \
                 mock.patch.object(sw.sys, "platform", "linux"):

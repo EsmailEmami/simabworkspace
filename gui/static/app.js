@@ -4523,6 +4523,29 @@
     function service(action) {
       api('POST', 'sync-service/' + action).then(function (d) { daemonInfo.textContent = d.daemon ? 'running' : 'stopped'; refreshProjects(); refreshStatus(true); }).catch(fail);
     }
+    // --- the browser the window opens in: auto, the system's default, an installed one or a command
+    var brSel = h('select', { class: 'inp br-sel' }), brCmd = null;
+    function browserField() {
+      brCmd = inp('browser', { class: 'inp mono hidden', placeholder: 'command, e.g. firefox {url}' });
+      brSel.addEventListener('change', function () {
+        var own = brSel.value === 'custom';
+        brCmd.classList.toggle('hidden', !own);
+        brCmd.value = own ? '' : brSel.value;
+        if (own) brCmd.focus();
+      });
+      fillBrowsers([]);
+      return h('div', { class: 'row', style: 'margin-top:8px' }, h('div', { class: 'field' },
+        h('label', null, 'Open the window in'), brSel, brCmd,
+        h('small', { class: 'muted' }, 'From the next time you open it. Links open in the same browser.')));
+    }
+    function fillBrowsers(list) {
+      var cur = brCmd.value, opts = [['', 'Automatic'], ['default', 'System default browser']]
+        .concat(list.map(function (b) { return [b.id, b.name]; }), [['custom', 'Other command…']]);
+      brSel.replaceChildren.apply(brSel, opts.map(function (o) { return h('option', { value: o[0] }, o[1]); }));
+      var known = opts.some(function (o) { return o[0] === cur && cur !== 'custom'; });
+      brSel.value = known ? cur : 'custom';
+      brCmd.classList.toggle('hidden', known);
+    }
     autostart.addEventListener('change', function () { api('POST', 'autostart', { on: autostart.checked }).catch(fail); });
 
     var webBody = S.web ? [
@@ -4552,12 +4575,13 @@
       h('div', { class: 'sec' }, 'In the installed app'),
       h('div', { class: 'app-only' },
         ['Two-way sync of projects with your computer', 'Terminals and run commands on your computer', 'VS Code (local or Remote-SSH)',
-          'Port forwarding to localhost', 'Updates, prerequisites, SSH keys'].map(function (t) { return h('div', null, '· ' + t); }),
+          'Port forwarding to localhost', 'Choosing the browser the window opens in', 'Updates, prerequisites, SSH keys'].map(function (t) { return h('div', null, '· ' + t); }),
         h('div', { class: 'muted', style: 'margin-top:6px' }, 'Install it on your computer from github.com/EsmailEmami/simabworkspace.'))
     ] : null;
     if (!S.web) api('GET', 'connection').then(function (c) {
       cUser.value = c.user; cHost.value = c.host; cPort.value = c.port;
       fillKeys(c.keys, c.key);
+      if (brSel.value !== 'custom' || brCmd.value === s.browser) fillBrowsers(c.browsers || []);
       autostart.checked = c.autostart;
       daemonInfo.textContent = c.daemon ? 'running' : 'stopped';
       api('GET', 'status?force=1').then(showStatus);
@@ -4643,6 +4667,7 @@
           h('button', { class: 'btn sm', onclick: function () {
             api('POST', 'shortcut').then(function (d) { toast('Added to: ' + d.where.join(', '), 'ok'); }).catch(fail);
           } }, 'Add shortcut')),
+        browserField(),
 
         h('div', { class: 'sec' }, 'Share on your domain'),
         shareRows(),

@@ -351,7 +351,7 @@ DEFAULT_SETTINGS = {
     "bellNotify": True,
     "confirmClose": True,
     "scrollback": 10000,
-    "browser": "",               # command used to open the window (empty = auto)
+    "browser": "",               # opens the window: empty = auto | default (system) | a BROWSERS id | a command
     "gitWatch": True,            # git badges: check every repository in the background
     "gitAutoFetch": True,        # …and `git fetch` every few minutes so "behind" is current
     "dockerWatch": True,         # check the projects' docker containers; tell me when one crashes
@@ -12861,7 +12861,7 @@ class App:
     def connection(self) -> dict:
         c = load_server_conf()
         return {"user": c.user, "host": c.host, "port": c.port, "key": c.key, "keys": list_ssh_keys(),
-                "autostart": autostart_enabled(), "daemon": daemon_running()}
+                "autostart": autostart_enabled(), "daemon": daemon_running(), "browsers": installed_browsers()}
 
     def save_connection(self, body: dict) -> dict:
         user = clean_str(body.get("user"), 64, "user", required=True)
@@ -17375,42 +17375,87 @@ def ensure_running(timeout=8.0):
 WEBBROWSER = "<default browser>"     # open_window: Python's webbrowser module (the system default)
 
 
-def browser_candidates(url: str, profile: str) -> list:
-    """Commands to open `url` as an app window, best first."""
-    app_args = [f"--app={url}", f"--user-data-dir={profile}", "--class=simabworkspace",
-                "--no-first-run", "--no-default-browser-check"]
-    out = []
+# id: (name = the macOS app, app window?, path under Program Files / LocalAppData, name for `start`, Linux commands)
+BROWSERS = {
+    "chrome": ("Google Chrome", True, ("Google", "Chrome", "Application", "chrome.exe"), "chrome",
+               ("google-chrome", "google-chrome-stable")),
+    "chromium": ("Chromium", True, ("Chromium", "Application", "chrome.exe"), "", ("chromium", "chromium-browser")),
+    "edge": ("Microsoft Edge", True, ("Microsoft", "Edge", "Application", "msedge.exe"), "msedge",
+             ("microsoft-edge", "microsoft-edge-stable")),
+    "brave": ("Brave Browser", True, ("BraveSoftware", "Brave-Browser", "Application", "brave.exe"), "brave", ("brave-browser",)),
+    "vivaldi": ("Vivaldi", True, ("Vivaldi", "Application", "vivaldi.exe"), "vivaldi", ("vivaldi", "vivaldi-stable")),
+    "firefox": ("Firefox", False, ("Mozilla Firefox", "firefox.exe"), "firefox", ("firefox",)),
+}
+
+
+def windows_browser_path(rel, bases) -> str:
+    return next((f for f in (os.path.join(b, *rel) for b in bases if b) if os.path.isfile(f)), "")
+
+
+def browser_argv(bid: str, url: str, profile: str) -> list:
+    """The command that opens `url` in this browser (an app window if it has them); [] = not installed."""
+    name, app, rel, start, cmds = BROWSERS[bid]
+    args = [f"--app={url}", f"--user-data-dir={profile}", "--class=simabworkspace",
+            "--no-first-run", "--no-default-browser-check"] if app else [url]
     if IS_WIN:
         env = os.environ
-        for rel in (("Microsoft", "Edge", "Application", "msedge.exe"), ("Google", "Chrome", "Application", "chrome.exe"),
-                    ("BraveSoftware", "Brave-Browser", "Application", "brave.exe")):
-            for base in (env.get("ProgramFiles(x86)"), env.get("ProgramFiles"), env.get("LOCALAPPDATA")):
-                if base and os.path.isfile(os.path.join(base, *rel)):
-                    out.append([os.path.join(base, *rel)] + app_args)
-                    break
-        out.append([WEBBROWSER, url])
-        return out
+        exe = windows_browser_path(rel, (env.get("ProgramFiles(x86)"), env.get("ProgramFiles"), env.get("LOCALAPPDATA")))
+        return [exe] + args if exe else []
     if is_wsl():
-        # Windows Edge/Chrome; WSL forwards 127.0.0.1 to Windows.
-        out.append(["cmd.exe", "/c", "start", "", "msedge", f"--app={url}"])
-        out.append(["cmd.exe", "/c", "start", "", "chrome", f"--app={url}"])
-        out.append(["cmd.exe", "/c", "start", "", url])
-    elif sys.platform == "darwin":
-        for name in ("Google Chrome", "Microsoft Edge", "Brave Browser", "Chromium"):
-            if os.path.isdir(f"/Applications/{name}.app"):
-                out.append(["open", "-na", name, "--args"] + app_args)
-        out.append(["open", url])
+        # the Windows browser, with its own profile; WSL forwards 127.0.0.1 to Windows
+        bases = ["/mnt/c/Program Files (x86)", "/mnt/c/Program Files"]
+        try:
+            bases += [f"/mnt/c/Users/{u}/AppData/Local" for u in os.listdir("/mnt/c/Users")]
+        except OSError:
+            pass
+        if not start or not windows_browser_path(rel, bases):      # `start` with a missing one shows an error box
+            return []
+        return ["cmd.exe", "/c", "start", "", start, f"--app={url}" if app else url]
+    if sys.platform == "darwin":
+        if not os.path.isdir(f"/Applications/{name}.app"):
+            return []
+        return ["open", "-na", name, "--args"] + args if app else ["open", "-a", name, url]
+    if app and os.environ.get("WAYLAND_DISPLAY") and os.environ.get("DISPLAY"):
+        # Wayland ignores --class (app_id = chrome-127.0.0.1…: a gear in the dock); XWayland keeps it
+        args = args + ["--ozone-platform=x11"]
+    cmd = next((c for c in cmds if shutil.which(c)), "")
+    return [cmd] + args if cmd else []
+
+
+def installed_browsers() -> list:
+    """Settings → This machine → Open the window in."""
+    return [{"id": b, "name": v[0]} for b, v in BROWSERS.items() if browser_argv(b, "", "")]
+
+
+def default_browser_argv(url: str) -> list:
+    if IS_WIN:
+        return [WEBBROWSER, url]
+    if is_wsl():
+        return ["cmd.exe", "/c", "start", "", url]
+    if sys.platform == "darwin":
+        return ["open", url]
+    return ["xdg-open", url] if shutil.which("xdg-open") else []
+
+
+def browser_candidates(url: str, profile: str, choice: str = "") -> list:
+    """Commands to open `url`, best first: the chosen browser (a BROWSERS id or "default"), then
+    the automatic order (an app window where possible)."""
+    if is_wsl() and not IS_WIN:            # not looked up: `start` finds them
+        auto = [["cmd.exe", "/c", "start", "", b, f"--app={url}"] for b in ("msedge", "chrome")]
     else:
-        if os.environ.get("WAYLAND_DISPLAY") and os.environ.get("DISPLAY"):
-            # Wayland ignores --class (app_id = chrome-127.0.0.1…: a gear in the dock); XWayland keeps it
-            app_args = app_args + ["--ozone-platform=x11"]
-        for b in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser",
-                  "microsoft-edge", "microsoft-edge-stable", "brave-browser", "vivaldi"):
-            if shutil.which(b):
-                out.append([b] + app_args)
-        if shutil.which("xdg-open"):
-            out.append(["xdg-open", url])
-    return out
+        order = (("edge", "chrome", "brave") if IS_WIN else ("chrome", "edge", "brave", "chromium") if sys.platform == "darwin"
+                 else ("chrome", "chromium", "edge", "brave", "vivaldi"))
+        auto = [a for a in (browser_argv(b, url, profile) for b in order) if a]
+    out = auto + [default_browser_argv(url)]
+    if choice == "default":
+        out.insert(0, default_browser_argv(url))
+    elif choice in BROWSERS:
+        mine = browser_argv(choice, url, profile)
+        if mine and mine not in auto[:1]:
+            # two browsers must not share one profile folder (a newer one's profile breaks the other)
+            mine = browser_argv(choice, url, f"{profile}-{choice}")
+        out.insert(0, mine)
+    return [a for a in out if a]
 
 
 def open_window(st):
@@ -17421,13 +17466,14 @@ def open_window(st):
     custom = (store.settings.get("browser") or "").strip()
     profile = str(config_dir() / "window-profile")
     cands = []
-    if custom:
+    known = custom == "default" or custom in BROWSERS
+    if custom and not known:
         try:
-            parts = shlex.split(custom)
+            parts = [a.strip('"') for a in shlex.split(custom, posix=not IS_WIN)]      # C:\\… keeps its backslashes
             cands.append([a.replace("{url}", url) for a in parts] if "{url}" in custom else parts + [url])
         except ValueError:
             pass
-    cands += browser_candidates(url, profile)
+    cands += browser_candidates(url, profile, custom if known else "")
     for argv in cands:
         if argv[0] == WEBBROWSER:
             import webbrowser

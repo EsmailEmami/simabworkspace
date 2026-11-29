@@ -420,7 +420,7 @@
 
 set -u -o pipefail
 
-VERSION="1.79.0"
+VERSION="1.79.1"
 APP="simabworkspace"
 LABEL="simabworkspace=managed"
 
@@ -1458,19 +1458,19 @@ session_git() {
 }
 
 git_warning() {
-  info “Syncing .git keeps commits/branches identical on both sides.”
-  warn “Do not run git commands (commit, pull, checkout…) on the server and on this”
-  warn “machine at the same moment — wait until the sync shows “in sync” first.”
+  info "Syncing .git keeps commits/branches identical on both sides."
+  warn "Do not run git commands (commit, pull, checkout…) on the server and on this"
+  warn "machine at the same moment — wait until the sync shows "in sync" first."
 }
 
-# session_syncmode <session json> -> “two-way” | “local-primary” | “server-primary”
+# session_syncmode <session json> -> "two-way" | "local-primary" | "server-primary"
 session_syncmode() {
   local m cr
-  m=$(printf '%s' “$1” | jq -r '(.configuration.synchronizationMode // .synchronizationMode // “”) | tostring')
-  cr=$(printf '%s' “$1” | jq -r '(.configuration.conflictResolutionMode // .conflictResolutionMode // “”) | tostring')
-  case “$m” in
+  m=$(printf '%s' "$1" | jq -r '(.configuration.synchronizationMode // .synchronizationMode // "") | tostring')
+  cr=$(printf '%s' "$1" | jq -r '(.configuration.conflictResolutionMode // .conflictResolutionMode // "") | tostring')
+  case "$m" in
     *resolved*)
-      case “$cr” in
+      case "$cr" in
         *alpha*) printf 'local-primary' ;;
         *beta*)  printf 'server-primary' ;;
         *)       printf 'local-primary' ;;
@@ -1481,49 +1481,49 @@ session_syncmode() {
 
 # sync_mode_set [name] [two-way|local-primary|server-primary]
 sync_mode_set() {
-  title “Sync mode”
+  title "Sync mode"
   daemon_running || daemon_start
-  local name=”${1:-}” want=”${2:-}”
-  [ -z “$name” ] && { name=$(pick_project “Project”) || return 1; }
+  local name="${1:-}" want="${2:-}"
+  [ -z "$name" ] && { name=$(pick_project "Project") || return 1; }
   local s
-  s=$(sessions_json | jq -c --arg n “$name” 'first(.[] | select((.name // .identifier) == $n)) // empty')
-  [ -z “$s” ] && { err “No such project: $name”; return 1; }
+  s=$(sessions_json | jq -c --arg n "$name" 'first(.[] | select((.name // .identifier) == $n)) // empty')
+  [ -z "$s" ] && { err "No such project: $name"; return 1; }
 
   local lside=alpha rside=beta
-  if [ -n “$(printf '%s' “$s” | jq -r '.alpha.host // empty')” ] && [ -z “$(printf '%s' “$s” | jq -r '.beta.host // empty')” ]; then
+  if [ -n "$(printf '%s' "$s" | jq -r '.alpha.host // empty')" ] && [ -z "$(printf '%s' "$s" | jq -r '.beta.host // empty')" ]; then
     lside=beta; rside=alpha
   fi
   local cur git ignores lpath rpath r_user r_host r_port url new_name
-  cur=$(session_syncmode “$s”)
-  git=$(session_git “$s”)
-  ignores=$(printf '%s' “$s” | jq -r '(.configuration.ignores // .ignore.paths // []) | join(“,”)')
-  lpath=$(printf '%s' “$s” | jq -r “.$lside.path // empty”)
-  rpath=$(printf '%s' “$s” | jq -r “.$rside.path // empty”)
-  r_user=$(printf '%s' “$s” | jq -r “.$rside.user // empty”); r_user=”${r_user:-$SSH_USER}”
-  r_host=$(printf '%s' “$s” | jq -r “.$rside.host // empty”); r_host=”${r_host:-$SSH_HOST}”
-  r_port=$(printf '%s' “$s” | jq -r “.$rside.port // 0”); [ “$r_port” = “0” ] && r_port=”$SSH_PORT”
-  url=”$r_user@$r_host:$r_port:$rpath”
-  new_name=$(sanitize_name “$name”)
-  case “$name” in sync_*) new_name=$(sanitize_name “$(basename “$rpath”)”) ;; esac
+  cur=$(session_syncmode "$s")
+  git=$(session_git "$s")
+  ignores=$(printf '%s' "$s" | jq -r '(.configuration.ignores // .ignore.paths // []) | join(",")')
+  lpath=$(printf '%s' "$s" | jq -r ".$lside.path // empty")
+  rpath=$(printf '%s' "$s" | jq -r ".$rside.path // empty")
+  r_user=$(printf '%s' "$s" | jq -r ".$rside.user // empty"); r_user="${r_user:-$SSH_USER}"
+  r_host=$(printf '%s' "$s" | jq -r ".$rside.host // empty"); r_host="${r_host:-$SSH_HOST}"
+  r_port=$(printf '%s' "$s" | jq -r ".$rside.port // 0"); [ "$r_port" = "0" ] && r_port="$SSH_PORT"
+  url="$r_user@$r_host:$r_port:$rpath"
+  new_name=$(sanitize_name "$name")
+  case "$name" in sync_*) new_name=$(sanitize_name "$(basename "$rpath")") ;; esac
 
-  info “'$name' — sync mode is currently ${C_BOLD}$cur${C_0}”
-  if [ -z “$want” ]; then
-    info “Options: two-way  local-primary  server-primary”
-    want=$(ask “New mode” “$cur”)
+  info "'$name' — sync mode is currently ${C_BOLD}$cur${C_0}"
+  if [ -z "$want" ]; then
+    info "Options: two-way  local-primary  server-primary"
+    want=$(ask "New mode" "$cur")
   fi
-  case “$want” in two-way|local-primary|server-primary) ;; *) err “Use: two-way, local-primary, or server-primary”; return 1 ;; esac
-  [ “$want” = “$cur” ] && { ok “No change.”; return 0; }
+  case "$want" in two-way|local-primary|server-primary) ;; *) err "Use: two-way, local-primary, or server-primary"; return 1 ;; esac
+  [ "$want" = "$cur" ] && { ok "No change."; return 0; }
 
-  info “Syncing pending changes first…”
-  wait_sync “$name” flush || { confirm “Continue anyway?” n || return 1; }
-  mutagen sync terminate “$name” >/dev/null || { err “Could not stop the old sync.”; return 1; }
-  if ! create_session “$new_name” “$lpath” “$url” “$ignores” “$git” “0” “$want” >/dev/null; then
-    err “Could not recreate the sync. Restoring the old setting.”
-    create_session “$new_name” “$lpath” “$url” “$ignores” “$git” “0” “$cur” >/dev/null
+  info "Syncing pending changes first…"
+  wait_sync "$name" flush || { confirm "Continue anyway?" n || return 1; }
+  mutagen sync terminate "$name" >/dev/null || { err "Could not stop the old sync."; return 1; }
+  if ! create_session "$new_name" "$lpath" "$url" "$ignores" "$git" "0" "$want" >/dev/null; then
+    err "Could not recreate the sync. Restoring the old setting."
+    create_session "$new_name" "$lpath" "$url" "$ignores" "$git" "0" "$cur" >/dev/null
     return 1
   fi
-  ok “'$new_name': sync mode → $want”
-  wait_sync “$new_name” && ok “In sync.”
+  ok "'$new_name': sync mode → $want"
+  wait_sync "$new_name" && ok "In sync."
 }
 
 # normalize_local <path> -> absolute path, no trailing slash

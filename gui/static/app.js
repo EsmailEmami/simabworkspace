@@ -4183,13 +4183,42 @@
       .map(function (o) { return h('option', { value: String(o[0]) }, o[1]); }));
     streams.value = localStorage.getItem('sw-copy-streams') || '4';
     if (!streams.value) streams.value = '4';
-    var ign = h('textarea', { class: 'inp mono', rows: 3, spellcheck: 'false', placeholder: 'node_modules\n/dist\n*.log' });
+    var ign = h('textarea', { class: 'inp mono', rows: 4, spellcheck: 'false', placeholder: 'node_modules\n/dist\n*.log' });
+    var ignNote = h('div', { class: 'muted', style: 'font-size:11.5px;margin-top:4px;min-height:15px' });
+    var ignLoading = false;
     ign.value = (S.defaultIgnores || []).join('\n');
-    ign.addEventListener('input', function () { ign.dataset.edited = '1'; });
-    // a folder my other computers already sync: start with their Not synced list (not the defaults)
+    ign.addEventListener('input', function () { ign.dataset.edited = '1'; ignNote.textContent = ''; });
+
+    var ignSeq = 0;  // cancel stale gitignore loads when path changes
+    function loadGitignore(path) {
+      if (ign.dataset.edited) return;
+      var seq = ++ignSeq;
+      ignNote.textContent = 'Reading .gitignore…';
+      api('GET', 'server-gitignore?remote=' + encodeURIComponent(path)).then(function (d) {
+        if (seq !== ignSeq || pickedRemote !== path || ign.dataset.edited) return;
+        if (d.entries && d.entries.length) {
+          ign.value = d.entries.join('\n');
+          var files = d.files || [];
+          ignNote.textContent = files.length ? 'From ' + files.join(', ') : 'From .gitignore';
+        } else {
+          ign.value = (S.defaultIgnores || []).join('\n');
+          ignNote.textContent = 'No .gitignore — using defaults';
+        }
+      }).catch(function () {
+        if (seq !== ignSeq) return;
+        ign.value = (S.defaultIgnores || []).join('\n');
+        ignNote.textContent = '';
+      });
+    }
+
+    // a folder my other computers already sync: their Not synced list wins over gitignore
     function sharedIgnores(path) {
       api('GET', 'shared-ignores?remote=' + encodeURIComponent(path)).then(function (d) {
-        if (d && d.ignores && d.ignores.length && !ign.dataset.edited && pickedRemote === path) ign.value = d.ignores.join('\n');
+        if (d && d.ignores && d.ignores.length && !ign.dataset.edited && pickedRemote === path) {
+          ++ignSeq;  // cancel any in-flight gitignore load
+          ign.value = d.ignores.join('\n');
+          ignNote.textContent = 'From another computer’s sync settings';
+        }
       }).catch(function () {});
     }
     var errBox = h('div', { class: 'add-err hidden' });
@@ -4210,6 +4239,7 @@
           onclick: function () {
             pickedRemote = f.path;
             sharedIgnores(f.path);
+            loadGitignore(f.path);
             if (!local.value || local.dataset.auto) { local.value = '~/' + f.name; local.dataset.auto = '1'; if (local._upd) local._upd(); }
             renderFolders();
           } },
@@ -4227,9 +4257,18 @@
     name.addEventListener('input', function () { delete name.dataset.auto; });
 
     var gitRow = function () {
-      return [h('div', { class: 'field' }, h('label', null, 'Not synced'), ign,
-        h('div', { class: 'muted', style: 'font-size:11.5px;margin-top:4px' }, 'One per line: ', h('span', { class: 'mono' }, 'node_modules'), ' anywhere, ',
-          h('span', { class: 'mono' }, '/dist'), ' only at the top, ', h('span', { class: 'mono' }, '*.log'), ' by name. Change it later in ⋯ → Not synced…')),
+      var reloadBtn = h('button', { class: 'btn', type: 'button', style: 'flex:none;font-size:12px', title: 'Read ignore patterns from .gitignore files in this project', onclick: function () {
+        delete ign.dataset.edited;
+        ignNote.textContent = '';
+        ign.value = '';
+        var path = pickedRemote || remote.value.trim();
+        if (path) loadGitignore(path); else { ign.value = (S.defaultIgnores || []).join('\n'); ignNote.textContent = 'Pick a folder first'; }
+      } }, 'From .gitignore');
+      return [h('div', { class: 'field' },
+        h('div', { style: 'display:flex;align-items:center;gap:8px;margin-bottom:4px' }, h('label', { style: 'margin:0' }, 'Not synced'), reloadBtn),
+        ign, ignNote,
+        h('div', { class: 'muted', style: 'font-size:11.5px;margin-top:2px' }, 'One per line: ', h('span', { class: 'mono' }, 'node_modules'), ' anywhere, ',
+          h('span', { class: 'mono' }, '/dist'), ' only at the top, ', h('span', { class: 'mono' }, '*.log'), ' by name.')),
         h('label', { class: 'check' }, git, h('span', null, 'Sync the .git folders too', h('small', null, 'So Git works the same on both sides.'))),
         h('div', { class: 'field' }, h('label', null, 'First copy'), streams,
           h('div', { class: 'muted', style: 'font-size:11.5px;margin-top:4px' }, 'More at once = faster with many files. Then the sync takes over.'))];
@@ -4250,6 +4289,7 @@
           serverFolderDialog({ title: 'Folder to download', start: pickedRemote || '~', pick: function (path) {
             pickedRemote = path;
             sharedIgnores(path);
+            loadGitignore(path);
             var base = path.replace(/\/$/, '').split('/').pop();
             if (!local.value || local.dataset.auto) { local.value = '~/' + base; local.dataset.auto = '1'; if (local._upd) local._upd(); }
             renderFolders();
@@ -4467,10 +4507,56 @@
         chk('guardOn', 'Guard against mass deletes', 'Pauses a sync when a folder looks unmounted, nearly empty or loses many files at once.'),
         h('div', { class: 'row' },
           field('Pause at % gone', inp('guardDropPct', { type: 'number', min: 1, max: 100, class: 'inp mono' })),
-          field('or files gone', inp('guardDropFiles', { type: 'number', min: 0, class: 'inp mono' })),
-          field('Snapshot every (min)', inp('guardSnapEvery', { type: 'number', min: 0, class: 'inp mono' })),
-          field('Snapshots kept', inp('guardSnapKeep', { type: 'number', min: 1, class: 'inp mono' }))),
+          field('or files gone', inp('guardDropFiles', { type: 'number', min: 0, class: 'inp mono' }))),
         chk('guardTopDirs', 'Pause when a top folder disappears'),
+        (function () {
+          function fmtSize(b) { var u = ['B','KB','MB','GB'], i = 0; while (b >= 1024 && i < 3) { b /= 1024; i++; } return (i ? b.toFixed(1) : b) + ' ' + u[i]; }
+          var btn = h('button', { class: 'btn', onclick: function () {
+            btn.disabled = true; btn.textContent = 'Scanning…';
+            api('GET', 'sync/all/ignores-from-gitignore').then(function (r) {
+              btn.disabled = false; btn.textContent = 'Update all from .gitignore';
+              var rows = (r.results || []);
+              var withGit = rows.filter(function (x) { return x.entries && x.entries.length; });
+              var noGit   = rows.filter(function (x) { return !x.entries || !x.entries.length; });
+              var totalBytes = withGit.reduce(function (s, x) { return s + (x.total || 0); }, 0);
+              var totalItems = withGit.reduce(function (s, x) { return s + (x.items || 0); }, 0);
+              var body = h('div');
+              var errBox = h('div', { class: 'add-err hidden' });
+              var list = withGit.map(function (x) {
+                return h('div', { style: 'display:flex;justify-content:space-between;padding:3px 0;border-bottom:1px solid var(--b2)' },
+                  h('span', { class: 'mono', style: 'font-size:12px' }, x.name),
+                  h('span', { class: 'muted', style: 'font-size:11.5px' },
+                    x.items ? x.items + (x.truncated ? '+' : '') + ' files · ' + fmtSize(x.total) : 'nothing to delete'));
+              });
+              body.replaceChildren(
+                withGit.length ? h('div', { class: 'muted', style: 'font-size:12px;margin-bottom:8px' },
+                  withGit.length + ' project' + (withGit.length !== 1 ? 's' : '') + ' have .gitignore'
+                  + (totalItems ? ' — ' + totalItems + ' files (' + fmtSize(totalBytes) + ') on the server match and can be deleted' : '')) : null,
+                noGit.length  ? h('div', { class: 'muted', style: 'font-size:12px;margin-bottom:8px' },
+                  noGit.length + ' project' + (noGit.length !== 1 ? 's' : '') + ' have no .gitignore — skipped') : null,
+                list.length ? h('div', { style: 'max-height:200px;overflow:auto;margin-bottom:10px' }, list) : null,
+                errBox);
+              function apply(del) {
+                md.close();
+                api('POST', 'sync/all/ignores-from-gitignore', { delete: del }).then(function (res) {
+                  var ok = (res.results || []).filter(function (x) { return x.ok; });
+                  var freed = ok.reduce(function (s, x) { return s + (x.deleted || 0); }, 0);
+                  toast(ok.length + ' project' + (ok.length !== 1 ? 's' : '') + ' updated'
+                    + (freed ? ' · ' + freed + ' files deleted' : '')
+                    + (noGit.length ? ' · ' + noGit.length + ' skipped' : ''), 'ok', { timeout: 8000 });
+                  refreshProjects();
+                }).catch(function (e) { toast(e.message, 'err'); });
+              }
+              var onlyBtn = h('button', { class: 'btn primary', onclick: function () { apply(false); } }, 'Update lists');
+              var delBtn  = h('button', { class: 'btn danger', disabled: !totalItems, onclick: function () { apply(true); } }, 'Update + delete from server');
+              var md = openModal({ title: 'Update from .gitignore', body: body,
+                foot: [h('button', { class: 'btn', onclick: function () { md.close(); } }, 'Cancel'), onlyBtn, delBtn] });
+            }).catch(function (e) { btn.disabled = false; btn.textContent = 'Update all from .gitignore'; toast(e.message, 'err'); });
+          } }, 'Update all from .gitignore');
+          return h('div', { class: 'svc', style: 'margin-top:6px' },
+            h('span', { class: 'muted', style: 'font-size:12px' }, 'Replace each project’s Not synced list with its .gitignore patterns.'),
+            btn);
+        })(),
         otherPcsRow(),
 
         h('div', { class: 'sec' }, 'This machine'),
@@ -4729,6 +4815,24 @@
       if (!list.length) return h('span', { class: 'muted' }, 'unchanged');
       return list.slice(0, 3).map(function (c) { return h('div', { class: 'mono' }, (c.path || '(this path)') + ': ' + c.was + ' → ' + c.now); });
     }
+    function syncModeRow(d) {
+      var MODES = [
+        { v: 'two-way',        label: 'Two-way (default)' },
+        { v: 'local-primary',  label: 'Local primary — this machine wins conflicts' },
+        { v: 'server-primary', label: 'Server primary — server wins conflicts' }
+      ];
+      var cur = d.mode && /resolved/i.test(d.mode) ? (/alpha/i.test(d.conflictMode) ? 'local-primary' : 'server-primary') : 'two-way';
+      var opts = MODES.map(function (m) { return h('option', { value: m.v, selected: m.v === cur }, m.label); });
+      var sel = h('select', { class: 'inl-sel', onchange: function () {
+        var want = sel.value;
+        sel.disabled = true;
+        api('POST', 'sync/' + encodeURIComponent(p.name) + '/mode', { mode: want }).then(function () {
+          toast(p.name + ': sync mode → ' + want, 'ok');
+          setTimeout(load, 1500);
+        }).catch(function (e) { sel.disabled = false; fail(e); });
+      } }, opts);
+      return h('div', { class: 'kv' }, h('span', { class: 'k' }, 'sync mode'), h('span', { class: 'v' }, sel));
+    }
     function load() {
       api('GET', 'sync/' + encodeURIComponent(p.name) + '/details').then(function (d) {
         var isErr = d.state === 'err';
@@ -4739,6 +4843,7 @@
             kv('status', d.label + (d.paused ? '' : ' (' + d.status + ')'), d.state),
             kv('this machine', d.local), kv('server', d.server + ':' + d.remote),
             kv('.git folders', d.git ? 'synced' : 'not synced'),
+            syncModeRow(d),
             kv('sync cycles', String(d.cycles)),
             h('div', { class: 'kv' }, h('span', { class: 'k' }, 'not synced'),
               h('span', { class: 'v mono' }, (d.ignores || []).join(', ') || '—', ' ',

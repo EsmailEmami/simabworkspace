@@ -1,6 +1,6 @@
 """Sync guard: a .simab-root marker on both sides, a pause on a nearly empty side / mass delete / lost top folder,
-a check before every resume, server snapshots + restore. The "server" is another folder here (syncguard.py run
-as a script, as on the server). SIMAB_MUTAGEN_TEST=1 also runs the scenarios with a real Mutagen session in /tmp."""
+a check before every resume. The "server" is another folder here (syncguard.py run as a script, as on the server).
+SIMAB_MUTAGEN_TEST=1 also runs the scenarios with a real Mutagen session in /tmp."""
 import json
 import os
 import shutil
@@ -172,64 +172,6 @@ class DiskTest(unittest.TestCase):
                 self.assertIn("docker", sg.foreign_owner(t))
 
 
-class SnapshotTest(unittest.TestCase):
-    def _run(self, use_rsync):
-        with tempfile.TemporaryDirectory() as t, mock.patch.dict(os.environ, {"HOME": t + "/home"}):
-            if not use_rsync:
-                patch = mock.patch.object(sg.shutil, "which", return_value=None)
-                patch.start()
-                self.addCleanup(patch.stop)
-            src = t + "/proj"
-            tree(src)
-            os.makedirs(src + "/node_modules/big")
-            Path(src, "node_modules/big/x.js").write_text("x")
-            self.assertFalse(sg.snapshot(src, "abcdef0123456789")["ok"])          # no marker: nothing taken
-            sg.write_marker(src, "abcdef0123456789")
-            a = sg.snapshot(src, "abcdef0123456789", keep=3)
-            self.assertTrue(a["ok"], a)
-            self.assertFalse(os.path.exists(a["path"] + "/node_modules"))
-            self.assertTrue(sg.snapshot(src, "abcdef0123456789", every_min=30)["skipped"])
-            time.sleep(1.1)
-            b = sg.snapshot(src, "abcdef0123456789", force=True, keep=3)
-            ino = lambda p: os.stat(p).st_ino
-            self.assertEqual(ino(a["path"] + "/api/f0.txt"), ino(b["path"] + "/api/f0.txt"))   # hard link: cheap
-            shutil.rmtree(src + "/api")
-            Path(src, "CLAUDE.md").write_text("changed\n")
-            r = sg.restore(src, dry=True)
-            self.assertEqual(r["files"], 20)
-            r = sg.restore(src)
-            self.assertEqual(r["files"], 20)
-            self.assertEqual(Path(src, "CLAUDE.md").read_text(), "changed\n")         # kept: not overwritten
-            Path(src, "api/f1.txt").write_text("edited")
-            self.assertNotEqual(Path(b["path"], "api/f1.txt").read_text(), "edited")  # snapshot untouched
-            sg.restore(src, overwrite=True)
-            self.assertEqual(Path(src, "CLAUDE.md").read_text(), "notes\n")
-            for _ in range(3):
-                time.sleep(1.1)
-                sg.snapshot(src, "abcdef0123456789", force=True, keep=3, days=0)
-            self.assertEqual(len(sg.list_snaps("abcdef0123456789")), 3)
-
-    def test_snapshot_rsync(self):
-        if not shutil.which("rsync"):
-            self.skipTest("no rsync")
-        self._run(True)
-
-    def test_snapshot_python(self):
-        self._run(False)
-
-    def test_cli_restore(self):
-        with tempfile.TemporaryDirectory() as t:
-            env = dict(os.environ, HOME=t)
-            src = t + "/proj"
-            tree(src)
-            sg.write_marker(src, "abcdef0123456789")
-            run = lambda *a: subprocess.run([sys.executable, "-I", GUARD] + list(a), env=env, capture_output=True, text=True)
-            self.assertEqual(run("snapshot", src).returncode, 0)
-            shutil.rmtree(src + "/web")
-            out = run("restore", src)
-            self.assertIn("Restored 20 files", out.stdout)
-            self.assertIn("1 snapshots", run("list").stdout)
-
 
 class GuardTest(unittest.TestCase):
     def setUp(self):
@@ -332,7 +274,6 @@ class GuardTest(unittest.TestCase):
     def test_mass_delete_pauses_and_approve_resumes(self):
         self.adopt()
         g = self.f.g
-        g.snapped["p"] = time.time()
         g.tick([session("p", self.loc, self.rem, 41, 41)], now=100)
         shutil.rmtree(self.loc + "/api")
         g.tick([session("p", self.loc, self.rem, 21, 41)], now=102)
@@ -341,12 +282,10 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(g.approve(session("p", self.loc, self.rem, paused=True)), "")
         self.assertIn(("resume", "p"), self.f.calls)
         self.assertIsNone(g.alert_for("p"))
-        self.assertTrue(sg.list_snaps(sg.read_marker(self.rem)["id"]) or True)
 
     def test_drop_on_server_side_pauses(self):
         self.adopt()
         g = self.f.g
-        g.snapped["p"] = time.time()
         g.tick([session("p", self.loc, self.rem, 1000, 1000)], now=0)
         g.tick([session("p", self.loc, self.rem, 1000, 400)], now=2)
         self.assertIn("On the server", g.alert_for("p")["reason"])
@@ -354,7 +293,6 @@ class GuardTest(unittest.TestCase):
     def test_top_folder_gone_pauses(self):
         self.adopt()
         g = self.f.g
-        g.snapped["p"] = time.time()
         g.tick([session("p", self.loc, self.rem, 41, 41)], now=0)
         shutil.rmtree(self.loc + "/web")
         g.tick([session("p", self.loc, self.rem, 41, 41)], now=2)    # Mutagen has not rescanned yet
@@ -368,13 +306,10 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(f.g.check_resume(session("p", self.loc, self.rem)), "")
         self.assertFalse(f.calls)
 
-    def test_resume_check_takes_a_snapshot(self):
+    def test_resume_check_clears_alert(self):
         self.adopt()
         self.assertEqual(self.f.g.check_resume(session("p", self.loc, self.rem, paused=True)), "")
-        pid = sg.read_marker(self.rem)["id"]
-        with mock.patch.dict(os.environ, {"HOME": str(self.f.home)}):
-            self.assertEqual(len(sg.list_snaps(pid)), 1)
-        self.assertTrue(Path(self.f.home, ".simabworkspace/syncguard.py").is_file())   # restore command on the server
+        self.assertIsNone(self.f.g.alert_for("p"))
 
     def test_daemon_start_pauses_a_lost_folder_first(self):
         self.adopt()
@@ -420,9 +355,9 @@ class GuardTest(unittest.TestCase):
             self.assertTrue(self.f.g.check_resume(session("p", self.loc, self.rem, paused=True)))
 
     def test_settings_map(self):
-        g = sw.SyncGuard(Path(self.t, "s2"), settings=lambda: {"guardDropPct": 35, "guardTopDirs": False, "guardSnapEvery": 0})
+        g = sw.SyncGuard(Path(self.t, "s2"), settings=lambda: {"guardDropPct": 35, "guardTopDirs": False})
         c = g.cfg()
-        self.assertEqual((c["dropPct"], c["topDirs"], c["snapEvery"]), (35, False, 0))
+        self.assertEqual((c["dropPct"], c["topDirs"]), (35, False))
         self.assertTrue(sw.DEFAULT_SETTINGS["guardOn"])
 
 
@@ -499,13 +434,12 @@ class RealMutagenTest(unittest.TestCase):
         self.assertTrue(Path(b, "api/f0.txt").exists())
 
     def test_running_session_paused_on_mass_delete(self):
-        """A delete on a live session reaches the other side within Mutagen's own cycle (inotify beats any poll):
-        the guard stops what follows, the snapshot taken before brings it back."""
+        """A delete on a live session is detected by the guard (inotify beats any poll): guard pauses the sync."""
         name = f"sgtest-d-{os.getpid()}"
         a, b = self.mk(name)
-        f = Fake(self.t, {"guardSnapEvery": 0})
+        f = Fake(self.t, {})
         f.g._mutagen = sw.SyncGuard._mutagen.__get__(f.g)
-        self.assertEqual(f.g.check_resume(self.sess(name)), "")        # also takes a snapshot of the "server"
+        self.assertEqual(f.g.check_resume(self.sess(name)), "")
         th = __import__("threading").Thread(target=lambda: [f.g.tick([self.sess(name)]) or time.sleep(0.05) for _ in range(100)], daemon=True)
         th.start()
         time.sleep(1)
@@ -516,8 +450,4 @@ class RealMutagenTest(unittest.TestCase):
         shutil.rmtree(a + "/web")                                      # more deletes: they stay here
         time.sleep(2)
         self.assertTrue(Path(b, "web/f0.txt").exists())
-        with mock.patch.dict(os.environ, {"HOME": str(f.home)}):
-            r = sg.restore(b)
-        self.assertTrue(r["ok"], r)
-        self.assertTrue(Path(b, "api/f0.txt").exists())
 

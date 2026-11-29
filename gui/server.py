@@ -58,7 +58,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.78.4"
+VERSION = "1.79.0"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -340,8 +340,6 @@ DEFAULT_SETTINGS = {
     "guardDropPct": 20,          #   pause when this % of a side's files disappear at once (and >= 20 files)
     "guardDropFiles": 500,       #   or this many files (0 = off)
     "guardTopDirs": True,        #   or a top folder disappears on this computer
-    "guardSnapEvery": 30,        #   minutes between server snapshots (0 = only before a resume)
-    "guardSnapKeep": 12,         #   snapshots kept (plus the first of each of the last 7 days)
     "persianView": "auto",       # auto | off — readable Persian pane next to the terminal
     "composer": "claude",        # always | claude | never — Persian input box under the terminal
     "chatMode": "default",       # Claude chat: default (ask) | acceptEdits | plan | auto
@@ -371,7 +369,7 @@ SETTING_CHOICES = {
     "copyPull": ("notify", "auto", "off"),
 }
 SETTING_RANGES = {"fontSize": (9, 32), "scrollback": (1000, 100000), "port": (0, 65535), "guardDropPct": (1, 100),
-                  "guardDropFiles": (0, 10 ** 7), "guardSnapEvery": (0, 1440), "guardSnapKeep": (1, 500)}
+                  "guardDropFiles": (0, 10 ** 7)}
 WHERE = ("local", "server")
 WIN_RE = re.compile(r"[a-z0-9]{4,16}")
 WIN_TTL = 180          # an extra window that has not said hello for this long is gone (hidden windows tick slowly)
@@ -5129,9 +5127,9 @@ def mutagen_resume(name):
 # mounted (a few folders created by docker/udisks in its place) looks like "almost everything was deleted"
 # (only a fully empty root is halted by Mutagen itself). The guard pauses such a session before it spreads:
 # a .simab-root marker on both sides, a watch on each side's file count and top folders, a check before
-# every resume, and a server-side snapshot (syncguard.py) before resuming and every few minutes.
+# every resume. Recovery relies on git history.
 GUARD_SETTINGS = {"guardOn": "on", "guardDropPct": "dropPct", "guardDropFiles": "dropFiles",
-                  "guardTopDirs": "topDirs", "guardSnapEvery": "snapEvery", "guardSnapKeep": "snapKeep"}
+                  "guardTopDirs": "topDirs"}
 
 
 def guard_source() -> str:
@@ -5161,7 +5159,6 @@ class SyncGuard:
         self.remote = {}         # name -> (time, stat of the server folder)
         self.drops = {}          # (name, side) -> sg.DropWatch
         self.tops = {}           # name -> top folders seen last tick
-        self.snapped = {}        # name -> time of the last snapshot try
         self.running = set()     # names with a server call in flight
         self.adding = 0          # Add project is running: sessions unknown to the guard are left alone
         self.installed = set()   # servers that got ~/.simabworkspace/syncguard.py
@@ -5362,32 +5359,6 @@ class SyncGuard:
             self._save()
         return None, None
 
-    def snapshot(self, sess: dict, force=False) -> dict:
-        """A snapshot of the server folder (skipped when the last one is younger than snapEvery, unless force)."""
-        name = sess.get("name") or ""
-        loc, rem, _, _ = self._sides(sess)
-        cfg = self.cfg()
-        pid = self.root(name).get("id")
-        if not rem or not pid or (not force and not cfg["snapEvery"]):
-            return {"ok": False, "error": "no snapshot"}
-        self.snapped[name] = time.time()
-        key = (rem["host"], rem["user"], rem["port"])
-        try:
-            if key not in self.installed:
-                src = guard_source()
-                self._call(rem, ["install"], stdin=src.encode("utf-8"))
-                self.installed.add(key)
-            r = self._call(rem, ["snap", rem["path"], pid, str(cfg["snapEvery"]), str(max(1, cfg["snapKeep"])),
-                                 str(sg.DEFAULTS["snapDays"]), "1" if force else "0"] + self._ignores(sess), timeout=1800)
-        except ApiError as e:
-            r = {"ok": False, "error": str(e)}
-        r = r if isinstance(r, dict) else {"ok": False, "error": "bad answer"}
-        if r.get("ok") and not r.get("skipped"):
-            self.log(name, "snapshot on the server: " + str(r.get("path") or r.get("name")))
-        elif not r.get("ok"):
-            self.log(name, "snapshot failed: " + str(r.get("error"))[:200])
-        return r
-
     def check_resume(self, sess: dict) -> str:
         """Before a resume: '' = go on (a snapshot was taken first), else why it stays paused (and the alert)."""
         name = sess.get("name") or ""
@@ -5397,7 +5368,6 @@ class SyncGuard:
         if kind:
             self.pause(name, kind, why)
             return why
-        self.snapshot(sess, force=True)
         with self.lock:
             self.alerts.pop(name, None)
             self._save()
@@ -5446,7 +5416,6 @@ class SyncGuard:
         for side in ("local", "remote"):
             self.drops.pop((name, side), None)
         self.tops.pop(name, None)
-        self.snapshot(sess, force=True)
         self.log(name, "resumed anyway by the user")
         return "" if self._mutagen("resume", name, timeout=60) else "mutagen could not resume the session"
 
@@ -5524,22 +5493,16 @@ class SyncGuard:
                     continue
             t, _ = self.remote.get(name) or (0, None)
             due_verify = not r.get("id") or now - t >= self.REMOTE_EVERY
-            due_snap = r.get("id") and not r.get("fresh") and cfg["snapEvery"] and \
-                now - self.snapped.get(name, 0) >= cfg["snapEvery"] * 60
-            if (due_verify or due_snap) and name not in self.running:
+            if due_verify and name not in self.running:
                 self.running.add(name)
-                threading.Thread(target=self._slow, args=(s, due_verify, due_snap), daemon=True).start()
+                threading.Thread(target=self._slow, args=(s,), daemon=True).start()
 
-    def _slow(self, sess: dict, verify: bool, snap: bool):
+    def _slow(self, sess: dict):
         name = sess.get("name") or ""
         try:
-            if verify:
-                kind, why = self.verify(sess, count=False)
-                if kind and kind != "unreachable":
-                    self.pause(name, kind, why)
-                    return
-            if snap and self.root(name).get("id"):
-                self.snapshot(sess)
+            kind, why = self.verify(sess, count=False)
+            if kind and kind != "unreachable":
+                self.pause(name, kind, why)
         except Exception as e:      # noqa: BLE001 — a guard bug must never stop the watch
             log_line(f"sync guard {name}: {e}")
         finally:
@@ -11777,12 +11740,87 @@ class App:
                               + ("the server" if w == "server" else "this machine"))
         return res
 
+    def set_sync_mode(self, name: str, mode: str) -> dict:
+        """Change per-project sync mode (two-way | local-primary | server-primary)."""
+        MODES = ("two-way", "local-primary", "server-primary")
+        if mode not in MODES:
+            raise ApiError(400, f"mode must be one of: {', '.join(MODES)}")
+        self._synced(name)
+        code, text = self.run_script(["sync-mode", name, mode], timeout=900)
+        self.invalidate()
+        if code != 0:
+            raise ApiError(400, self.script_error(text, "could not change sync mode"))
+        self.activity.add("sync-mode", name, f"sync mode → {mode}")
+        return {"ok": True, "mode": mode}
+
     def uninstall(self) -> dict:
         def run():
             time.sleep(0.5)
             self.run_script(["uninstall", "--yes"], timeout=300)
         threading.Thread(target=run, daemon=True).start()
         return {"ok": True}
+
+    def server_gitignore(self, remote_path: str) -> dict:
+        """Read .gitignore patterns from a server folder (before it is added as a project)."""
+        if not remote_path:
+            raise ApiError(400, "remote path required")
+        conf = self.conf
+        if not conf.configured:
+            raise ApiError(400, "server not configured")
+        r = remote_python(conf, PRUNE_PY, ["gitignore", remote_path, "[]"],
+                          multiplex=bool(self.store.settings.get("sshMultiplex")), timeout=30)
+        if not isinstance(r, dict):
+            raise ApiError(502, "bad answer from the server")
+        return {"entries": r.get("entries") or [], "files": r.get("files") or []}
+
+    def _gitignore_entries_for(self, p: dict) -> list:
+        r = prune_call(self, p, "server", "gitignore", [])
+        return r.get("entries") or []
+
+    def preview_all_ignores_from_gitignore(self) -> dict:
+        """For each synced project: gitignore entries + files found on the server that match."""
+        results = []
+        for p in self.projects(max_age=5):
+            if p.get("source") != "mutagen" or not p.get("remote"):
+                continue
+            name = p["name"]
+            try:
+                entries = self._gitignore_entries_for(p)
+                if not entries:
+                    results.append({"name": name, "entries": [], "total": 0, "items": 0})
+                    continue
+                fr = prune_call(self, p, "server", "find", entries)
+                results.append({"name": name, "entries": entries,
+                                "total": fr.get("total") or 0, "items": len(fr.get("items") or []),
+                                "truncated": bool(fr.get("truncated"))})
+            except Exception as e:  # noqa: BLE001
+                results.append({"name": name, "entries": [], "error": str(e)[:120]})
+        return {"results": results}
+
+    def apply_all_ignores_from_gitignore(self, delete: bool) -> dict:
+        """Replace every synced project's Not synced list; if delete=True also remove matched files on server."""
+        results = []
+        for p in self.projects(max_age=5):
+            if p.get("source") != "mutagen" or not p.get("remote"):
+                continue
+            name = p["name"]
+            try:
+                entries = self._gitignore_entries_for(p)
+                if not entries:
+                    results.append({"name": name, "ok": False, "reason": "no .gitignore"})
+                    continue
+                self.set_ignores(name, entries)
+                deleted = 0
+                if delete:
+                    fr = prune_call(self, p, "server", "find", entries)
+                    paths = [x["path"] for x in (fr.get("items") or [])]
+                    if paths:
+                        dr = prune_call(self, p, "server", "delete", entries, paths)
+                        deleted = dr.get("deleted") or 0
+                results.append({"name": name, "ok": True, "count": len(entries), "deleted": deleted})
+            except Exception as e:  # noqa: BLE001
+                results.append({"name": name, "ok": False, "reason": str(e)[:120]})
+        return {"results": results}
 
     # add a project from the window (no terminal) ------------------------------
     def server_folders(self) -> list:
@@ -12133,7 +12171,8 @@ class App:
                 "local": loc["path"], "remote": rem["path"], "server": f"{rem['user'] or self.conf.user}@{rem['host']}",
                 "error": x.get("lastError") or "", "cycles": int(x.get("successfulCycles") or 0),
                 "ignores": cfg.get("ignores") or [], "defaultIgnores": default_ignores(), "git": str(cfg.get("ignoreVCSMode") or "default") not in ("ignore", "1"),
-                "mode": cfg.get("synchronizationMode") or "", "progress": sync_progress(x), "conflicts": conflicts}
+                "mode": cfg.get("synchronizationMode") or "", "conflictMode": cfg.get("conflictResolutionMode") or "",
+                "progress": sync_progress(x), "conflicts": conflicts}
 
     def resolve_conflict(self, name: str, path: str, keep: str) -> dict:
         """Make both sides equal: copy the chosen side's version over the other (or delete it there)."""
@@ -15800,6 +15839,8 @@ class Handler(BaseHTTPRequestHandler):
             return app.ignores_preview(parts[1], self._body().get("ignores"))
         if route == ("POST", "sync") and len(parts) == 4 and parts[2] == "ignores" and parts[3] == "gitignore":
             return app.gitignore_entries(parts[1], self._body().get("ignores"))
+        if route == ("POST", "sync") and len(parts) == 3 and parts[2] == "mode":
+            return app.set_sync_mode(parts[1], self._body().get("mode") or "")
         if route == ("POST", "sync") and len(parts) == 3 and parts[2] == "resolve":
             b = self._body()
             return app.resolve_conflict(parts[1], b.get("path") or "", b.get("keep") or "")
@@ -15833,6 +15874,12 @@ class Handler(BaseHTTPRequestHandler):
             return {"ips": [] if app.web else lan_ips()}       # the web version: the server's own network, useless
         if route == ("GET", "server-folders"):
             return {"folders": app.server_folders()}
+        if route == ("GET", "server-gitignore"):
+            return app.server_gitignore((query.get("remote") or [""])[0])
+        if route == ("GET", "sync") and parts[1:] == ["all", "ignores-from-gitignore"]:
+            return app.preview_all_ignores_from_gitignore()
+        if route == ("POST", "sync") and parts[1:] == ["all", "ignores-from-gitignore"]:
+            return app.apply_all_ignores_from_gitignore(bool((self._body() or {}).get("delete")))
         if route == ("POST", "add-project"):
             return app.add_project(self._body())
         if route == ("POST", "projects") and parts[1:] == ["order"]:

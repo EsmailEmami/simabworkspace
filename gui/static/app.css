@@ -609,6 +609,7 @@ body.compact .gleft { border-right: none; border-bottom: 1px solid var(--line); 
 .kv { display: flex; gap: 12px; font-size: 12.5px; }
 .kv .k { width: 110px; flex: none; color: var(--faint); }
 .kv .v { word-break: break-all; }
+select.inl-sel { font-size: 12px; padding: 1px 4px; border: 1px solid var(--line2); border-radius: 4px; background: var(--bg); height: 22px; }
 .kv .v.ok { color: var(--ok); } .kv .v.err { color: var(--err); } .kv .v.busy { color: var(--accent); } .kv .v.warn, .kv .v.paused { color: var(--warn); }
 .conflicts { display: flex; flex-direction: column; gap: 8px; }
 .conf { border: 1px solid #5a2633; border-radius: 8px; padding: 8px 10px; background: #1c1013; }

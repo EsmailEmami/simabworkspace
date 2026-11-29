@@ -2,7 +2,7 @@
 
 Stdlib only. Used two ways:
   * imported by server.py on each computer (marker check, file-count watch, decisions);
-  * run on the server as a script (python3 syncguard.py ...): markers, counts, snapshots, restore.
+  * run on the server as a script (python3 syncguard.py ...): markers, counts.
 Everything is fail-safe: when unsure, the caller pauses the sync and deletes nothing.
 """
 import fnmatch
@@ -10,19 +10,14 @@ import json
 import os
 import re
 import secrets
-import shutil
-import subprocess
 import sys
 import time
 
 MARKER = ".simab-root"
 ID_RE = re.compile(r"[A-Za-z0-9_-]{8,64}")
-SNAP_BASE = "~/.simab-snapshots"
 INSTALL_PATH = "~/.simabworkspace/syncguard.py"
-SNAP_EXCLUDES = ("node_modules", "dist", "build", ".next", ".nuxt", ".svelte-kit", ".output", "target", "__pycache__",
-                 ".venv", "venv", ".cache", ".gradle", ".turbo", "coverage", ".parcel-cache", ".dev-run", "*.pyc")
 DEFAULTS = {"on": True, "dropPct": 20, "dropMin": 20, "dropFiles": 500, "emptyFiles": 3, "fullFiles": 30,
-            "topDirs": True, "snapEvery": 30, "snapKeep": 12, "snapDays": 7}
+            "topDirs": True}
 WINDOW = 180          # seconds: a drop is measured against the most files seen in this window
 
 
@@ -325,183 +320,10 @@ def stat_root(root: str, ignores=()) -> dict:
     return {"marker": read_marker(root), "files": count_files(root, ignores), "top": sorted(top_dirs(root, ignores))}
 
 
-# ----------------------------------------------------------------------------- snapshots (server side)
-def snap_dir(pid: str) -> str:
-    return os.path.join(os.path.expanduser(SNAP_BASE), pid)
-
-
-def list_snaps(pid: str) -> list:
-    d = snap_dir(pid)
-    try:
-        return sorted(n for n in os.listdir(d) if re.fullmatch(r"\d{8}-\d{6}(-\d+)?", n))
-    except OSError:
-        return []
-
-
-def _copy_linked(src: str, dst: str, prev: str, excludes):
-    """Python fallback for rsync --link-dest: unchanged files are hard links to the previous snapshot."""
-    for cur, dirs, files in os.walk(src):
-        rel = os.path.relpath(cur, src)
-        base = "" if rel == "." else rel + "/"
-        dirs[:] = [x for x in dirs if not _ignored(base + x, excludes)]
-        out = os.path.normpath(os.path.join(dst, rel))
-        os.makedirs(out, exist_ok=True)
-        for fn in files:
-            if _ignored(base + fn, excludes):
-                continue
-            s, t = os.path.join(cur, fn), os.path.join(out, fn)
-            try:
-                st = os.lstat(s)
-                if os.path.islink(s):
-                    os.symlink(os.readlink(s), t)
-                    continue
-                p = os.path.normpath(os.path.join(prev, rel, fn)) if prev else ""
-                if p and os.path.isfile(p) and not os.path.islink(p):
-                    ps = os.lstat(p)
-                    if ps.st_size == st.st_size and int(ps.st_mtime) == int(st.st_mtime):
-                        os.link(p, t)
-                        continue
-                shutil.copy2(s, t)
-            except OSError:
-                pass           # a file that vanished while copying
-
-
-def snapshot(root: str, pid: str, every_min: int = 0, keep: int = 12, days: int = 7, excludes=(), force=False) -> dict:
-    """A light copy of root in ~/.simab-snapshots/<id>/<UTC time> (unchanged files hard-linked to the last one)."""
-    root = os.path.realpath(os.path.expanduser(root))
-    if not ID_RE.fullmatch(pid or ""):
-        return {"ok": False, "error": "bad id"}
-    m = read_marker(root)
-    if m["state"] != "ok" or m["id"] != pid:
-        return {"ok": False, "error": "the folder's .simab-root does not match: no snapshot taken"}
-    base = snap_dir(pid)
-    snaps = list_snaps(pid)
-    if snaps and not force and every_min > 0:
-        try:
-            age = time.time() - os.stat(os.path.join(base, snaps[-1])).st_mtime
-        except OSError:
-            age = 1e9
-        if age < every_min * 60:
-            return {"ok": True, "skipped": True, "name": snaps[-1]}
-    os.makedirs(base, exist_ok=True)
-    try:
-        with open(os.path.join(base, "root.txt"), "w") as f:
-            f.write(root + "\n")
-    except OSError:
-        pass
-    name = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
-    i = 1
-    while os.path.exists(os.path.join(base, name)):
-        name = time.strftime("%Y%m%d-%H%M%S", time.gmtime()) + f"-{i}"
-        i += 1
-    part = os.path.join(base, "." + name + ".part")
-    shutil.rmtree(part, ignore_errors=True)
-    prev = os.path.join(base, snaps[-1]) if snaps else ""
-    excl = list(SNAP_EXCLUDES) + [str(x) for x in excludes or () if str(x).strip() and not str(x).startswith("!")]
-    rsync = shutil.which("rsync")
-    if rsync:
-        argv = [rsync, "-a", "--delete"] + (["--link-dest=" + prev] if prev else []) + \
-               ["--exclude=" + x for x in excl] + [root + "/", part + "/"]
-        r = subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=3600)
-        if r.returncode not in (0, 23, 24):       # 23/24: files vanished or unreadable while copying
-            shutil.rmtree(part, ignore_errors=True)
-            return {"ok": False, "error": "rsync failed: " + r.stderr.decode("utf-8", "replace").strip()[-200:]}
-    else:
-        _copy_linked(root, part, prev, excl)
-    os.rename(part, os.path.join(base, name))
-    os.utime(os.path.join(base, name))
-    removed = prune(pid, keep, days)
-    return {"ok": True, "skipped": False, "name": name, "path": os.path.join(base, name), "removed": removed}
-
-
-def prune(pid: str, keep: int = 12, days: int = 7) -> list:
-    """Keeps the newest `keep` snapshots and the first one of each of the last `days` days."""
-    snaps = list_snaps(pid)
-    keepset = set(snaps[-max(1, keep):])
-    today = time.strftime("%Y%m%d", time.gmtime())
-    first = {}
-    for n in snaps:
-        first.setdefault(n[:8], n)
-    for day, n in first.items():
-        try:
-            age = (time.mktime(time.strptime(today, "%Y%m%d")) - time.mktime(time.strptime(day, "%Y%m%d"))) / 86400
-        except ValueError:
-            continue
-        if age < days:
-            keepset.add(n)
-    gone = []
-    for n in snaps:
-        if n not in keepset:
-            shutil.rmtree(os.path.join(snap_dir(pid), n), ignore_errors=True)
-            gone.append(n)
-    return gone
-
-
-def restore(root: str, pid: str = "", name: str = "", overwrite: bool = False, dry: bool = False) -> dict:
-    """Copies a snapshot back into root. Default: only files that are missing now; --overwrite also replaces changed ones.
-    Never deletes anything in root."""
-    root = os.path.realpath(os.path.expanduser(root))
-    pid = pid or read_marker(root).get("id") or ""
-    if not ID_RE.fullmatch(pid):
-        return {"ok": False, "error": "no .simab-root in the folder: pass --id (see: list)"}
-    snaps = list_snaps(pid)
-    if not snaps:
-        return {"ok": False, "error": "no snapshots for " + pid}
-    name = name or snaps[-1]
-    if name not in snaps:
-        return {"ok": False, "error": "no snapshot " + name + " (have: " + ", ".join(snaps[-5:]) + ")"}
-    src = os.path.join(snap_dir(pid), name)
-    os.makedirs(root, exist_ok=True)
-    done = []
-    for cur, dirs, files in os.walk(src):
-        rel = os.path.relpath(cur, src)
-        out = os.path.normpath(os.path.join(root, rel))
-        for fn in files:
-            s, t = os.path.join(cur, fn), os.path.join(out, fn)
-            if os.path.lexists(t) and not overwrite:
-                continue
-            if os.path.lexists(t) and os.path.isfile(t) and os.path.getsize(t) == os.path.getsize(s) \
-                    and int(os.path.getmtime(t)) == int(os.path.getmtime(s)):
-                continue
-            done.append(os.path.normpath(os.path.join(rel, fn)))
-            if dry:
-                continue
-            os.makedirs(out, exist_ok=True)
-            if os.path.islink(s):
-                if os.path.lexists(t):
-                    os.unlink(t)
-                os.symlink(os.readlink(s), t)
-            else:
-                shutil.copy2(s, t)          # a new file: the snapshot's hard links stay untouched
-    return {"ok": True, "snapshot": name, "files": len(done), "list": done[:50], "dry": dry}
-
-
-def all_snaps() -> list:
-    base = os.path.expanduser(SNAP_BASE)
-    out = []
-    try:
-        ids = sorted(os.listdir(base))
-    except OSError:
-        return out
-    for pid in ids:
-        if not ID_RE.fullmatch(pid):
-            continue
-        try:
-            root = open(os.path.join(base, pid, "root.txt")).read().strip()
-        except OSError:
-            root = ""
-        out.append({"id": pid, "root": root, "snaps": list_snaps(pid)})
-    return out
-
-
 # ----------------------------------------------------------------------------- command line (on the server)
-USAGE = """Simab Workspace sync guard — snapshots of synced folders on the server.
-  python3 ~/.simabworkspace/syncguard.py list                    projects with snapshots
-  python3 ~/.simabworkspace/syncguard.py list FOLDER             snapshots of one folder
-  python3 ~/.simabworkspace/syncguard.py snapshot FOLDER          take one now
-  python3 ~/.simabworkspace/syncguard.py restore FOLDER [--snap NAME] [--id ID] [--overwrite] [--dry-run]
-      brings back the files missing now (newest snapshot unless --snap); --overwrite also replaces changed
-      files; nothing is ever deleted. Pause the sync on your computers first."""
+USAGE = """Simab Workspace sync guard — marker and file-count checks for synced folders.
+  python3 ~/.simabworkspace/syncguard.py list                    list known project markers
+  python3 ~/.simabworkspace/syncguard.py list FOLDER             show marker for one folder"""
 
 
 def main(argv: list) -> int:
@@ -512,9 +334,7 @@ def main(argv: list) -> int:
     elif op == "marker-write":
         root = os.path.expanduser(a[0])
         print(json.dumps({"ok": write_marker(root, a[1], a[2] if len(a) > 2 else ""), "marker": read_marker(root)}))
-    elif op == "snap":                     # snap FOLDER ID EVERY KEEP DAYS FORCE [EXCLUDES...]
-        print(json.dumps(snapshot(a[0], a[1], int(a[2]), int(a[3]), int(a[4]), a[6:], force=a[5] == "1")))
-    elif op == "install":                  # the source on stdin → ~/.simabworkspace/syncguard.py (restore by hand)
+    elif op == "install":                  # the source on stdin → ~/.simabworkspace/syncguard.py
         src = sys.stdin.read()
         p = os.path.expanduser(INSTALL_PATH)
         os.makedirs(os.path.dirname(p), exist_ok=True)
@@ -524,33 +344,10 @@ def main(argv: list) -> int:
         print(json.dumps({"ok": True, "path": p}))
     elif op == "list":
         if a:
-            pid = read_marker(os.path.expanduser(a[0])).get("id") or (a[1] if len(a) > 1 else "")
-            for n in list_snaps(pid):
-                print(n)
-            if not pid:
-                print("no .simab-root in that folder; run `list` alone to see every id", file=sys.stderr)
+            m = read_marker(os.path.expanduser(a[0]))
+            print(json.dumps(m))
         else:
-            for x in all_snaps():
-                print(f"{x['id']}  {x['root'] or '?'}  {len(x['snaps'])} snapshots, newest {x['snaps'][-1] if x['snaps'] else '-'}")
-    elif op == "snapshot" and a:
-        root = os.path.expanduser(a[0])
-        r = snapshot(root, read_marker(root).get("id") or "", force=True, keep=DEFAULTS["snapKeep"], days=DEFAULTS["snapDays"])
-        print(r.get("path") or r.get("error"))
-        return 0 if r.get("ok") else 1
-    elif op == "restore" and a:
-        opt = {"--snap": "", "--id": ""}
-        rest = list(a[1:])
-        for k in opt:
-            if k in rest:
-                i = rest.index(k)
-                opt[k] = rest[i + 1] if i + 1 < len(rest) else ""
-        r = restore(a[0], opt["--id"], opt["--snap"], "--overwrite" in rest, "--dry-run" in rest)
-        if not r.get("ok"):
-            print(r.get("error"), file=sys.stderr)
-            return 1
-        print(("Would restore" if r["dry"] else "Restored") + f" {r['files']} files from {r['snapshot']}")
-        for x in r["list"]:
-            print("  " + x)
+            print(USAGE)
     else:
         print(USAGE)
         return 2

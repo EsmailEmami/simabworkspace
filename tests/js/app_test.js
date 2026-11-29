@@ -126,7 +126,9 @@ global.fetch = (url, opts) => {
   else if (url === '/api/sync/cheshmeh/approve') { res = { ok: true }; guardAlert = null; }
   else if (url === '/api/sync/cheshmeh/details') res = { guard: guardAlert, name: 'cheshmeh', state: 'ok', label: 'in sync', status: 'watching', paused: false, local: '/l/cheshmeh', remote: '/home/esi/cheshmeh',
     server: 'esi@h', error: '', cycles: 3, ignores: ['node_modules'], defaultIgnores: ['node_modules', 'dist'], git: true, progress: null,
+    mode: '', conflictMode: '',
     conflicts: [{ path: 'web/app.ts', local: [{ path: 'web/app.ts', was: 'file', now: 'file' }], server: [{ path: 'web/app.ts', was: 'file', now: 'deleted' }] }] };
+  else if (url === '/api/sync/cheshmeh/mode') res = { ok: true, mode: body.mode };
   else if (url === '/api/sync/cheshmeh/resolve') res = { ok: true };
   else if (url === '/api/sync/cheshmeh/ignores') res = { ok: true, ignores: body.ignores, deleted: body.delete && body.delete.server ? { server: { deleted: 1, errors: [] } } : {} };
   else if (url === '/api/sync/cheshmeh/ignores/preview') res = { added: ['*.log', '/tmp', 'dist'],
@@ -138,6 +140,7 @@ global.fetch = (url, opts) => {
     { name: 'blog', remote: '~/blog', here: '', starter: true, title: '', color: '', commands: 0 }] }] };
   else if (url === '/api/copy-from') res = { done: { starter: 1, commands: 2 } };
   else if (url.startsWith('/api/shared-ignores')) res = { ignores: url.indexOf('shop') >= 0 ? ['node_modules', '/vendor'] : null };
+  else if (url.startsWith('/api/server-gitignore')) res = { entries: ['node_modules', '/dist', '*.pyc'], files: ['.gitignore'] };
   else if (url.startsWith('/api/update') && method === 'GET') res = { current: '9', latest: '10.0.0', available: true, notes: '## Changes\n- faster', url: 'https://x' };
   else if (url === '/api/update' && method === 'POST') res = { ok: true, version: '10.0.0' };
   else if (url.startsWith('/api/activity')) res = { items: [
@@ -1240,6 +1243,27 @@ const tests = {
     await settle();
     assert.ok(calls.slice(n).some((c) => c.url === '/api/sync/cheshmeh/approve' && c.method === 'POST'));
     guardAlert = null;
+    document.body.querySelector('#modal-root').replaceChildren();
+  },
+
+  async 'sync details: sync mode selector shows current mode and can change it'() {
+    document.body.querySelector('#modal-root').replaceChildren();
+    q('.proj-head')[0].querySelector('.icon-btn').click();
+    q('button').find((b) => b.textContent.trim().indexOf('Sync details') === 0).click();
+    await settle(); await settle();
+    const modal = q('.modal').pop();
+    assert.ok(modal, 'modal opened');
+    const sel = modal.querySelector('.inl-sel');
+    assert.ok(sel, 'sync mode select exists');
+    const opts = q('option', sel);
+    assert.ok(opts.length >= 3, 'has at least 3 options');
+    // default mode — option with value two-way should exist
+    assert.ok(opts.some((o) => o.value === 'two-way'), 'two-way option present');
+    // change to local-primary
+    sel.value = 'local-primary';
+    sel.dispatch('change');
+    await settle();
+    assert.ok(calls.some((c) => c.url === '/api/sync/cheshmeh/mode' && c.method === 'POST' && c.body.mode === 'local-primary'), 'POST mode called');
     document.body.querySelector('#modal-root').replaceChildren();
   },
 

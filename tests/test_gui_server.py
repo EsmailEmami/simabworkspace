@@ -2262,6 +2262,22 @@ class SyncDetailsAndConflicts(TmpHome):
             with self.assertRaises(sw.ApiError):
                 self.app.set_ignores("shop", ["["])
 
+    def test_set_sync_mode_runs_the_script(self):
+        seen = []
+        with mock.patch.object(sw, "mutagen_sessions", return_value=self.sess), \
+                mock.patch.object(self.app, "run_script", side_effect=lambda a, **k: (seen.append(a), (0, "ok"))[1]):
+            d = self.app.set_sync_mode("shop", "local-primary")
+            self.assertEqual(d, {"ok": True, "mode": "local-primary"})
+            self.assertEqual(seen[-1], ["sync-mode", "shop", "local-primary"])
+            self.app.set_sync_mode("shop", "two-way")
+            self.assertEqual(seen[-1], ["sync-mode", "shop", "two-way"])
+            with self.assertRaises(sw.ApiError) as cm:
+                self.app.set_sync_mode("shop", "bad-mode")
+            self.assertEqual(cm.exception.status, 400)
+            with self.assertRaises(sw.ApiError) as cm:
+                self.app.set_sync_mode("nope", "two-way")
+            self.assertEqual(cm.exception.status, 404)
+
     def test_preview_and_delete_only_what_is_new_and_ticked(self):
         for d in ("node_modules/x", "web/dist", "dist", ".git/node_modules"):
             os.makedirs(os.path.join(self.local, d))
@@ -2561,7 +2577,7 @@ class BashScript(unittest.TestCase):
         self.assertEqual(subprocess.run(["bash", "-n", str(script)]).returncode, 0)
         text = script.read_text()
         self.assertIn("gui)", text)
-        self.assertIn('VERSION="1.78.4"', text)
+        self.assertIn('VERSION="1.79.0"', text)
 
 
 if __name__ == "__main__":

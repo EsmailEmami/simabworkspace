@@ -2081,7 +2081,7 @@ def chat_remote_script(rpath: str, claude_cmd: str, args: list, chat: str = "", 
     # a project built on the user's own computers: Claude is told to use onpc (see PC_HINT)
     inner = (CLAUDE_FIND + (CLAUDE_MISSING if cmd == "claude" else "")
              + (f"SIMAB_CHAT={chat}; export SIMAB_CHAT; " if RELAY_KEY_RE.fullmatch(chat or "") else "")
-             + (f"SIMAB_PC={pc}; export SIMAB_PC; " if PC_ID_RE.fullmatch(pc or "") else "")
+             + (f"SIMAB_PC={pc}; export SIMAB_PC; " if PC_CHOICE_RE.fullmatch(pc or "") else "")
              + (f"SIMAB_PREFER={prefer}; export SIMAB_PREFER; " if PC_ID_RE.fullmatch(prefer or "") else "")
              + 'H=$("$HOME/.local/bin/onpc" --hint 2>/dev/null); L=$("$HOME/.local/bin/onpc" --local 2>/dev/null); '
              + 'if [ $? = 3 ]; then echo "simabworkspace: this project lives on your computer and it is not connected'
@@ -3235,6 +3235,7 @@ class ChatSession:
         self.reconnecting = 0         # attempts since the connection dropped
         self.relay_pid = 0            # our relay process on the server (not counted as another device)
         self.closed = False
+        self.pc_n, self.pc_lock = 0, threading.Lock()    # set_pc: the newest choice wins
         h = built.get("history")
         if isinstance(h, list):                        # old format: a plain list
             h = {"total": len(h), "start": 0, "entries": h}
@@ -3596,7 +3597,7 @@ class ChatSession:
                 self.remember(self.spec.get("project"), effort=self.effort)
             self._request({"subtype": "apply_flag_settings", "settings": {"effortLevel": self.effort}})
             self._log({"type": "_effort", "effort": self.effort})
-        elif t == "pc" and not self.agent and isinstance(m.get("pc"), str) and (m["pc"] == "" or PC_ID_RE.fullmatch(m["pc"])):
+        elif t == "pc" and not self.agent and isinstance(m.get("pc"), str) and (m["pc"] == "" or PC_CHOICE_RE.fullmatch(m["pc"])):
             self.set_pc(m["pc"])
 
     def _pc_arg(self) -> dict:
@@ -3612,12 +3613,25 @@ class ChatSession:
         if self.session_id and getattr(self, "remember_pc", None):
             self.remember_pc(self.spec.get("project"), self.session_id, dev)
         key, conf = self.relay_key, self.built.get("conf")
+        self.pc_n += 1
+        n = self.pc_n
 
-        def tell():
-            try:
-                remote_python(conf, PC_ADMIN_PY, ["chatpin", key, dev])
-            except ApiError as e:
-                log_line(f"chatpin: {e.message}")
+        def tell():                    # on a weak line: again until it is written, unless another choice came
+            err = ""
+            for wait in PC_TELL_WAITS:
+                time.sleep(wait)
+                with self.pc_lock:     # one at a time: an older choice never lands after a newer one
+                    if n != self.pc_n:
+                        return
+                    try:
+                        remote_python(conf, PC_ADMIN_PY, ["chatpin", key, dev])
+                        return
+                    except ApiError as e:
+                        err = e.message
+                        log_line(f"chatpin: {err}")
+            if n == self.pc_n:
+                self._log({"type": "_error", "text": "Where this chat's commands run could not be changed on the server "
+                                                     f"({err}) — choose it again when the line is back"})
         if key and conf:
             threading.Thread(target=tell, daemon=True).start()
         self._log({"type": "_pc", "pc": dev})
@@ -4007,7 +4021,7 @@ def build_chat(spec: dict, conf: ServerConf, store: Store, projects: list, prefe
     effort = chat_effort(pp["chatEffort"] if "chatEffort" in pp else s.get("chatEffort", ""))
     claude_cmd = s.get("claudeCmd") or "claude"
     multiplex = bool(s.get("sshMultiplex"))
-    pc = spec.get("pc") if isinstance(spec.get("pc"), str) and PC_ID_RE.fullmatch(spec.get("pc")) else \
+    pc = spec.get("pc") if isinstance(spec.get("pc"), str) and PC_CHOICE_RE.fullmatch(spec.get("pc")) else \
         ((pp.get("chatPc") or {}).get(resume) or "" if resume else "")
 
     # the computer the chat was opened on (none on the web: the one it had, when reopened there)
@@ -6954,6 +6968,8 @@ PC_UNLOCK_TTL = 3600     # an MFA unlock from the phone / web: terminal, run com
 PC_TICKET_TTL = 60       # one terminal of the web version per ticket
 PC_MFA_FAILS = 5         # wrong codes per 15 minutes before unlocking is refused
 PC_ID_RE = re.compile(r"[0-9a-f]{12}")
+PC_CHOICE_RE = re.compile(r"[0-9a-f]{12}|server")    # a chat's ⚒ choice: a computer, or this server (weak internet)
+PC_TELL_WAITS = (0, 2, 5, 15, 30, 60)                # the choice is sent again on a weak line
 PC_ONSERVER = "onserver "     # a Bash command starting with it stays on THIS server (the user asked so)
 PC_ONSERVER_HINT = (
     "Only when the user explicitly asks to run something on this server (not on their computer), start the "
@@ -6968,7 +6984,8 @@ PC_HINT = (
     "commands (only git, cd, head, tail …) run here too, where the repo is. `cd` "
     "does not carry over to the next command: use `cd dir && command`. Give long builds a long Bash timeout "
     "(600000 ms). When no computer is connected, a command runs on this server by itself (its output says so) — "
-    "go on with the work. Dev servers (ng serve, npm start …): `onpc --bg NAME COMMAND` starts it on the "
+    "go on with the work. The user can also switch this chat to the server and back at any time (weak internet): "
+    "commands then run here with this server's tools, so install what is missing. Dev servers (ng serve, npm start …): `onpc --bg NAME COMMAND` starts it on the "
     "computer and returns at once with its URL; `onpc --logs NAME`, `onpc --stop NAME`, `onpc --ps`. Never "
     "run a dev server in the foreground. " + PC_ONSERVER_HINT)
 
@@ -7061,6 +7078,8 @@ def pinned(cwd, why=False):
         dev = c[key] if isinstance(c[key], str) else ""
     else:
         dev = os.environ.get("SIMAB_PC", "")       # chosen in this chat before Claude started
+    if dev == "server" and "/.simab-mnt/" in cwd + "/":
+        dev = ""                                   # Local only: the files are not on the server
     if dev and dev.isalnum():
         return (dev, "chat") if why else dev
     m = load("pins.json", {})
@@ -7188,6 +7207,8 @@ def run(cmd, on):
     cwd = os.path.realpath(os.getcwd())
     pin, how = ("", "") if on else pinned(cwd, True)
     devs = first_here([d for d in devices() if d["online"] and (not on or on in (d.get("name"), d.get("id"))) and (not pin or d["id"] == pin)])
+    if pin == "server":
+        return on_server(cmd, "this chat is set to run on the server")
     here = not on and "/.simab-mnt/" not in cwd + "/"      # a Local only project lives only on its computer
     if not devs and here:
         name = next((d.get("name") for d in devices() if d["id"] == pin), "") if pin else ""
@@ -7402,7 +7423,8 @@ def hook():
     home = os.path.expanduser("~")
     if any(x in cmd for x in ("~/.claude", "$HOME/.claude", "${HOME}/.claude", home + "/.claude", "/tmp/claude-")):
         return 0
-    if git_stays_here(cmd, i.get("cwd") or os.getcwd()):
+    cwd = i.get("cwd") or os.getcwd()
+    if pinned(os.path.realpath(cwd)) == "server" or git_stays_here(cmd, cwd):
         return 0
     ti["command"] = shlex.quote(me) + " " + shlex.quote(cmd)
     sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": ti}}))
@@ -7781,6 +7803,10 @@ def mcp_serve():
 def bg(body):
     """Dev servers on the computer, kept by the app there: --bg NAME CMD | --logs NAME | --stop NAME | --ps"""
     pin, how = pinned(os.path.realpath(os.getcwd()), True) if body.get("op") == "start" else ("", "")
+    if pin == "server":
+        sys.stderr.write("onpc: this chat is set to run on the server — nothing was started on a computer.\n"
+                         "Run the command itself with Bash run_in_background instead (without onpc --bg).\n")
+        return 255
     devs = first_here([d for d in devices() if d["online"] and (not pin or d["id"] == pin)])
     if not devs:
         sys.stderr.write("onpc: %s is not connected — nothing was started or stopped.\n"
@@ -7990,6 +8016,7 @@ if op == "list":
         if r and isinstance(pins, dict) and pins.get(r):
             pinned[name] = pins[r]
     print(json.dumps({"devices": devs, "builds": builds_of(cfg.get("paths") or {}), "pins": pinned,
+                      "chats": load("chatpins.json", {}),
                       "default": pins.get("*") or "" if isinstance(pins, dict) else ""}))
 elif op == "link":                     # Share on your domain: the web version forwards to this socket
     i = os.path.basename(sys.argv[2])
@@ -14308,7 +14335,7 @@ class App:
         r = remote_python(self.conf, PC_ADMIN_PY, ["list"], stdin=json.dumps({"paths": paths}).encode())
         r = r if isinstance(r, dict) else {}
         out = {"devices": r.get("devices") or [], "builds": r.get("builds") or {}, "pins": r.get("pins") or {},
-               "default": r.get("default") or "",
+               "default": r.get("default") or "", "chats": r.get("chats") if isinstance(r.get("chats"), dict) else {},
                "self": "" if self.web else self.pc.cfg()["id"]}
         if not self.web:              # my Local only projects made before the owner was kept on the server
             for p in self.projects():

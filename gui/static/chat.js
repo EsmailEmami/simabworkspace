@@ -406,6 +406,7 @@
     this.ta.addEventListener('keydown', function (e) { self.key(e); });
     this.ta.addEventListener('input', function () { self.autosize(); self.slashPopup(); self._updateActionBtn(); });
     this.ta.addEventListener('click', function () { self.slashPopup(); });
+    this.ta.addEventListener('focus', function () { self.typedAt = Date.now(); });      // askClaude (files.js): which chat, and its caret counts
     this.ta.addEventListener('blur', function () { setTimeout(function () { self.slashEl.classList.add('hidden'); }, 150); });
     this.ta.addEventListener('paste', function (e) { self.pasteFiles(e); });
     this.ta.addEventListener('dragover', function (e) { if (hasImages(e)) { e.preventDefault(); self.ta.classList.add('drag-over'); } });
@@ -1039,7 +1040,10 @@
       case '_mode': this.setMode(e.mode); break;
       case '_pc':                          // the computer of this chat (computers.js ⚒ chip)
         if (this.info && this.info.spec) { if (e.pc) this.info.spec.pc = e.pc; else delete this.info.spec.pc; }
-        if (window.SWComputers) SWComputers.decorate();
+        if (window.SWComputers) {
+          if (!this.replaying && this.info && this.info.spec) SWComputers.picked(this.info.spec.relay, e.pc);
+          SWComputers.decorate();
+        }
         break;
       case '_model': this.model = e.model || (this.agent ? '' : 'opus'); this.setModelValue(this.model); if (!this.replaying) this.system('model: ' + modelLabel(this.modelSel, this.model)); break;
       case '_effort': this.effort = e.effort; this.effortSel.value = e.effort; this.paintOpts(); if (!this.replaying) this.system('effort: ' + e.effort); break;

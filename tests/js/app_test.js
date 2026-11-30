@@ -944,6 +944,24 @@ const tests = {
     let st = global.SWComputers.buildState('cheshmeh', devs, '');
     assert.strictEqual(st.dev, 'desk', 'laptop is on but has not got the project; old has it but is off');
     pr.pcs = ['a1b2c3d4e5f6', 'b2'];
+    // weak internet: one chat goes on on the server; every device reads the choice from the server
+    st = global.SWComputers.buildState('cheshmeh', devs, 'server');
+    assert.deepStrictEqual([st.on, st.ok, st.chat], ['server', true, true]);
+    assert.strictEqual(global.SWComputers.buildState('cheshmeh', Object.assign({}, devs, { builds: { cheshmeh: 'local' } }), 'server').on, 'local', 'Local only: no files there');
+    global.SWComputers._setInfo(Object.assign({}, devs, { chats: { k1: 'server', k2: '' } }));
+    const sent = [];
+    const ct = { info: { spec: { project: 'cheshmeh', relay: 'k1' } }, send: (m) => sent.push(m) };
+    assert.strictEqual(global.SWComputers.pcOf(ct), 'server', 'chosen on another device');
+    assert.strictEqual(global.SWComputers.bashWhere(ct, 'npm test'), '');
+    const el0 = document.createElement('span');
+    global.SWComputers.whereMenu(ct, 'cheshmeh', el0, st);
+    q('button').find((b) => b.textContent.indexOf('Project setting (') >= 0).click();
+    assert.deepStrictEqual(sent, [{ t: 'pc', pc: '' }], 'back to the computer');
+    assert.strictEqual(global.SWComputers.pcOf(ct), '', 'at once, before the server has it');
+    global.SWComputers.whereMenu(ct, 'cheshmeh', el0, { on: 'computers' });
+    q('button').find((b) => b.textContent.indexOf('Server (weak internet)') >= 0).click();
+    assert.deepStrictEqual(sent[1], { t: 'pc', pc: 'server' });
+    assert.strictEqual(global.SWComputers.pcOf({ info: { spec: { relay: 'k2', pc: 'server' } } }), '', 'the server knows better than this tab');
     st = global.SWComputers.buildState('cheshmeh', devs, '');
     assert.strictEqual(st.dev, 'laptop', 'two connected, none chosen: ONE of them, never "laptop, desk"');
     devs.self = 'b2';
@@ -1581,6 +1599,15 @@ const tests = {
     const chat = global.SW.S.active;
     assert.ok(chat.isChat, 'a Claude chat opened');
     assert.strictEqual(chat.ta.value, '@cheshmeh-web-app/api/main.go ');
+    // again: at the caret, not at the end; the caret lands right after it
+    chat.ta.dispatch('focus');
+    chat.ta.value = 'fix and test';
+    chat.ta.setSelectionRange(3, 3);
+    await global.SWFiles.askClaude('cheshmeh', 'a.go');
+    assert.strictEqual(chat.ta.value, 'fix @a.go and test');
+    assert.strictEqual(chat.ta.selectionStart, 'fix @a.go '.length);
+    await global.SWFiles.askClaude('cheshmeh', 'b.go');
+    assert.strictEqual(chat.ta.value, 'fix @a.go @b.go and test', 'a second file goes after the first');
     // opening Files again goes back to the same tab
     const n = calls.length;
     global.SW.openSession({ kind: 'files', project: 'cheshmeh' }); await settle();

@@ -171,6 +171,30 @@ class ServerScripts(unittest.TestCase):
         self.py(sw.PC_ADMIN_PY, ["chatpin", "00112233445566bb", ""])
         self.assertEqual(json.loads(Path(self.home, ".cache/simabworkspace/pc/chatpins.json").read_text()),
                          {"00112233445566aa": "abcdef012345", "00112233445566bb": ""})
+        self.py(sw.PC_ADMIN_PY, ["chatpin", "00112233445566bb", "server"])
+        self.assertEqual(json.loads(self.py(sw.PC_ADMIN_PY, ["list"], b"{}"))["chats"],
+                         {"00112233445566aa": "abcdef012345", "00112233445566bb": "server"}, "every device shows the same choice")
+        self.assertIn("SIMAB_PC=server;", sw.chat_remote_script("/p", "claude", [], "", "server"))
+        self.assertNotIn("rm -rf", sw.chat_remote_script("/p", "claude", [], "", "server; rm -rf ~"))
+
+    def test_a_chat_choice_is_sent_again_on_a_weak_line(self):
+        import types
+        calls, logs = [], []
+
+        def fake(conf, code, args, **kw):
+            calls.append(args)
+            if len(calls) < 3:
+                raise sw.ApiError(502, "timed out")
+        s = types.SimpleNamespace(spec={}, session_id="", relay_key="k", built={"conf": object()}, pc_n=0,
+                                  pc_lock=threading.Lock(), on_change=None, _log=logs.append)
+        with mock.patch.object(sw, "remote_python", fake), mock.patch.object(sw, "PC_TELL_WAITS", (0, 0, 0)):
+            sw.ChatSession.set_pc(s, "server")
+            self.assertTrue(wait_for(lambda: len(calls) == 3))
+        self.assertEqual((s.spec["pc"], calls[-1]), ("server", ["chatpin", "k", "server"]))
+        calls.clear()
+        with mock.patch.object(sw, "remote_python", fake), mock.patch.object(sw, "PC_TELL_WAITS", (0, 0)):
+            sw.ChatSession.set_pc(s, "")
+            self.assertTrue(wait_for(lambda: any(e["type"] == "_error" for e in logs)), "never silently")
 
     def test_chat_prefers_the_computer_it_was_opened_on(self):
         s = sw.chat_remote_script("~/p", "claude", [], "00112233445566aa", "", "abcdef012345")
@@ -494,6 +518,33 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(self.onpc("echo x", chat=key)[:2], (0, "x\n"), "the chat beats the project")
         self.assertIn("chosen for this project", self.onpc("echo x")[2], "another chat keeps the project's choice")
 
+    def test_a_chat_set_to_the_server_runs_there(self):
+        """Weak internet: the chat's ⚒ choice "server" — the connected computer is not asked."""
+        me, key = self.hub.cfg()["id"], "00112233445566aa"
+        real = os.path.realpath(self.srv_dir)
+        Path(self.pcdir, "projects.json").write_text(json.dumps({real: "computers"}))
+        Path(self.pcdir, "pins.json").write_text(json.dumps({real: me}))
+
+        def hook(env=None, cwd=self.srv_dir):
+            r = subprocess.run([sys.executable, self.onpc_file, "--hook"], capture_output=True, timeout=20,
+                               input=json.dumps({"tool_input": {"command": "npm test"}, "cwd": cwd}).encode(),
+                               env=dict(os.environ, HOME=self.home, SIMAB_CHAT=key, **(env or {})))
+            return r.stdout.decode()
+        Path(self.pcdir, "chatpins.json").write_text("{}")
+        self.assertIn("updatedInput", hook(), "goes to the computer")
+        self.assertEqual(hook({"SIMAB_PC": "server"}), "", "chosen before Claude started")
+        Path(self.pcdir, "chatpins.json").write_text(json.dumps({key: "server"}))
+        self.assertIn("updatedInput", hook(cwd=self.home + "/.simab-mnt/p"), "Local only: its files are not on the server")
+        self.assertEqual(hook(), "", "switched while Claude works: left as it is, here")
+        code, out, err = self.onpc("pwd", chat=key)
+        self.assertEqual((code, out.strip()), (0, os.path.join(real, "web")))
+        self.assertIn("this chat is set to run on the server", err)
+        code, _, err = self.onpc("--bg", "web", "npm start", chat=key)
+        self.assertEqual(code, 255)
+        self.assertIn("run_in_background", err)
+        Path(self.pcdir, "chatpins.json").write_text(json.dumps({key: ""}))
+        self.assertIn("updatedInput", hook(), "and back")
+
     def test_a_chat_runs_only_on_the_computer_it_was_opened_on(self):
         """Two computers on: a chat opened on one never sends commands to the other (user 2026-11-27)."""
         me, other = self.hub.cfg()["id"], "ffffffffffff"
@@ -683,6 +734,7 @@ class LocalOnly(EndToEnd):
     test_denied_by_the_user_or_the_list = test_wrong_secret_or_turned_off = None
     test_not_synced_folder_and_no_computer = test_stopping_onpc_stops_the_command = test_dev_server_in_the_background = None
     test_my_computers_project_runs_every_command_without_our_question = test_web_and_phone_see_and_answer_the_question = None
+    test_a_chat_set_to_the_server_runs_there = None
     test_a_project_can_be_tied_to_one_computer = test_phone_runs_a_command_of_this_computer = test_terminal_of_this_computer = None
     test_a_chat_or_the_default_chooses_the_computer = test_a_chat_runs_only_on_the_computer_it_was_opened_on = None   # synced folder
 

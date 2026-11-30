@@ -42,6 +42,15 @@
     var pr = (S.projects || []).filter(function (x) { return x.name === name; })[0];
     return !pr || !Array.isArray(pr.pcs) || pr.pcs.indexOf(id) >= 0;
   }
+  // The choice of one chat as onpc sees it (info.chats, by relay key: the same on every device). A choice
+  // made here counts at once: writing it may take up to 2 minutes on a weak line (ChatSession.set_pc).
+  var picks = {};
+  function picked(key, id) { if (key) picks[key] = { id: id || '', at: Date.now() }; }
+  function pcOf(t) {
+    var sp = t.info.spec, k = sp.relay, m = (info && info.chats) || {};
+    if (k && picks[k] && Date.now() - picks[k].at < 150000) return picks[k].id;
+    return k && typeof m[k] === 'string' ? m[k] : sp.pc || '';
+  }
   // chatPc: the computer chosen in one chat (its ⚒ chip) — before the project's and the default
   // prefer: the computer the chat was opened on (default: this one) — no computer chosen = that one,
   // another connected one only while it is off (onpc does the same: SIMAB_PREFER)
@@ -57,6 +66,7 @@
         : { on: 'local', ok: false, text: 'Lives on ' + who + ', which is not connected — Claude cannot work on it now' };
     }
     if (d.builds[name] !== 'computers') return { on: 'server', ok: true, text: 'Commands run on the server' };
+    if (chatPc === 'server') return { on: 'server', ok: true, chat: true, text: 'Commands of this chat run on the server (chosen for this chat)' };
     var pin = chatPc || (d.pins || {})[name] || d['default'];
     if (pin) {                                       // a computer chosen for this chat / project / all projects
       var why = chatPc ? 'chosen for this chat' : (d.pins || {})[name] ? 'chosen for this project' : 'your default computer';
@@ -647,11 +657,11 @@
         return;
       }
       var p = (S.projects || []).filter(function (x) { return x.name === t.info.spec.project; })[0];
-      var st = p ? buildState(p.name, null, t.info.spec.pc, t.info.spec.prefer || (S.web ? '' : undefined)) : null;
+      var st = p ? buildState(p.name, null, pcOf(t), t.info.spec.prefer || (S.web ? '' : undefined)) : null;
       var name = p ? p.name : '';
       // the badge at the top right of the chat: where its commands run; click → change it
       if (!st || st.on === 'server') {
-        t.setWhere('▣ server', 'Commands run on the server\nclick: change', 'srv', function (ev) { whereMenu(t, name, ev.currentTarget, st); });
+        t.setWhere('▣ server' + (st && st.chat ? ' ▾' : ''), (st ? st.text : 'Commands run on the server') + '\nclick: change', 'srv', function (ev) { whereMenu(t, name, ev.currentTarget, st); });
         return;
       }
       if (!infoFresh) { t.setWhere(st.on === 'local' ? '⌂ …' : '⚒ …', 'checking…', ''); return; }
@@ -661,7 +671,7 @@
   }
 
   function whereMenu(t, name, el, st) {
-    if (st && st.on === 'computers') { chatPcMenu(t, name, el); return; }
+    if (st && (st.on === 'computers' || st.chat)) { chatPcMenu(t, name, el); return; }
     var r = el.getBoundingClientRect();
     SW.showMenu(r.left, r.bottom + 2, [{ header: st && st.on === 'local' ? 'Lives on ' + st.dev : 'Commands run on the server' },
       { label: name ? 'Run on my computers… (Computers settings)' : 'Computers settings…', action: function () { open(name || undefined); } }]);
@@ -669,10 +679,12 @@
 
   // the ⚒ chip of a My computers chat: which computer runs this chat's commands
   function chatPcMenu(t, name, el) {
-    var cur = t.info.spec.pc || '';
+    var cur = pcOf(t);
     var base = buildState(name, info, '', t.info.spec.prefer || (S.web ? '' : undefined));
     var items = [{ header: 'Commands of this chat run on' },
       { label: (cur ? '   ' : '✓ ') + 'Project setting (' + (base && base.dev ? base.dev : 'any connected') + ')', action: function () { pick(''); } }];
+    // weak internet: Claude and the files are on the server already, only the commands move there
+    items.push({ label: (cur === 'server' ? '✓ ' : '   ') + 'Server (weak internet)', action: function () { pick('server'); } });
     // only connected computers that have this project's files (the one chosen stays, marked)
     var can = (info.devices || []).filter(function (x) { return (isOn(x) && hasProject(name, x.id)) || x.id === cur; });
     can.forEach(function (x) {
@@ -684,6 +696,7 @@
     function pick(id) {
       if (id === cur) return;
       t.send({ t: 'pc', pc: id });
+      picked(t.info.spec.relay, id);
       if (id) t.info.spec.pc = id; else delete t.info.spec.pc;
       decorate();
     }
@@ -1064,7 +1077,7 @@
     if (!was || (was === 'connected') === (state === 'connected')) return;
     (S.tabs || []).forEach(function (t) {
       if (!t.system || !t.info || !t.info.spec || t.info.spec.kind !== 'chat') return;
-      var st = buildState(t.info.spec.project);
+      var st = buildState(t.info.spec.project, null, pcOf(t));
       if (!st || st.on === 'server') return;
       var id = t.info.id;
       if (state !== 'connected' && t.busy) {
@@ -1088,12 +1101,12 @@
   var CLAUDE_FILES = /~\/\.claude|\$\{?HOME\}?\/\.claude|\/\.claude\/|\/tmp\/claude-/;
   function bashWhere(tab, cmd) {
     var p = tab && tab.info && tab.info.spec && tab.info.spec.project;
-    var st = p ? buildState(p) : null;
+    var st = p ? buildState(p, null, pcOf(tab)) : null;
     if (!st || st.on === 'server' || typeof cmd !== 'string') return '';
     return CLAUDE_FILES.test(cmd) ? 'server' : 'pc';     // Local only and My computers: every command, like onpc's hook
   }
 
   setInterval(decorate, 5000);         // new chat tabs
-  window.SWComputers = { guestPoll: guestPoll, _fresh: function (v) { infoFresh = v; }, fresh: function () { return infoFresh; }, open: open, poll: poll, webPoll: webPoll, remoteRun: remoteRun, ensureUnlock: ensureUnlock, remoteRunning: remoteRunning, devLines: devLines, devLog: devLog, portOf: portOf, devBadge: devBadge, setupCheck: setupCheck, speedTest: speedTest, _info: function () { return info; }, decorate: decorate, pollNet: pollNet, bashWhere: bashWhere, _webRuns: webRuns, _linkWatch: linkWatch, badge: badge, menuLabel: menuLabel, buildState: buildState, refresh: refreshInfo,
+  window.SWComputers = { picked: picked, pcOf: pcOf, whereMenu: whereMenu, guestPoll: guestPoll, _fresh: function (v) { infoFresh = v; }, fresh: function () { return infoFresh; }, open: open, poll: poll, webPoll: webPoll, remoteRun: remoteRun, ensureUnlock: ensureUnlock, remoteRunning: remoteRunning, devLines: devLines, devLog: devLog, portOf: portOf, devBadge: devBadge, setupCheck: setupCheck, speedTest: speedTest, _info: function () { return info; }, decorate: decorate, pollNet: pollNet, bashWhere: bashWhere, _webRuns: webRuns, _linkWatch: linkWatch, badge: badge, menuLabel: menuLabel, buildState: buildState, refresh: refreshInfo,
     _setInfo: setInfo, _shown: shown, _live: function () { return live; } };
 })();

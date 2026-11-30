@@ -797,20 +797,25 @@
     navigator.clipboard.writeText(path).then(function () { toast('Copied ' + path, 'ok'); }).catch(fail);
   }
 
-  // Put @path into the project's Claude chat (the open one, or a new chat).
+  // Put @path into the project's Claude chat, at the caret (the chat typed in last, or a new one).
   function askClaude(project, path) {
     var S = SW.S;
     var chats = S.tabs.filter(function (t) { return t.isChat && !t.gone && (t.info.spec.project || '') === (project || ''); });
     var put = function (tab) {
       if (!tab || !tab.ta) return;
       var v = tab.ta.value;
-      tab.ta.value = v + (v && !/\s$/.test(v) ? ' ' : '') + '@' + path + ' ';
+      var pos = tab.typedAt ? tab.ta.selectionEnd : v.length;      // never clicked: no caret yet → the end
+      var before = v.slice(0, pos), after = v.slice(pos);
+      var ins = (before && !/\s$/.test(before) ? ' ' : '') + '@' + path + (/^\s/.test(after) ? '' : ' ');
+      tab.ta.value = before + ins + after;
       if (tab.autosize) tab.autosize();
+      if (tab._updateActionBtn) tab._updateActionBtn();
       SW.activate(tab);
       tab.ta.focus();
-      tab.ta.setSelectionRange(tab.ta.value.length, tab.ta.value.length);
+      var caret = pos + ins.length + (/^\s/.test(after) ? 1 : 0);      // after the space
+      tab.ta.setSelectionRange(caret, caret);
     };
-    var last = chats[chats.length - 1];
+    var last = chats.reduce(function (a, t) { return !a || (t.typedAt || 0) >= (a.typedAt || 0) ? t : a; }, null);
     if (last) { put(last); return Promise.resolve(last); }
     return SW.openSession({ kind: 'chat', project: project || undefined }).then(function (t) { put(t); return t; });
   }

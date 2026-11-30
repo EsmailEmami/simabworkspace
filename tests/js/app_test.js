@@ -49,6 +49,7 @@ const state = {
 let offline = false;
 let compAnswer = null;
 let mergeAnswer = null;
+let liveJob = null;
 let keptItems = [];
 let guardAlert = null;          // sync guard pause shown in Sync details
 let syncPaused = false, resumeError = '';   // Sync window: a paused project, a Resume the server refuses
@@ -133,6 +134,7 @@ global.fetch = (url, opts) => {
   else if (url.startsWith('/api/move/')) res = { ok: true };
   else if (url === '/api/sync/cheshmeh/approve') { res = { ok: true }; guardAlert = null; }
   else if (url === '/api/sync/cheshmeh/merge-copy') res = mergeAnswer;
+  else if (url === '/api/sync/cheshmeh/live') res = { job: liveJob };
   else if (url === '/api/sync/cheshmeh/kept') res = { items: keptItems };
   else if (url === '/api/sync/cheshmeh/kept-delete') { keptItems = keptItems.filter((x) => x.name !== body.name); res = { ok: true }; }
   else if (url === '/api/sync/cheshmeh/computers') res = compAnswer || { base: '~/cheshmeh', here: '~/cheshmeh@laptop', folders: [
@@ -189,7 +191,7 @@ global.fetch = (url, opts) => {
     const p = decodeURIComponent(url.split('path=')[1] || '');
     res = p.endsWith('.png') ? { path: p, size: 9, image: 'data:image/png;base64,AA==' } : { path: p, size: 12, text: 'line one\nسلام\n' };
   }
-  else if (url === '/api/files/cheshmeh') res = { files: ['README.md', 'cheshmeh-web-app/', 'cheshmeh-web-app/api/', 'cheshmeh-web-app/api/main.go', 'cheshmeh-web-app/web/x.ts'] };
+  else if (url === '/api/files/cheshmeh' || url === '/api/files/cheshmeh?fresh=1') res = { files: ['README.md', 'cheshmeh-web-app/', 'cheshmeh-web-app/api/', 'cheshmeh-web-app/api/main.go', 'cheshmeh-web-app/web/x.ts'] };
   else if (url === '/api/tasks') res = tasksOp(method === 'POST' ? body : null);
   else if (url === '/api/pc' && method === 'POST') { fakePc.posts.push(body); Object.assign(fakePc.me.config, body); res = fakePc.me; }
   else if (url === '/api/pc') res = fakePc.me;
@@ -1180,6 +1182,73 @@ const tests = {
     } finally {
       closeTop();
       compAnswer = null;
+      keptItems = [];
+      delete pr.copyOf;
+      document.body.querySelector('#modal-root').replaceChildren();
+    }
+  },
+
+  async 'Sync window is live: the copies, conflicts, old copies and the step of the move change by themselves'() {
+    const pr = global.SW.project('cheshmeh');
+    // the window's own 2 s timer, run by hand with the clock moved on
+    const realInterval = global.setInterval, realNow = Date.now;
+    let skip = 0, tick = null;
+    Date.now = () => realNow() + skip;
+    const ticks = async () => { for (let i = 0; i < 2; i++) { skip += 3500; tick(); await settle(); } };
+    const repos = (head) => [{ repo: '.', branch: 'main', head: head, subject: 's', when: 1, dirty: 0, ahead: 0, behind: 0 }];
+    const mine = (folder, copy, n) => ({ folder, copy, mine: true, repos: repos('aaaaaaa1'), who: [{ name: 'laptop', here: true, online: true, sync: { state: 'ok', label: 'in sync', conflicts: n } }] });
+    const nCalls = (u) => calls.filter((c) => c.url === '/api/sync/cheshmeh/' + u).length;
+    document.body.querySelector('#modal-root').replaceChildren();
+    pr.copyOf = '~/cheshmeh';
+    compAnswer = { folders: [mine('~/cheshmeh@laptop', 'laptop', 2), { folder: '~/cheshmeh', copy: '', mine: false, who: [], repos: repos('bbbbbbb2') }] };
+    try {
+      q('.proj-head')[0].querySelector('.icon-btn').click();
+      global.setInterval = (fn, ms) => { if (ms === 2000) { tick = fn; ms = 1e6; } return realInterval(fn, ms); };
+      q('button').find((b) => b.textContent.trim().indexOf('Sync…') === 0).click();
+      global.setInterval = realInterval;
+      await settle();
+      const win = q('.modal').pop(), comp = q('.sy-pane', win)[1], btn = (t) => q('button', comp).find((x) => x.textContent.indexOf(t) === 0);
+      q('.sy-tab', win)[1].click();
+      assert.match(comp.textContent, /2 conflicts/);
+      assert.match(comp.textContent, /● Live/);
+      assert.ok(!btn('Refresh'));
+      // nothing new: the same nodes stay (a click or a selection is never lost)
+      const card = q('.sy-comp', comp)[0], what = q('.sy-pane', win)[3].firstChild;
+      await ticks();
+      assert.ok(q('.sy-comp', comp)[0] === card && q('.sy-pane', win)[3].firstChild === what);
+      // the move runs (also when it was started before this window opened): its step shows, the button waits
+      liveJob = { running: true, n: 2, of: 6, step: 'Checking, moving and comparing the files', secs: 65, ok: null, why: '' };
+      await ticks();
+      assert.match(q('.sy-job', comp)[0].textContent, /2\/6 · Checking, moving and comparing the files…1m 5s/);
+      assert.ok(btn('Working…').disabled);
+      // it ends: the copy is gone, the kept list is there, nothing was pressed
+      const details = nCalls('details');
+      liveJob = { running: false, n: 6, of: 6, step: 'x', secs: 90, ok: true, why: '' };
+      delete pr.copyOf;
+      compAnswer = { folders: [mine('~/cheshmeh', '', 0)] };
+      keptItems = [{ kind: 'copy', name: 'cheshmeh@laptop-20261130-101500', path: '/h/x', size: 1024, needed: false }];
+      await ticks();
+      assert.strictEqual(q('.sy-job', comp).length, 0);
+      assert.doesNotMatch(comp.textContent, /conflicts|@laptop$/);
+      assert.ok(!btn('Working…') && !btn('Move everything'));
+      assert.strictEqual(q('.sy-kept', comp).length, 1);
+      assert.ok(nCalls('details') > details);
+      // a stop says why; a copy moved but kept is not called "Not used for 30 days"
+      liveJob = { running: false, n: 5, of: 6, step: 'x', secs: 9, ok: false, why: '2 sync conflict(s)' };
+      compAnswer = { folders: [mine('~/cheshmeh', '', 2), { folder: '~/cheshmeh@laptop', copy: 'laptop', mine: false, merged: true, who: [], repos: repos('aaaaaaa1') }] };
+      await ticks();
+      assert.match(q('.sy-job', comp)[0].textContent, /The move stopped2 sync conflict/);
+      assert.ok(btn('Finish: remove this copy') && !btn('Remove this old copy…'));
+      // closed: no more questions
+      dispatchEvent({ type: 'keydown', key: 'Escape', preventDefault() {}, stopPropagation() {} });
+      await settle();
+      const n = nCalls('live');
+      await ticks();
+      assert.strictEqual(nCalls('live'), n);
+    } finally {
+      global.setInterval = realInterval;
+      Date.now = realNow;
+      compAnswer = liveJob = null;
       keptItems = [];
       delete pr.copyOf;
       document.body.querySelector('#modal-root').replaceChildren();
@@ -2907,7 +2976,7 @@ const tests = {
     inp.value = 'main';
     inp.dispatch('input');
     const res = q('.res', pal);
-    assert.strictEqual(res[0].textContent.indexOf('main.go'), 0);
+    assert.strictEqual(res[0].querySelector('.qo-name').textContent, 'main.go');
     assert.ok(!res.some((r) => /\/$/.test(r.textContent)), 'no folders');
     res[0].click(); await settle();
     assert.strictEqual(S.active, files);
@@ -2915,6 +2984,82 @@ const tests = {
     SW.closeTab(files, true); await settle();
   }
   ,
+  async 'file search ranks like VS Code, marks the letters, takes :line, stays fast'() {
+    const SW = global.SW;
+    const mk = (l) => l.map((f) => ({ f, low: f.toLowerCase(), base: f.lastIndexOf('/') + 1 }));
+    const items = mk(['docs/main/readme.txt', 'src/domain.go', 'src/main.go', 'src/main_test.go', 'web/UserProfileCard.tsx', 'web/upper_case.ts', 'api/user/service.go', 'api/order/service.go']);
+    const find = (s, recent, memo) => SW.findFiles(items, s, 10, recent, memo).map((x) => x.f);
+    assert.deepStrictEqual(find('main').slice(0, 4), ['src/main.go', 'src/main_test.go', 'src/domain.go', 'docs/main/readme.txt']);
+    assert.strictEqual(find('upc')[0], 'web/UserProfileCard.tsx', 'the capitals of a name');
+    assert.strictEqual(find('user service')[0], 'api/user/service.go');
+    assert.strictEqual(find('service user')[0], 'api/user/service.go', 'words in any order');
+    assert.strictEqual(find('order\\serv')[0], 'api/order/service.go', 'a Windows path');
+    assert.strictEqual(find('service.go', ['api/user/service.go'])[0], 'api/user/service.go', 'opened before: first');
+    assert.deepStrictEqual(find('zzz'), []);
+    assert.deepStrictEqual(SW.parseFileQuery('src/Main.go:12:3'), { words: ['src/main.go'], line: 12 });
+    const hit = SW.findFiles(items, 'upc', 1)[0];
+    assert.strictEqual(Object.keys(hit.pos).map((i) => hit.f[i]).join(''), 'UPC');
+    const memo = {};
+    for (const s of ['s', 'se', 'ser', 'serv u', 'm', 'ma']) assert.deepStrictEqual(find(s, [], memo), find(s), 'typing on finds the same: ' + s);
+    const many = mk(Array.from({ length: 30000 }, (_, i) => 'packages/module' + (i % 300) + '/src/components/Item' + i + 'View.tsx'));
+    const t = Date.now();
+    assert.strictEqual(SW.findFiles(many, 'item29999', 100)[0].f, 'packages/module299/src/components/Item29999View.tsx');
+    SW.findFiles(many, 'itvw', 100);
+    assert.ok(Date.now() - t < 3000, 'took ' + (Date.now() - t) + ' ms');
+    console.log('     30,000 files, two searches: ' + (Date.now() - t) + ' ms');
+  },
+
+  async 'Ctrl+P: a line, the last files, Ctrl+P again, a lost dialog; an open file can be closed'() {
+    const SW = global.SW, S = SW.S;
+    const press = (o) => global.dispatchEvent(Object.assign({ type: 'keydown', key: 'p', code: 'KeyP', ctrlKey: true, preventDefault() {}, stopPropagation() {} }, o));
+    const files = await SW.openSession({ kind: 'files', project: 'cheshmeh' }); await settle();
+    press({ key: 'ح' }); await settle();                     // Persian keyboard
+    let pal = q('.palette').pop(), inp = pal.querySelector('input');
+    inp.value = 'mgo:2'; inp.dispatch('input');
+    assert.ok(q('.hit', pal).length, 'the matched letters are marked');
+    q('.res', pal)[0].click(); await settle();
+    assert.strictEqual(files.file.path, 'cheshmeh-web-app/api/main.go');
+    assert.strictEqual(files.editor.selectionStart, 'line one\n'.length, 'at line 2');
+    assert.strictEqual(SW.recentFiles('cheshmeh')[0], 'cheshmeh-web-app/api/main.go');
+    // close: unsaved changes are asked about first
+    const keep = window.confirm;
+    const x = () => q('.files-x', files.pane)[0];
+    files.file.dirty = true;
+    window.confirm = () => false;
+    x().click();
+    assert.ok(files.file, 'kept');
+    window.confirm = () => true;
+    x().click();
+    window.confirm = keep;
+    assert.strictEqual(files.file, null);
+    assert.match(files.vbody.textContent, /Pick a file/);
+    assert.ok(!x(), 'no head without a file');
+    // nothing typed: the last opened file first; Ctrl+P again goes to the next one
+    press(); await settle();
+    pal = q('.palette').pop();
+    assert.match(q('.res', pal)[0].textContent, /main\.go/);
+    press();
+    assert.ok(q('.res', pal)[1].classList.contains('sel'));
+    assert.strictEqual(q('.palette').length, 1);
+    // taken off the screen without being closed: Ctrl+P still works
+    document.body.querySelector('#modal-root').replaceChildren();
+    press(); await settle();
+    assert.strictEqual(q('.palette').length, 1);
+    global.dispatchEvent({ type: 'keydown', key: 'Escape', preventDefault() {}, stopPropagation() {} });
+    // a terminal keeps Ctrl+P only while it is typed in
+    const was = S.active;
+    S.active = { term: {} };
+    const ev = { ctrlKey: true, code: 'KeyP', key: 'p' }, ae = Object.getOwnPropertyDescriptor(document, 'activeElement');
+    Object.defineProperty(document, 'activeElement', { configurable: true, writable: true, value: { classList: { contains: (c) => c === 'xterm-helper-textarea' } } });
+    const typing = SW.isGlobalShortcut(ev);
+    document.activeElement = document.body;
+    const beside = SW.isGlobalShortcut(ev);
+    if (ae) Object.defineProperty(document, 'activeElement', ae); else delete document.activeElement;
+    S.active = was;
+    assert.deepStrictEqual([typing, beside], [false, true]);
+    SW.closeTab(files, true); await settle();
+  },
+
   async 'run commands: "+ run command" on hover, many fold behind "N more"'() {
     await settle();
     const SW = global.SW, S = SW.S;

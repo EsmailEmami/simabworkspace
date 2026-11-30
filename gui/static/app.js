@@ -4979,7 +4979,9 @@
     var syncNowBtn = h('button', { class: 'btn', onclick: function () { syncAction(p, 'flush'); setTimeout(load, 1500); } }, 'Sync now');
     var reconnectBtn = h('button', { class: 'btn hidden', onclick: function () { syncAction(p, 'resume'); setTimeout(load, 2000); } }, 'Reconnect');
     var md = openModal({ title: 'Sync — ' + p.name, size: 'wide sy-modal', body: [h('div', { class: 'sy-tabs' }, tabBtns), h('div', { class: 'sy-body' }, panes)],
-      foot: [syncNowBtn, reconnectBtn, h('button', { class: 'btn', onclick: function () { syncActivity(p); } }, 'Live activity'), h('span', { class: 'grow' }), h('button', { class: 'btn', onclick: function () { md.close(); } }, 'Close')] });
+      foot: [syncNowBtn, reconnectBtn, h('button', { class: 'btn', onclick: function () { syncActivity(p); } }, 'Live activity'), h('span', { class: 'grow' }), h('button', { class: 'btn', onclick: function () { md.close(); } }, 'Close')],
+      onclose: function () { closed = true; clearInterval(liveTimer); } });
+    var closed = false, liveTimer = null;
     function away(fn) { return function () { md.close(); fn(); }; }
     function btn(label, fn, cls, title) { return h('button', { class: 'btn sm' + (cls ? ' ' + cls : ''), title: title || '', onclick: fn }, label); }
     // one option: what it is, one line why, its button on the right
@@ -5111,8 +5113,23 @@
       } }, opts);
       return opt('Sync mode', 'Who wins when the same file changed on both sides.', sel);
     }
-    function load() {
+    // auto (every 2 s): a pane is drawn again only when its data changed and nobody is typing or choosing in it
+    var paneKeys = {}, detSeq = 0, detBusy = false;
+    function put(i, key, auto, make) {
+      key = JSON.stringify(key);
+      var a = document.activeElement;
+      if (auto && (paneKeys[i] === key || (a && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName) && panes[i].contains(a)))) return;
+      paneKeys[i] = key;
+      panes[i].replaceChildren.apply(panes[i], make());
+    }
+    function load() { loadDetails(false); }
+    function loadDetails(auto) {
+      if (closed || (auto && detBusy)) return;
+      var seq = ++detSeq;
+      detBusy = true;
       api('GET', 'sync/' + encodeURIComponent(p.name) + '/details').then(function (d) {
+        if (seq !== detSeq || closed) return;
+        detBusy = false;
         if (wantResume && !d.paused) { wantResume = 0; actionMsg = ['ok', 'Resumed — ' + d.label]; }
         else if (wantResume && d.paused && Date.now() - wantResume > 4000 && !d.guard)
           actionMsg = ['err', 'Still paused after Resume' + (d.error ? ' — mutagen says: ' + d.error : ' — mutagen gave no reason. Press Resume again, or open Live activity.')];
@@ -5121,14 +5138,19 @@
         syncNowBtn.classList.toggle('hidden', isErr);
         reconnectBtn.classList.toggle('hidden', !isErr);
         var nconf = d.conflicts.length + (d.moreConflicts || 0);
-        panes[0].replaceChildren.apply(panes[0], overview(d, q));
-        panes[CF].replaceChildren.apply(panes[CF], conflictsPane(d));
-        panes[WS].replaceChildren.apply(panes[WS], whatPane(d, q));
-        panes[WH].replaceChildren.apply(panes[WH], wherePane(q));
+        put(0, [d, q.sync, actionMsg], auto, function () { return overview(d, q); });
+        put(CF, [d.conflicts, d.moreConflicts, d.mode, d.guard, d.state, d.paused], auto, function () { return conflictsPane(d); });
+        put(WS, [d.ignores, d.git, d.mode, d.conflictMode, d.sharedIgnores, d.guard, q.sync && q.sync.git], auto, function () { return whatPane(d, q); });
+        put(WH, [q.remote, q.local, q.copyOf, q.pcs], auto, function () { return wherePane(q); });
         var n = tabBtns[CF].lastChild;
         n.textContent = nconf ? String(nconf) : ''; n.classList.toggle('hidden', !nconf);
-        if (!chosen) show(nconf && !d.guard ? CF : 0);
-      }).catch(function (e) { panes[0].replaceChildren(h('div', { class: 'add-err' }, e.message)); show(0); });
+        if (!chosen && !auto) show(nconf && !d.guard ? CF : 0);
+      }).catch(function (e) {
+        if (seq !== detSeq || closed) return;
+        detBusy = false;
+        if (auto || (job && job.running)) return;          // while the sync switches there is none for a moment
+        paneKeys = {};
+        panes[0].replaceChildren(h('div', { class: 'add-err' }, e.message)); show(0); });
     }
     panes[WH].replaceChildren.apply(panes[WH], wherePane(project(p.name) || p));
     // Computers: the shared server folder and every computer's own copy, side by side with their git state
@@ -5174,21 +5196,23 @@
           h('div', { class: 'sy-acts' }, h('button', { class: 'btn sm', onclick: away(function () { gitDialog(project(p.name) || p); }) }, 'Git here…')));
       // one click: that copy's committed work here (push there, pull here) — or mine to it
       function bring(from, to, label, b) {
-        b.disabled = true; b.textContent = 'Working…';
+        b.disabled = true; b.textContent = 'Working…'; acting++;
         api('POST', 'sync/' + encodeURIComponent(p.name) + '/bring', { from: from, to: to }).then(function (r) {
+          acting--;
           var bad = (r.repos || []).filter(function (x) { return !x.ok; });
           if (bad.length) toast(bad.map(function (x) { return x.why; }).join('\n'), 'warn', { timeout: 12000 });
           else toast(label + ' — done', 'ok');
           loadComputers(); refreshProjects();
-        }).catch(function (e) { fail(e); loadComputers(); });
+        }).catch(function (e) { acting--; fail(e); loadComputers(); });
       }
       // one button: my whole copy into the shared folder, checked, the sync switched, then the copy put aside.
       // On a copy that was moved but kept (a conflict, an open chat…): only the last steps
       function mergeBtn(f) {
         var q = project(p.name) || p, fin = f.merged && f.copy && !f.mine && !q.copyOf;
         if (q.source !== 'mutagen' || !fin && (f.copy || f.mine || !mineF || !mineF.copy || !q.copyOf)) return null;
-        var text = fin ? 'Finish: remove this copy' : 'Move everything to the shared folder…';
-        var b = h('button', { class: 'btn sm primary', onclick: function () {
+        var running = job && job.running;
+        var text = running ? 'Working… keep the app open' : fin ? 'Finish: remove this copy' : 'Move everything to the shared folder…';
+        var b = h('button', { class: 'btn sm primary', disabled: !!running, onclick: function () {
           confirmDlg(fin ? 'Check ' + f.folder + ' again and remove it? Its chats move too. The removed copy is kept in ~/.cache/simabworkspace/removed-copies on the server.'
             : 'Move everything from ' + mineF.folder + ' to ' + f.folder + ' and use only that folder? Files (also not committed), git and Claude chats move; no commit or push is made. '
               + 'It checks first and stops if something is wrong. Outside git, the newer file wins and replaced files are backed up. '
@@ -5197,13 +5221,14 @@
           fin ? 'Remove' : 'Move').then(function (ok) {
             if (!ok) return;
             b.disabled = true; b.textContent = 'Working… keep the app open';
+            setTimeout(live, 300);
             api('POST', 'sync/' + encodeURIComponent(p.name) + '/merge-copy', fin ? { finish: f.copy } : {}).then(function (r) {
               if (r.removed) toast('One folder now: ' + r.remote + '. The old copy and backup are listed below: delete them when you are sure.'
                 + (r.newer.length ? '\nNewer in the shared folder, kept: ' + r.newer.slice(0, 5).join(', ') + (r.newer.length > 5 ? ' +' + (r.newer.length - 5) : '') : ''), 'ok', { timeout: 15000 });
               else toast('This computer uses ' + r.remote + ' now, but the old copy was kept: ' + r.why
                 + '\nThen press “Finish: remove this copy”.', 'warn', { sticky: true });
-              loadComputers(); refreshProjects();
-            }).catch(function (e) { toast(e.message, 'err', { sticky: true }); loadComputers(); refreshProjects(); });
+              live(); loadComputers(); loadKept(); refreshProjects();
+            }).catch(function (e) { toast(e.message, 'err', { sticky: true }); live(); loadComputers(); loadKept(); refreshProjects(); });
           });
         } }, text);
         return h('div', { class: 'sy-acts' }, b);
@@ -5234,16 +5259,16 @@
       // an old computer's copy nobody works in for 30 days, everything pushed: put it aside (kept in the server's cache)
       function staleBtn(f) {
         var month = Date.now() / 1000 - 30 * 86400;
-        if (f.mine || !f.copy || f.who.some(function (w) { return w.online || (w.seen || 0) > month; })) return null;
+        if (f.mine || !f.copy || f.merged || f.who.some(function (w) { return w.online || (w.seen || 0) > month; })) return null;
         var clean = f.repos.every(function (r) { return !r.dirty && r.ahead === 0; });
         var b = h('button', { class: 'btn sm danger', disabled: !clean, title: clean ? 'Moves it to ~/.cache/simabworkspace/removed-copies on the server (not deleted)'
           : 'Something in it is not committed or not pushed', onclick: function () {
           confirmDlg('Put aside ' + f.folder + '? Nobody worked in it for 30 days and everything in it is pushed. It moves to ~/.cache/simabworkspace/removed-copies on the server.', 'Put aside', true).then(function (ok) {
             if (!ok) return;
-            b.disabled = true;
+            b.disabled = true; acting++;
             api('POST', 'sync/' + encodeURIComponent(p.name) + '/remove-copy', { copy: f.copy }).then(function () {
-              toast(f.folder + ' put aside', 'ok'); loadComputers();
-            }).catch(function (e) { b.disabled = false; fail(e); });
+              acting--; toast(f.folder + ' put aside', 'ok'); loadComputers();
+            }).catch(function (e) { acting--; b.disabled = false; fail(e); });
           });
         } }, 'Remove this old copy…');
         return h('div', { class: 'sy-acts' }, h('span', { class: 'muted', style: 'font-size:12px' }, 'Not used for 30 days. '), b);
@@ -5269,18 +5294,21 @@
           })) : h('div', { class: 'muted', style: 'font-size:12px' }, 'No git repository here'),
           mergeBtn(f), moveBtns(f), staleBtn(f));
       });
-      var refresh = h('button', { class: 'btn sm', onclick: function () { loadComputers(); } }, 'Refresh');
       compSummary.replaceChildren(!others ? '' : h('div', { class: 'sy-alert ' + (issues.length ? 'warn' : 'ok') },
         h('div', null, issues.length ? plural(issues.length, 'thing') + ' not the same on your other computers' : '✓ Same commit on all ' + c.folders.length + ' copies'),
         h('div', { class: 'sy-acts' }, h('button', { class: 'btn sm', onclick: function () { show(CT, true); } }, 'Computers'))));
       var nb = tabBtns[CT].lastChild;
       nb.textContent = issues.length ? String(issues.length) : ''; nb.classList.toggle('hidden', !issues.length); nb.classList.add('warn');
-      return [head, crowdNote].concat(cards, [keptBox, h('div', { class: 'sy-acts', style: 'justify-content:flex-end' }, refresh)]).filter(Boolean);
+      return [jobBox, head, crowdNote].concat(cards, [keptBox, liveBox]).filter(Boolean);
     }
     // removed copies and move backups still on the server: their size, and Delete (for good)
-    var keptBox = h('div');
-    function loadKept() {
+    var keptBox = h('div'), keptSeq = 0, keptAt = 0, deleting = 0;
+    function loadKept(auto) {
+      if (closed || (auto && deleting)) return;
+      var seq = ++keptSeq;
+      keptAt = Date.now();
       api('GET', 'sync/' + encodeURIComponent(p.name) + '/kept').then(function (r) {
+        if (seq !== keptSeq || closed || (auto && deleting)) return;
         var items = r.items || [];
         if (!items.length) { keptBox.replaceChildren(); return; }
         var total = items.reduce(function (n, x) { return n + (x.size || 0); }, 0);
@@ -5292,26 +5320,84 @@
             var b = h('button', { class: 'btn sm danger', disabled: x.needed, title: x.needed ? 'The move is not finished yet: this backup is still needed' : 'Delete for good', onclick: function () {
               confirmDlg('Delete for good? ' + x.path + ' (' + size + '). This cannot be undone.', 'Delete', true).then(function (ok) {
                 if (!ok) return;
-                b.disabled = true; b.textContent = 'Deleting…';
+                b.disabled = true; b.textContent = 'Deleting…'; deleting++;
                 api('POST', 'sync/' + encodeURIComponent(p.name) + '/kept-delete', { kind: x.kind, name: x.name }).then(function () {
-                  toast(x.name + ' deleted', 'ok'); loadKept();
-                }).catch(function (e) { fail(e); loadKept(); });
+                  deleting--; toast(x.name + ' deleted', 'ok'); loadKept();
+                }).catch(function (e) { deleting--; fail(e); loadKept(); });
               });
             } }, 'Delete…');
             return h('div', { class: 'sy-repo' }, h('span', null, what), h('span', { class: 'muted' }, size),
               h('span', { class: 'sy-rc mono', title: x.path }, when + ' · ' + x.path), b);
           }))));
-      }).catch(function (e) { keptBox.replaceChildren(h('div', { class: 'add-err' }, 'Old copies and backups: ' + e.message)); });
+      }).catch(function (e) { if (seq === keptSeq && !auto) keptBox.replaceChildren(h('div', { class: 'add-err' }, 'Old copies and backups: ' + e.message)); });
     }
-    function loadComputers() {
-      loadKept();
-      panes[CT].replaceChildren(h('div', { class: 'muted' }, 'Reading every copy on the server…'));
+    // Live while the window is open: the move's step and the sync every 2 s, the copies 3 s after the last answer
+    var job = null, acting = 0, jobBox = h('div'), liveBox = h('div', { class: 'muted sy-live', style: 'font-size:12px;text-align:right' });
+    var comp = null, compKey = '', compSeq = 0, compBusy = false, compAt = 0, compErr = '', foldersKey = '', liveBusy = false;
+    function secs(n) { return n < 60 ? n + 's' : Math.floor(n / 60) + 'm ' + n % 60 + 's'; }
+    function drawComputers(force) {
+      if (!comp) return;
+      // the minute is part of it: "5m ago" moves on by itself
+      var key = JSON.stringify([comp, job && job.running, project(p.name) && project(p.name).copyOf, Math.floor(Date.now() / 60000)]);
+      if (!force && (key === compKey || acting)) return;
+      compKey = key;
+      panes[CT].replaceChildren.apply(panes[CT], computersPane(comp));
+    }
+    function drawLive() {
+      liveBox.textContent = compErr ? 'Not live: ' + compErr + (compAt ? ' · last read ' + secs(Math.round((Date.now() - compAt) / 1000)) + ' ago' : '') : '● Live';
+      var j = job;
+      jobBox.replaceChildren(!j || (!j.running && j.ok) ? '' : h('div', { class: 'sy-alert sy-job ' + (j.running ? '' : 'warn') },
+        h('div', null, j.running ? h('b', null, (j.n ? j.n + '/' + j.of + ' · ' : '') + j.step + '…') : h('b', null, 'The move stopped'),
+          h('div', { class: 'muted', style: 'font-size:12px' }, j.running ? secs(j.secs) + ' · keep the app open' : j.why))));
+    }
+    function loadComputers(auto) {
+      if (closed || (auto && (compBusy || acting))) return;
+      var seq = ++compSeq;
+      compBusy = true;
+      if (!comp) panes[CT].replaceChildren(h('div', { class: 'muted' }, 'Reading every copy on the server…'));
       api('GET', 'sync/' + encodeURIComponent(p.name) + '/computers').then(function (c) {
-        panes[CT].replaceChildren.apply(panes[CT], computersPane(c));
-      }).catch(function (e) { panes[CT].replaceChildren(h('div', { class: 'add-err' }, e.message)); });
+        if (seq !== compSeq || closed) return;
+        compBusy = false; compErr = ''; compAt = Date.now(); comp = c;
+        drawComputers(!auto);
+        drawLive();
+        var fk = JSON.stringify(c.folders.map(function (f) { return [f.folder, f.merged]; }));
+        if (fk !== foldersKey || Date.now() - keptAt > 60000) loadKept(true);       // its sizes are slow to read
+        foldersKey = fk;
+      }).catch(function (e) {
+        if (seq !== compSeq || closed) return;
+        compBusy = false; compErr = e.message;
+        if (comp) { drawComputers(!auto); drawLive(); }                              // the last answer stays, marked as not live
+        else panes[CT].replaceChildren(h('div', { class: 'add-err' }, e.message));
+        compNext = Date.now() + 5000;
+      });
+    }
+    var compNext = 0;
+    function live() {
+      if (closed || liveBusy) return;
+      liveBusy = true;
+      api('GET', 'sync/' + encodeURIComponent(p.name) + '/live').then(function (r) {
+        liveBusy = false;
+        if (closed) return;
+        var was = job;
+        job = r.job || null;
+        drawLive();
+        if ((was && was.running) !== (job && job.running) || (was && job && was.n !== job.n)) {   // a step ended: what it changed
+          drawComputers(false); loadComputers(); loadDetails(true);
+          if (was && was.running && !job.running) { loadKept(true); refreshProjects(); }
+        }
+      }).catch(function () { liveBusy = false; });
+    }
+    function tick() {
+      if (document.hidden) return;
+      live();
+      loadDetails(true);
+      if (cur === CT && Date.now() > compNext && Date.now() - compAt >= 3000) loadComputers(true);
+      else if (cur === CT) { drawComputers(false); drawLive(); }
     }
     load();
     loadComputers();
+    live();
+    liveTimer = setInterval(tick, 2000);
   }
 
   // ------------------------------------------------------------------ docker on the server
@@ -5829,54 +5915,159 @@
   }
 
   // Ctrl+P: go to a file of the project you are in (opens it in its Files tab)
+  // The list is kept: shown at once, read again behind it (onFresh gets the new one), so new files appear.
   var fileLists = {};
-  function projectFiles(name) {
-    var c = fileLists[name];
-    if (c && Date.now() - c.at < 30000) return Promise.resolve(c.files);
-    return api('GET', 'files/' + encodeURIComponent(name)).then(function (d) {
-      var files = (d.files || []).filter(function (f) { return !/\/$/.test(f); });
-      fileLists[name] = { at: Date.now(), files: files };
-      return files;
+  function projectFiles(name, onFresh) {
+    var c = fileLists[name] || (fileLists[name] = { items: null, at: 0, job: null });
+    if (c.items && Date.now() - c.at < 3000) return Promise.resolve(c.items);
+    if (!c.job) {
+      c.job = api('GET', 'files/' + encodeURIComponent(name) + '?fresh=1').then(function (d) {
+        c.job = null;
+        c.at = Date.now();
+        c.items = (d.files || []).filter(function (f) { return !/\/$/.test(f); }).map(function (f) {
+          return { f: f, low: f.toLowerCase(), base: f.lastIndexOf('/') + 1 };
+        });
+        return c.items;
+      }, function (e) { c.job = null; throw e; });
+    }
+    if (!c.items) return c.job;
+    c.job.then(function (items) { if (onFresh) onFresh(items); }, function () { /* the kept list stays */ });
+    return Promise.resolve(c.items);
+  }
+  function recentFiles(name) {
+    try { var r = JSON.parse(localStorage.getItem('sw-recent-files:' + name) || '[]'); return Array.isArray(r) ? r : []; } catch (e) { return []; }
+  }
+  function addRecentFile(name, path) {
+    var r = [path].concat(recentFiles(name).filter(function (x) { return x !== path; })).slice(0, 50);
+    try { localStorage.setItem('sw-recent-files:' + name, JSON.stringify(r)); } catch (e) { /* full */ }
+  }
+  // The best way to find q's letters in order in text.slice(from): { s: score, pos: [indexes] }, or null.
+  // Letters in a row, and at the start of a word (after / _ - . space, or a capital), count more.
+  function fuzzyAt(text, low, from, q, wantPos) {
+    var n = low.length, m = q.length, i, j, k = from;
+    for (i = 0; i < m; i++) { k = low.indexOf(q[i], k) + 1; if (!k) return null; }
+    var prev = null, back = [];
+    for (i = 0; i < m; i++) {
+      var row = new Array(n).fill(-1), par = wantPos ? new Array(n) : null, best = -1, bestAt = -1;
+      for (j = from + i; j < n; j++) {
+        if (i && j - 2 >= from && prev[j - 2] > best) { best = prev[j - 2]; bestAt = j - 2; }
+        if (low[j] !== q[i]) continue;
+        var c = j > from ? text[j - 1] : '/';
+        var bonus = 1 + (c === '/' ? 8 : /[_\-. ]/.test(c) ? 6 : /[a-z0-9]/.test(c) && /[A-Z]/.test(text[j]) ? 7 : 0);
+        if (!i) { row[j] = bonus; continue; }
+        var run = prev[j - 1] >= 0 ? prev[j - 1] + 6 : -1;
+        if (run < 0 && best < 0) continue;
+        row[j] = bonus + Math.max(run, best);
+        if (par) par[j] = run >= best ? j - 1 : bestAt;
+      }
+      back.push(par);
+      prev = row;
+    }
+    var at = -1;
+    for (j = from; j < n; j++) if (prev[j] >= 0 && (at < 0 || prev[j] > prev[at])) at = j;
+    if (at < 0) return null;
+    var out = { s: prev[at], pos: [] };
+    if (wantPos) for (i = m - 1; i >= 0; i--) { out.pos.unshift(at); at = i ? back[i][at] : -1; }
+    return out;
+  }
+  // One word of the search on one file: its name first (same, starts with, has it, has its letters), then its path
+  function matchWord(it, w, wantPos) {
+    var at = -1, tier = 0, i, pos;
+    if (w.indexOf('/') < 0) {
+      at = it.low.indexOf(w, it.base);
+      if (at === it.base) tier = it.low.length - it.base === w.length ? 6000 : it.low[at + w.length] === '.' ? 5500 : 5000;
+      else if (at >= 0) tier = /[\/_\-. ]/.test(it.f[at - 1]) || (/[A-Z]/.test(it.f[at]) && /[a-z0-9]/.test(it.f[at - 1])) ? 4000 : 3000;
+      else {
+        var r = fuzzyAt(it.f, it.low, it.base, w, wantPos);
+        if (r) { r.s += 2000; return r; }
+      }
+    }
+    if (at < 0) { at = it.low.lastIndexOf(w); if (at >= 0) tier = at === 0 || it.f[at - 1] === '/' ? 1300 : 1000; }
+    if (at < 0) return fuzzyAt(it.f, it.low, 0, w, wantPos);
+    pos = [];
+    if (wantPos) for (i = 0; i < w.length; i++) pos.push(at + i);
+    return { s: tier, pos: pos };
+  }
+  // "main.go:12" → { words: ['main.go'], line: 12 }; words may come in any order, \ is /
+  function parseFileQuery(q) {
+    var m = /^(.*?)(?::(\d*))?(?::\d*)?$/.exec(q.trim());
+    return { words: m[1].replace(/\\/g, '/').replace(/(^|\s)\.?\/+/g, '$1').toLowerCase().split(/\s+/).filter(Boolean), line: Number(m[2]) || 0 };
+  }
+  // Best files first: [{ f, pos }]. memo (an object kept while typing): a longer search only looks at
+  // what the shorter one found, so 30,000 files stay fast.
+  function findFiles(items, q, limit, recent, memo) {
+    var words = parseFileQuery(q).words, key = words.join(' '), rank = {};
+    if (!words.length) return [];
+    (recent || []).forEach(function (f, i) { rank[f] = 300 - i; });
+    var from = memo && memo.items === items && memo.key && key.indexOf(memo.key) === 0 ? memo.hits : items, hits = [], scored = [];
+    from.forEach(function (it) {
+      var s = 0;
+      for (var i = 0; i < words.length; i++) {
+        var r = matchWord(it, words[i], false);
+        if (!r) return;
+        s += r.s;
+      }
+      hits.push(it);
+      scored.push({ it: it, s: s + (rank[it.f] || 0) });
     });
+    if (memo) { memo.items = items; memo.key = key; memo.hits = hits; }
+    scored.sort(function (a, b) {
+      return b.s - a.s || (a.it.f.length - a.it.base) - (b.it.f.length - b.it.base) || a.it.f.length - b.it.f.length || (a.it.f < b.it.f ? -1 : 1);
+    });
+    return scored.slice(0, limit).map(function (x) {
+      var pos = {};
+      words.forEach(function (w) { matchWord(x.it, w, true).pos.forEach(function (p) { pos[p] = 1; }); });
+      return { f: x.it.f, pos: pos };
+    });
+  }
+  // a part of a found path, its matched letters marked
+  function markHits(f, from, to, pos) {
+    var out = [], i = from;
+    while (i < to) {
+      var j = i, on = !!pos[i];
+      while (j < to && !!pos[j] === on) j++;
+      out.push(on ? h('b', { class: 'hit' }, f.slice(i, j)) : f.slice(i, j));
+      i = j;
+    }
+    return out;
   }
   function currentProject() {
     var n = S.active && S.active.info && S.active.info.spec.project;
     if (n && project(n)) return project(n);
     return S.projects.length === 1 ? S.projects[0] : null;
   }
-  function fileScore(path, words) {
-    var low = path.toLowerCase(), base = low.slice(low.lastIndexOf('/') + 1), score = 0;
-    for (var i = 0; i < words.length; i++) {
-      var w = words[i];
-      if (base.indexOf(w) === 0) score += 3;
-      else if (base.indexOf(w) >= 0) score += 2;
-      else if (low.indexOf(w) >= 0) score += 1;
-      else return -1;
-    }
-    return score * 1000 - path.length;
-  }
   function quickOpen(p) {
+    if (modalStack.length) {                          // Ctrl+P again: the next file, like VS Code
+      var up = modalStack[modalStack.length - 1];
+      if (up.next) up.next();
+      return;
+    }
     p = p || currentProject();
     if (!p) {                                         // which project? pick one first
       menuAt($('#btn-palette') || document.body, S.projects.map(function (x) { return { label: x.title || x.name, action: function () { quickOpen(x); } }; }));
       return;
     }
-    if (modalStack.length) return;
     var inp = h('input', { placeholder: 'Go to a file of ' + (p.title || p.name) + '…', autofocus: true, dir: 'auto', spellcheck: 'false' });
     var res = h('div', { class: 'results' }, h('div', { class: 'muted', style: 'padding:10px' }, 'Loading the file list…'));
-    var files = null, shown = [], sel = 0;
+    var files = null, shown = [], sel = 0, memo = {}, recent = recentFiles(p.name), LIMIT = 100;
+    var now = S.active && S.active.isFiles && S.active.project === p.name && S.active.file ? S.active.file.path : '';
     var overlay = h('div', { class: 'overlay' }, h('div', { class: 'modal palette' }, inp, res));
     function render() {
       if (!files) return;
-      var words = inp.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-      var hits = words.length ? files.map(function (f) { return { f: f, s: fileScore(f, words) }; }).filter(function (x) { return x.s >= 0; })
-        .sort(function (a, b) { return b.s - a.s; }).slice(0, 60).map(function (x) { return x.f; }) : files.slice(0, 60);
-      shown = hits;
+      var query = inp.value;
+      if (parseFileQuery(query).words.length) shown = findFiles(files, query, LIMIT, recent, memo);
+      else {                                          // nothing typed: the last opened files first
+        var have = {}, top = {};
+        files.forEach(function (it) { have[it.f] = 1; });
+        shown = recent.filter(function (f) { return have[f] && f !== now && (top[f] = 1); });
+        for (var k = 0; k < files.length && shown.length < LIMIT; k++) if (!top[files[k].f] && files[k].f !== now) shown.push(files[k].f);
+        shown = shown.map(function (f) { return { f: f, pos: {} }; });
+      }
       sel = Math.min(sel, Math.max(0, shown.length - 1));
-      res.replaceChildren.apply(res, shown.map(function (f, i) {
-        var cut = f.lastIndexOf('/');
-        return h('div', { class: 'res' + (i === sel ? ' sel' : ''), onmousemove: function () { if (sel !== i) { sel = i; mark(); } }, onclick: function () { run(i); } },
-          h('span', { class: 'mono' }, f.slice(cut + 1)), h('span', { class: 'grp mono' }, cut > 0 ? f.slice(0, cut) : ''));
+      res.replaceChildren.apply(res, shown.map(function (x, i) {
+        var f = x.f, cut = f.lastIndexOf('/');
+        return h('div', { class: 'res qo' + (i === sel ? ' sel' : ''), title: f, onmousemove: function () { if (sel !== i) { sel = i; mark(); } }, onclick: function () { run(i); } },
+          SW.fileIcon ? SW.fileIcon(f.slice(cut + 1), false) : null, h('span', { class: 'qo-name' }, markHits(f, cut + 1, f.length, x.pos)), h('span', { class: 'qo-dir' }, cut > 0 ? markHits(f, 0, cut, x.pos) : ''));
       }));
       if (!shown.length) res.append(h('div', { class: 'muted', style: 'padding:10px' }, 'No such file'));
     }
@@ -5886,22 +6077,33 @@
     }
     function close() { var i = modalStack.indexOf(rec); if (i >= 0) modalStack.splice(i, 1); overlay.remove(); }
     function run(i) {
-      var f = shown[i];
+      var f = shown[i] && shown[i].f, line = parseFileQuery(inp.value).line;
       close();
       if (!f) { if (S.active) S.active.focus(); return; }
-      openSession({ kind: 'files', project: p.name }).then(function (t) { if (t && t.reveal) t.reveal(f); if (t && t.openFile) t.openFile(f); });
+      openSession({ kind: 'files', project: p.name }).then(function (t) {
+        if (t && t.openAt) return t.openAt(f, line).then(function () { if (!line && t.edit && !document.body.classList.contains('touch')) t.edit(); });
+      }).catch(fail);
     }
-    var rec = { close: function () { close(); if (S.active) S.active.focus(); } };
+    function step(d) { if (shown.length) { sel = (sel + d + shown.length) % shown.length; mark(); } }
+    var rec = { close: function () { close(); if (S.active) S.active.focus(); }, next: function () { step(1); } };
     inp.addEventListener('input', function () { sel = 0; render(); });
     inp.addEventListener('keydown', function (e) {
-      if (e.key === 'ArrowDown') { e.preventDefault(); sel = Math.min(shown.length - 1, sel + 1); mark(); }
-      else if (e.key === 'ArrowUp') { e.preventDefault(); sel = Math.max(0, sel - 1); mark(); }
+      if (e.key === 'ArrowDown') { e.preventDefault(); step(1); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); step(-1); }
       else if (e.key === 'Enter') { e.preventDefault(); run(sel); }
     });
     overlay.addEventListener('mousedown', function (e) { if (e.target === overlay) rec.close(); });
     modalStack.push(rec);
     $('#modal-root').append(overlay);
-    projectFiles(p.name).then(function (f) { files = f; render(); })
+    function fresh(f) {                               // keep the chosen row when the new list comes
+      if (modalStack.indexOf(rec) < 0) return;
+      var keep = shown[sel] && shown[sel].f;
+      files = f;
+      render();
+      var i = shown.findIndex(function (x) { return x.f === keep; });
+      if (i > 0 && i !== sel) { sel = i; mark(); }
+    }
+    projectFiles(p.name, fresh).then(function (f) { files = f; render(); })
       .catch(function (e) { res.replaceChildren(h('div', { class: 'add-err', style: 'margin:10px' }, e.message)); });
     setTimeout(function () { inp.focus(); }, 20);
   }
@@ -5980,11 +6182,15 @@
   }
 
   // ------------------------------------------------------------------ keyboard
+  function inTerminal() {                             // typing in it, not only "its tab is the active one"
+    var a = document.activeElement;
+    return !!(S.active && S.active.term && a && a.classList && a.classList.contains('xterm-helper-textarea'));
+  }
   function isGlobalShortcut(e) {
     if (e.isComposing || e.keyCode === 229) return false;      // on-screen keyboards (Android), IME input
     if (e.ctrlKey && e.shiftKey && !e.altKey && e.code === 'KeyP') return true;
     // Ctrl+P = go to file — except in a terminal, where the shell uses it (previous command)
-    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.code === 'KeyP' && !(S.active && S.active.term)) return true;
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.code === 'KeyP' || (!e.code && /^p$/i.test(e.key))) && !inTerminal()) return true;
     if (e.altKey && !e.ctrlKey && !e.metaKey) {
       if (/^Digit[1-9]$/.test(e.code)) return true;
       if (['KeyT', 'KeyW', 'KeyF', 'KeyZ', 'KeyG', 'KeyM', 'Backslash', 'Minus', 'PageUp', 'PageDown'].indexOf(e.code) >= 0) return true;
@@ -5998,12 +6204,15 @@
       if (modalStack.length) { modalStack[modalStack.length - 1].close(); e.preventDefault(); return; }
     }
     if (!isGlobalShortcut(e)) return;
-    if (modalStack.length && !(e.ctrlKey && e.code === 'KeyP')) return;
+    var plainP = (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.code === 'KeyP' || (!e.code && /^p$/i.test(e.key)));
+    // a dialog taken off the screen without being closed must not block the shortcuts for good
+    if (modalStack.length && !$('#modal-root').children.length) modalStack.length = 0;
+    if (modalStack.length && !plainP && !(e.ctrlKey && e.code === 'KeyP')) return;
     e.preventDefault();
     e.stopPropagation();
     var gt = L.focused ? L.focused.tabs : S.tabs;
     var idx = gt.indexOf(S.active);
-    if (e.code === 'KeyP' && !e.shiftKey) quickOpen();
+    if (plainP) quickOpen();
     else if (e.code === 'KeyP') openPalette();
     else if (e.code === 'Backslash') splitGroup(L.focused, 'right');
     else if (e.code === 'Minus') splitGroup(L.focused, 'bottom');
@@ -6297,6 +6506,7 @@
 
   // ------------------------------------------------------------------ shared with chat.js
   window.SW = {
+    projectFiles: projectFiles, findFiles: findFiles, parseFileQuery: parseFileQuery, markHits: markHits, recentFiles: recentFiles, addRecentFile: addRecentFile,
     h: h, api: api, toast: toast, fail: fail, S: S, faNum: faNum, token: token, project: project,
     closeTab: closeTab, renderProjects: renderProjects, refreshProjects: refreshProjects, activate: activate, setupDrag: setupDrag, isGlobalShortcut: isGlobalShortcut,
     confirmDlg: confirmDlg, promptDlg: promptDlg, openModal: openModal, openSession: openSession, showMenu: showMenu, renameTab: renameTab, renderTitle: renderTitle,

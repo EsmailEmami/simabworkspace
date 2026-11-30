@@ -189,7 +189,8 @@
     SW.tabEl(this);
 
     this.filter = h('input', { class: 'inp files-filter', placeholder: 'Find file', spellcheck: 'false', dir: 'auto',
-      oninput: function () { self.renderTree(); }, onkeydown: function (e) { self.filterKey(e); } });
+      oninput: function () { self.foundSel = 0; self.renderTree(); }, onkeydown: function (e) { self.filterKey(e); },
+      onfocus: function () { self.allOld = true; } });
     this.gitBtn = h('button', { class: 'icon-btn files-git hidden', title: 'Changes, commit, pull, push',
       onclick: function () { SW.openSession({ kind: 'changes', project: self.project }); } });
     this.tree = h('div', { class: 'files-tree' });
@@ -255,7 +256,7 @@
   P.refresh = function (quiet) {
     var self = this;
     this.loadedAt = Date.now();
-    this.allFiles = null;
+    this.allOld = true;
     if (!quiet && !this.dirs['']) this.tree.replaceChildren(h('div', { class: 'muted files-note' }, 'Loading…'));
     var paths = [''].concat(this.expanded);
     var jobs = paths.map(function (p) { return self.list(p); });
@@ -370,46 +371,38 @@
   // ---------------------------------------------------------------- find file
   P.loadAll = function () {
     var self = this;
-    if (this.allFiles || this.loadingAll) return;
+    if (this.loadingAll) return;
     this.loadingAll = true;
-    if (this.isServer) { this.allFiles = []; return; }       // the whole home folder is too big to list
-    api('GET', 'files/' + enc(this.project)).then(function (d) {
-      self.allFiles = d.files || [];
+    this.allOld = false;
+    function got(items) {
+      self.allFiles = items;
       self.loadingAll = false;
-      if (self.filter.value.trim()) self.renderTree();
-    }).catch(function (e) { self.loadingAll = false; self.allFiles = []; fail(e); });
-  };
-
-  P.matches = function (q) {
-    q = q.toLowerCase();
-    var out = [], files = this.allFiles || [];
-    for (var i = 0; i < files.length && out.length < 4000; i++) {
-      var f = files[i];
-      if (/\/$/.test(f)) continue;
-      var fl = f.toLowerCase(), at = fl.indexOf(q);
-      if (at < 0) continue;
-      var base = baseOf(fl), b = base.indexOf(q);
-      out.push([b === 0 ? 0 : b > 0 ? 1 : 2, f.length, f]);
+      if (!self.closed && self.filter.value.trim()) self.renderTree();
     }
-    out.sort(function (a, b) { return a[0] - b[0] || a[1] - b[1]; });
-    return out.slice(0, 200).map(function (x) { return x[2]; });
+    SW.projectFiles(this.project, got).then(got).catch(function (e) { self.loadingAll = false; if (!self.allFiles) self.allFiles = []; fail(e); });
   };
 
   P.renderMatches = function (q) {
     var self = this;
+    if (this.isServer) {                                    // the whole home folder is too big to list
+      this.found = [];
+      this.tree.replaceChildren(h('div', { class: 'muted files-note' }, 'Find file works in a project.'));
+      return;
+    }
+    if (!this.allFiles || this.allOld) this.loadAll();      // an old list is shown until the new one comes
     if (!this.allFiles) {
-      this.loadAll();
       this.tree.replaceChildren(h('div', { class: 'muted files-note' }, 'Looking…'));
       return;
     }
-    var list = this.matches(q);
-    this.found = list;
+    var hits = SW.findFiles(this.allFiles, q, 200, SW.recentFiles(this.project), this.memo || (this.memo = {}));
+    var list = this.found = hits.map(function (x) { return x.f; });
     this.foundSel = Math.min(this.foundSel || 0, Math.max(0, list.length - 1));
     if (!list.length) { this.tree.replaceChildren(h('div', { class: 'muted files-note' }, 'No file matches.')); return; }
     this.tree.replaceChildren.apply(this.tree, list.map(function (f, i) {
       var ch = self.changes[f], dir = parentOf(f);
       var row = h('div', { class: 'ft-row match' + (i === self.foundSel ? ' sel' : '') + (ch ? ' changed c' + ch.code : ''), title: f },
-        fileIcon(baseOf(f), false), h('span', { class: 'ft-name', dir: 'auto' }, baseOf(f)), dir ? h('span', { class: 'ft-dir', dir: 'auto' }, dir) : null,
+        fileIcon(baseOf(f), false), h('span', { class: 'ft-name', dir: 'auto' }, SW.markHits(f, f.lastIndexOf('/') + 1, f.length, hits[i].pos)),
+        dir ? h('span', { class: 'ft-dir', dir: 'auto' }, SW.markHits(f, 0, dir.length, hits[i].pos)) : null,
         ch ? h('span', { class: 'gcode c' + ch.code }, ch.code) : null);
       row.addEventListener('click', function () { self.pickMatch(f); });
       row.addEventListener('contextmenu', function (ev) { ev.preventDefault(); self.rowMenu(f, false, ev.clientX, ev.clientY); });
@@ -418,10 +411,10 @@
   };
 
   P.pickMatch = function (f) {
+    var line = SW.parseFileQuery(this.filter.value).line;
     this.filter.value = '';
     this.foundSel = 0;
-    this.openFile(f);
-    this.reveal(f);
+    this.openAt(f, line);
   };
 
   P.filterKey = function (e) {
@@ -444,8 +437,12 @@
     this.vbody.replaceChildren(h('div', { class: 'muted files-note' }, 'Pick a file to see it here.'));
   };
 
-  P.closeFile = function () {
+  P.closeFile = function (force) {
+    var f = this.file;
+    if (!f) return;
+    if (force !== true && f.editing && f.dirty && !window.confirm('Drop the changes to ' + f.path + '?')) return;
     this.file = null;
+    this.editor = null;
     this.body.classList.remove('viewing');
     this.showEmptyView();
   };
@@ -465,7 +462,8 @@
       f.editing && f.dirty ? h('button', { class: 'btn sm primary', title: 'Save (Ctrl+S)', onclick: function () { self.save(); } }, 'Save') : null,
       f.editing && f.dirty ? h('button', { class: 'btn sm', title: 'Drop your changes', onclick: function () { self.cancelEdit(); } }, 'Revert') : null,
       h('button', { class: 'btn sm', disabled: !this.isServer && !(p && p.remote), title: 'Mention this file in a Claude chat', onclick: function () { askClaude(self.project, f.path); } }, 'Ask Claude'),
-      h('button', { class: 'btn sm', title: 'Copy the path', onclick: function () { copyPath(f.path); } }, 'Copy path')
+      h('button', { class: 'btn sm', title: 'Copy the path', onclick: function () { copyPath(f.path); } }, 'Copy path'),
+      h('button', { class: 'icon-btn files-x', title: 'Close the file', onclick: function () { self.closeFile(); } }, '✕')
     ].filter(Boolean));
   };
 
@@ -490,6 +488,7 @@
     return api('GET', 'fs/' + enc(this.key) + '/read?path=' + enc(path)).then(function (d) {
       if (!still()) return;
       self.file.data = d;
+      if (!quiet) SW.addRecentFile(self.key, path);
       self.renderHead();
       self.vbody.replaceChildren(self.content(d));
     }).catch(function (e) { if (still()) self.vbody.replaceChildren(h('div', { class: 'muted files-note' }, e.message)); });
@@ -497,8 +496,9 @@
 
   // Open a file named somewhere else (a chat): show it in the tree too, at that line
   P.openAt = function (path, line) {
-    var self = this;
-    return this.openFile(path).then(function () {
+    var self = this, f = this.file;
+    var kept = f && f.path === path && f.mode === 'file' && f.editing && f.dirty;      // open with unsaved changes: just go there
+    return (kept ? Promise.resolve() : this.openFile(path)).then(function () {
       if (!self.file || self.file.path !== path) return;          // unsaved changes were kept
       self.reveal(path).catch(function () { /* the file itself is open */ });
       if (line && self.file.data && typeof self.file.data.text === 'string') self.goLine(line);
@@ -691,7 +691,7 @@
       self.change('delete', { path: path }).then(function () {
         self.expanded = self.expanded.filter(function (x) { return x !== path && x.indexOf(path + '/') !== 0; });
         self.saveExpanded();
-        if (self.file && (self.file.path === path || self.file.path.indexOf(path + '/') === 0)) self.closeFile();
+        if (self.file && (self.file.path === path || self.file.path.indexOf(path + '/') === 0)) self.closeFile(true);
         self.sel = parentOf(path);
         self.renderTree();
       }).catch(fail);
@@ -733,7 +733,7 @@
       f.data = Object.assign({}, f.data, { text: text, mtime: r.mtime, size: r.size });
       f.dirty = false;
       toast('Saved ' + baseOf(f.path), 'ok', { timeout: 2000 });
-      self.renderHead();
+      if (self.file === f) self.renderHead();              // it may be closed by now
     }).catch(function (e) {
       if (e.status === 409) {
         return SW.confirmDlg(e.message + '. Save yours over it?', 'Save over it', true).then(function (ok) { if (ok) return self.save(true); });
@@ -1208,5 +1208,6 @@
   };
 
 
+  SW.fileIcon = fileIcon;
   window.SWFiles = { FilesTab: FilesTab, ChangesTab: ChangesTab, askClaude: askClaude };
 })();

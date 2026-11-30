@@ -549,6 +549,15 @@ class OtherComputersProject(unittest.TestCase):
         self.assertNotIn("mine_only.txt", files)
         compile(sw.PC_FILES_PY, "pcfiles", "exec")
 
+    def test_file_finder_reads_a_fresh_list(self):
+        p = {"name": "proj", "remote": "~/proj", "local": self.here, "localExists": True}
+        with mock.patch.object(self.app, "projects", return_value=[p]), \
+                mock.patch.object(sw, "local_files", side_effect=[["a.py"], ["a.py", "new.py"]]):
+            self.assertEqual(self.app.project_files("proj"), ["a.py"])
+            self.app._files_cache["proj"] = (sw.time.time() - 10, ["a.py"])
+            self.assertEqual(self.app.project_files("proj"), ["a.py"])             # the @ list: up to 60 s old
+            self.assertIn("new.py", self.app.project_files("proj", 3))             # Ctrl+P: 3 s
+
     def test_files_op_on_the_owner(self):
         r = sw.PCFS_OPS["files"](self.here, "/srv/proj", {})
         self.assertEqual(r, {"files": ["mine_only.txt"]})

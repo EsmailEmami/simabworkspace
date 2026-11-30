@@ -583,6 +583,8 @@ class Devices(base.TmpHome):
         desk._sync_settled = lambda name, timeout=0: answers.pop(0)
 
         def script(argv, **kw):
+            j = desk.sync_live("shop")["job"]           # seen while it runs
+            self.assertEqual((j["running"], j["n"], j["step"]), (True, 4, "Switching the sync to the shared folder"))
             runs.append(argv)
             p["remote"] = "~/shop"
             return 0, ""
@@ -590,6 +592,11 @@ class Devices(base.TmpHome):
         with self.assertRaises(sw.ApiError) as e:
             desk.sync_merge_copy("shop")
         self.assertIn("Nothing was changed", e.exception.message)
+        j = desk.sync_live("shop")["job"]
+        self.assertEqual((j["running"], j["ok"], j["n"], j["of"]), (False, False, 1, 6))
+        self.assertIn("2 conflicts", j["why"])
+        self.assertIsNone(desk.sync_live("other")["job"])
+        self.assertIsNone(self.web.sync_live("shop")["job"], "each user of the web has its own")
         self.assertEqual((runs, (shop / "mine.md").read_text()), ([], "before"))
         answers[:] = ["", "the sync is paused"]          # not switched before this computer has everything
         with self.assertRaises(sw.ApiError):
@@ -609,6 +616,8 @@ class Devices(base.TmpHome):
         self.assertTrue(r["removed"], r)
         self.assertFalse(copy.exists())
         self.assertEqual(desk._merging, set())
+        j = desk.sync_live("shop")["job"]
+        self.assertEqual((j["running"], j["ok"], j["n"], j["of"]), (False, True, 2, 2))
 
     def test_kept_copies_and_backups_are_listed_and_deleted(self):
         import subprocess

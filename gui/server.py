@@ -58,7 +58,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.83.0"
+VERSION = "1.84.0"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -11689,6 +11689,8 @@ class App:
         self._restored = threading.Event()    # set once the tabs of the last run are back (restore_live)
         self._restored.set()
         self._live_saved = False
+        self._merge_lock, self._merging = threading.Lock(), set()
+        self.merge_jobs = {}          # project -> the one-button move: its step now, or how it ended
         self.copies = {}              # project -> FastCopy (Add project with parallel copies)
         self.sync_recent = {}         # project -> deque of {t, dir, path, size}: what the Sync activity window saw
         self._share_lock = threading.Lock()
@@ -13421,7 +13423,7 @@ class App:
     def sync_computers(self, name: str) -> dict:
         """Sync window, Computers tab: the shared server folder and each computer's own copy of this project —
         which device works there, when it was last seen, its sync, and the git state of every repo."""
-        p = next((x for x in self.projects(max_age=10) if x["name"] == name), None)
+        p = next((x for x in self.projects(max_age=3) if x["name"] == name), None)
         if not p or not p.get("remote"):
             raise ApiError(404, "project or its server folder not found")
         rpath = p["remote"].rstrip("/")
@@ -13549,13 +13551,29 @@ class App:
             if name in self._merging:
                 raise ApiError(409, "already working on it")
             self._merging.add(name)
+        job = {"running": True, "n": 0, "of": 2 if finish else 6, "step": "Starting", "started": time.time(), "ended": 0, "ok": None, "why": ""}
+        self.merge_jobs[name] = job
+
+        def step(text):
+            job.update(n=job["n"] + 1, step=text)
         try:
-            return self._merge_copy(name, finish)
+            r = self._merge_copy(name, finish, step)
+            job.update(ok=bool(r["removed"]), why=r["why"])
+            return r
+        except Exception as e:
+            job.update(ok=False, why=e.message if isinstance(e, ApiError) else "stopped: " + type(e).__name__)
+            raise
         finally:
+            job.update(running=False, ended=time.time())
             with self._merge_lock:
                 self._merging.discard(name)
 
-    def _merge_copy(self, name: str, finish: str) -> dict:
+    def sync_live(self, name: str) -> dict:
+        """The Sync window asks every 2 s: memory only, nothing is read from the server."""
+        j = self.merge_jobs.get(name)
+        return {"job": dict(j, secs=int((j["ended"] or time.time()) - j["started"])) if j else None}
+
+    def _merge_copy(self, name: str, finish: str, step) -> dict:
         p = self._synced(name)
         remote, conf = str(p.get("remote") or "").rstrip("/"), self._project_conf(p)
         if finish and (not isinstance(finish, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", finish)):
@@ -13577,15 +13595,19 @@ class App:
             return r if isinstance(r, dict) else {"ok": False, "why": ["no answer from the server"]}
         res = {}
         if not finish:
+            step("Syncing the latest changes")
             why = self._sync_settled(name)
             if why:
                 raise ApiError(409, "Nothing was changed — " + why)
+            step("Checking, moving and comparing the files")
             res = run("apply")
             if not res.get("ok"):
                 raise ApiError(409, "Not moved — " + "; ".join(res.get("why") or ["unknown error"]))
+            step("Syncing this computer")
             why = self._sync_settled(name)          # a newer file of the shared folder comes to this computer first
             if why:
                 raise ApiError(409, "The files are in the shared folder, but this computer still uses its copy — " + why)
+            step("Switching the sync to the shared folder")
             code, out = self.run_script(["move", name, "--remote", base, "--yes", "--no-wait", "--merge-server"], timeout=900)
             self.invalidate()
             if code != 0:
@@ -13594,8 +13616,10 @@ class App:
         out = {"ok": True, "remote": base, "copy": copy, "removed": False, "why": "", "to": "", "chats": 0,
                "files": res.get("files", 0), "newer": res.get("newer") or [], "backup": res.get("backup") or ""}
         try:
+            step("Syncing with the shared folder")
             out["why"] = self._sync_settled(name)
             if not out["why"]:
+                step("Moving the chats and removing the old copy")
                 fin = run("finish")
                 if fin.get("ok"):
                     out.update(removed=True, to=fin.get("to") or "", chats=fin.get("chats") or 0)
@@ -13608,7 +13632,6 @@ class App:
         return out
 
     STALE_COPY_DAYS = 30
-    _merge_lock, _merging = threading.Lock(), set()
 
     def sync_remove_copy(self, name: str, copy: str) -> dict:
         """Computers tab: put aside an old computer's own copy — nobody working there for 30 days (or ever seen),
@@ -13987,10 +14010,10 @@ class App:
                     return
                 time.sleep(0.5)
 
-    def project_files(self, project: str) -> list:
+    def project_files(self, project: str, max_age=60) -> list:
         cache = self.__dict__.setdefault("_files_cache", {})
         hit = cache.get(project)
-        if hit and time.time() - hit[0] < 60:
+        if hit and time.time() - hit[0] < max_age:
             return hit[1]
         p = next((x for x in self.projects(max_age=10) if x["name"] == project), None)
         if not p:
@@ -17379,7 +17402,7 @@ class Handler(BaseHTTPRequestHandler):
         if route == ("POST", "tasks") and len(parts) == 1:
             return app.tasks(self._body())
         if route == ("GET", "files") and len(parts) == 2:
-            return {"files": app.project_files(parts[1])}
+            return {"files": app.project_files(parts[1], 3 if query.get("fresh") else 60)}
         if parts and parts[0] == "git" and len(parts) >= 3:
             p = next((x for x in app.projects(max_age=10) if x["name"] == parts[1]), None)
             if not p:
@@ -17497,6 +17520,8 @@ class Handler(BaseHTTPRequestHandler):
             return app.git_sync(parts[1], self._body().get("on") is True)
         if route == ("GET", "sync") and len(parts) == 3 and parts[2] == "details":
             return app.sync_details(parts[1])
+        if route == ("GET", "sync") and len(parts) == 3 and parts[2] == "live":
+            return app.sync_live(parts[1])
         if route == ("GET", "sync") and len(parts) == 3 and parts[2] == "kept":
             return app.sync_kept(parts[1])
         if route == ("GET", "sync") and len(parts) == 3 and parts[2] == "computers":

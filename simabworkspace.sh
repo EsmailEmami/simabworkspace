@@ -56,6 +56,7 @@
 #    1.78.1  2026-11-28  The Claude button is now Chat: pick Claude or another AI (opencode, …) for a new chat
 #    1.78.3  2026-11-28  Tab bar: scroll wheel scrolls the strip instead of switching tabs
 #    1.78.4  2026-11-29  Files tab: Chat button (✳) opens Claude chat; file paths in chat output are clickable (opens Files tab)
+#    1.84.0  2026-11-30  Ctrl+P and Find file search like VS Code (letters in order, name:line, last files first); an open file can be closed; the Sync window is live and the one-button move shows its step
 #    1.83.0  2026-11-30  One button moves this computer's own server copy into the shared folder (checks, backup, compare, Claude chats too), then removes the copy; old copies and backups: size and Delete; why Send / Bring is off is written
 #    1.82.0  2026-11-30  Ask Claude puts the file at the caret; weak internet: switch a chat to run its commands on the server
 #    1.81.1  2026-11-29  Settings can be saved again ("invalid value for ownCopy": a value left by an older version)
@@ -440,7 +441,7 @@
 
 set -u -o pipefail
 
-VERSION="1.83.0"
+VERSION="1.84.0"
 APP="simabworkspace"
 LABEL="simabworkspace=managed"
 

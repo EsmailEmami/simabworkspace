@@ -479,6 +479,46 @@ const tests = {
     q('.icon-btn', modal)[0].click();
   },
 
+  async 'git panel: a pull that stops with conflicts opens them here, one file after another'() {
+    const file = (path, conflict) => ({ path, x: conflict ? 'U' : 'M', y: conflict ? 'U' : ' ', conflict, untracked: false });
+    const status = (a, b) => Object.assign({}, apiStatus(), { merging: true, conflicts: a + b, files: [file('a.go', !!a), file('b.go', !!b)] });
+    const realFetch = global.fetch;
+    const answer = (res) => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(res) });
+    let after = status(1, 1);
+    global.fetch = window.fetch = (url, opts) => {
+      if (url === '/api/git/cheshmeh/pull') { realFetch(url, opts); return answer({ output: 'conflicts', status: after }); }
+      if (url === '/api/git/cheshmeh/resolve') {
+        realFetch(url, opts);
+        after = JSON.parse(opts.body).path === 'a.go' ? status(0, 1) : status(0, 0);
+        return answer({ status: after });
+      }
+      if (url.startsWith('/api/git/cheshmeh/status?repo=cheshmeh-api-service')) return answer(after);
+      return realFetch(url, opts);
+    };
+    try {
+      for (const all of [false, true]) {          // the Pull button of one repository, then "Pull N repos"
+        after = status(1, 1);
+        q('.act').find((b) => b.textContent.indexOf('Git') === 0).click(); await settle();
+        const modal = q('.modal').pop();
+        const asked = (path) => calls.filter((c) => c.url.indexOf('/conflict?repo=cheshmeh-api-service') > 0 && c.url.endsWith('path=' + path)).length;
+        const a0 = asked('a.go'), b0 = asked('b.go');
+        if (all) q('.gall-pull', modal)[0].click();
+        else { after = apiStatus(); q('.grepo', modal)[0].click(); await settle(); after = status(1, 1); q('.gsync-btn', modal)[0].click(); }
+        await settle(); await settle();
+        assert.strictEqual(asked('a.go'), a0 + 1, 'the first conflict opens by itself');
+        assert.match(q('.gdhead', modal)[0].textContent, /2 conflicts left/);
+        assert.ok(!q('.toast').some((t) => /resolve them in VS Code/.test(t.textContent)));
+        q('button', modal).find((b) => b.textContent === 'All current').click();
+        q('.gmsave', modal)[0].click(); await settle();
+        assert.strictEqual(asked('b.go'), b0 + 1, 'then the next conflicted file');
+        q('button', modal).find((b) => b.textContent === 'All incoming').click();
+        q('.gmsave', modal)[0].click(); await settle();
+        assert.match(q('.gbanner', modal)[0].textContent, /commit to finish the merge/);
+        q('.icon-btn', modal)[0].click();        // a real close: no stale entry for the later tests
+      }
+    } finally { global.fetch = window.fetch = realFetch; }
+  },
+
   async 'git panel: the repository list says what each one needs; pull, push and fetch in one click'() {
     q('.act').find((b) => b.textContent.indexOf('Git') === 0).click();
     await settle();

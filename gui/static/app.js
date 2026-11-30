@@ -3318,13 +3318,13 @@
     // fetch: all at once; pull/push: one after another, so each error is clear
     function runAll(a, list) {
       list = list || repos.slice();
-      var errs = [], done = 0;
+      var errs = [], done = 0, stuck = [];
       list.forEach(function (r) { railBusy[r] = true; });
       renderRail();
       function one(r) {
         return gpost(a, null, r).then(function (d) {
           stats[r] = d.status; done++;
-          if (d.output === 'conflicts') errs.push(NAME(r) + ': conflicts');
+          if (d.output === 'conflicts') { errs.push(NAME(r) + ': conflicts — resolve them here'); stuck.push(r); }
         }).catch(function (e) { errs.push(NAME(r) + ': ' + e.message); }).then(function () {
           railBusy[r] = false;
           if (r === repo && stats[r]) apply(stats[r]); else renderRail();
@@ -3337,6 +3337,11 @@
         var verb = a === 'push' ? 'Pushed' : a === 'pull' ? 'Pulled' : 'Fetched';
         if (errs.length) toast(verb + ' ' + done + ' of ' + list.length + '\n' + errs.join('\n'), 'err', { timeout: 12000 });
         else toast(verb + ' ' + plural(done, 'repo'), 'ok');
+        // go to the first conflict, unless one is being resolved already (its picks are not saved yet)
+        var open = st && st.repo && st.files.find(function (f) { return f.path === current; });
+        if (!stuck.length || busy || (open && open.conflict)) return;
+        if (stuck.indexOf(repo) < 0) pick(stuck[0]);
+        openConflict();
       });
     }
 
@@ -3558,16 +3563,31 @@
         }).catch(function (e) { diff.replaceChildren(empty(e.message)); });
     }
 
+    // open the first conflicted file of this repository for resolving; false when there is none
+    function openConflict() {
+      var f = st && st.repo && st.files.find(function (x) { return x.conflict; });
+      if (!f) return false;
+      if (view !== 'changes') showView('changes');
+      showDiff(f);
+      return true;
+    }
+
     // Resolve a merge conflict here, like VS Code: per conflict take Current / Incoming / Both / edit.
     function mergeView(f) {
       var vsBtn = h('button', { class: 'btn sm', title: 'Opens the copy git runs on — ' + (st.where === 'local' ? 'this machine' : 'the server'), onclick: function () { openEditor(p, st.where === 'local' ? 'local' : 'server'); } }, 'Open in VS Code');
       function takeSide(side) {
         setBusy(true, 'Resolving');
         gpost('resolve', { path: f.path, side: side }).then(function (d) {
-          setBusy(false); apply(d.status); toast('Resolved ' + f.path.split('/').pop(), 'ok');
-          var nf = st.files.find(function (x) { return x.path === f.path; });
-          if (nf) showDiff(nf);
+          resolved(d.status);
         }).catch(function (e) { setBusy(false); showErr(e); });
+      }
+      // then the next conflicted file, or this one's result when it was the last
+      function resolved(newSt) {
+        var here = current === f.path;      // another file was opened meanwhile: leave it alone
+        setBusy(false); apply(newSt); toast('Resolved ' + f.path.split('/').pop(), 'ok');
+        if (!here || openConflict()) return;
+        var nf = st.files.find(function (x) { return x.path === f.path; });
+        if (nf) showDiff(nf);
       }
       var sideBtns = function () {
         return [h('button', { class: 'btn sm', disabled: busy, title: 'Keep the whole file as it is on ' + (st.branch || 'HEAD') + ' (git checkout --ours)', onclick: function () { takeSide('ours'); } }, 'Take current file'),
@@ -3588,9 +3608,7 @@
         function saveIt() {
           setBusy(true, 'Resolving');
           gpost('resolve', { path: f.path, text: mergeText(segs) }).then(function (r) {
-            setBusy(false); apply(r.status); toast('Resolved ' + f.path.split('/').pop(), 'ok');
-            var nf = st.files.find(function (x) { return x.path === f.path; });
-            if (nf && current === f.path) showDiff(nf);
+            resolved(r.status);
           }).catch(function (e) { setBusy(false); showErr(e); });
         }
         function all(c) { blocks.forEach(function (b) { b.choice = c; b.edit = null; }); render(); }
@@ -3726,7 +3744,8 @@
           if (r === repo) { busy = false; working = ''; apply(d.status); }
           if (d.output === 'conflicts') {
             setBusy(false);
-            toast('Pull stopped with conflicts — resolve them in VS Code', 'err', { timeout: 9000 });
+            toast('Pull stopped with conflicts — resolve them here, then commit', 'err', { timeout: 9000 });
+            if (r === repo) openConflict();
             return;
           }
           next(i + 1);

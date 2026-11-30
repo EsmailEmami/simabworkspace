@@ -58,7 +58,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.82.0"
+VERSION = "1.83.0"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -2884,7 +2884,7 @@ except (OSError, subprocess.SubprocessError) as e:
 # argv: [base server folder]. The shared folder and every computer's own copy <base>@<computer>, each with
 # the state of its git repos (up to 4 deep): branch, commit, uncommitted files, ahead / behind its upstream.
 COPIES_PY = r"""
-import glob, json, os, subprocess, sys
+import glob, json, os, re, subprocess, sys
 base = os.path.expanduser(sys.argv[1]).rstrip("/")
 def repos(top):
     out = []
@@ -2903,7 +2903,8 @@ def git(d, *a):
     return r.stdout.strip() if r.returncode == 0 else None
 out = []
 for f in [base] + sorted(x for x in glob.glob(glob.escape(base) + "@*") if os.path.isdir(x)):
-    rec = {"folder": f, "copy": f.rsplit("@", 1)[1] if f != base else "", "exists": os.path.isdir(f), "repos": []}
+    rec = {"folder": f, "copy": f.rsplit("@", 1)[1] if f != base else "", "exists": os.path.isdir(f), "repos": [],
+           "merged": os.path.exists(os.path.join(os.path.expanduser("~/.cache/simabworkspace/merged-copies"), re.sub(r"[^A-Za-z0-9]", "-", os.path.realpath(f)) + ".json"))}
     for r in repos(f) if rec["exists"] else []:
         d = os.path.join(f, r)
         head = (git(d, "log", "-1", "--format=%H%x1f%s%x1f%ct") or "").split("\x1f")
@@ -3050,11 +3051,400 @@ elif op == "trash":
     os.makedirs(dest, exist_ok=True)
     to = os.path.join(dest, os.path.basename(copy) + "-" + time.strftime("%Y%m%d-%H%M%S"))
     shutil.move(copy, to)
+    with open(to + ".from", "w") as fh:
+        fh.write(os.path.realpath(base))
     print(json.dumps({"ok": True, "to": to}))
 elif op == "remove":
     if os.path.isdir(copy) and copy.rstrip("/") != base.rstrip("/"):
         shutil.rmtree(copy, ignore_errors=True)
     print(json.dumps({"ok": True}))
+"""
+
+
+# argv: [apply|finish, base, copy, Not synced patterns as JSON]. One button: a computer's own copy goes back into
+# the shared folder. No commit and no push: the .git folders and the files as they are (also uncommitted) go over.
+#   apply : checks everything first (nothing written), then writes with a journal: every file replaced or removed
+#           is kept in ~/.cache/simabworkspace/merge-backups, any error puts all of it back. Compares at the end
+#           and leaves a marker in merged-copies/. Not synced paths (docker/data…) are never touched.
+#           Files outside git that differ: the newer one, in BOTH folders (equal sides = no Mutagen conflict).
+#   finish: only with that marker, after the sync has switched: Claude's chats go over, the copy is put aside.
+MERGE_COPY_PY = r"""
+import filecmp, fnmatch, hashlib, json, os, re, shutil, stat, subprocess, sys, time
+op = sys.argv[1]
+base, copy = [os.path.realpath(os.path.expanduser(x)) for x in sys.argv[2:4]]
+PATS = [p for p in json.loads(sys.argv[4]) if p] + ["node_modules", "/docker/data"]
+HARD = ["node_modules", "/docker/data"]
+cache = os.path.expanduser("~/.cache/simabworkspace")
+marker = os.path.join(cache, "merged-copies", re.sub(r"[^A-Za-z0-9]", "-", copy) + ".json")
+def done(**kw):
+    print(json.dumps(kw)); sys.exit()
+def no(why):
+    done(ok=False, why=why[:12])
+if base == copy or not copy.startswith(base + "@") or not os.path.isdir(base) or not os.path.isdir(copy):
+    no(["the shared folder or the copy is not on the server"])
+def ignored(rel, isdir, pats=PATS):
+    hit = False
+    for p in pats:                                   # as Mutagen: the last pattern that matches decides
+        neg = p.startswith("!")
+        q = p[1:] if neg else p
+        if q.endswith("/"):
+            if not isdir:
+                continue
+            q = q[:-1]
+        if "/" in q:
+            q = q.lstrip("/")
+            m = fnmatch.fnmatchcase(rel, q) or (q.startswith("**/") and fnmatch.fnmatchcase(rel, q[3:]))
+        else:
+            m = fnmatch.fnmatchcase(os.path.basename(rel), q)
+        if m:
+            hit = not neg
+    return hit
+def under(rel, pats):
+    parts = rel.split("/")
+    return any(ignored("/".join(parts[:i]), i < len(parts), pats) for i in range(1, len(parts) + 1))
+def scan(top):
+    files, repos, odd, unread = set(), [], [], []
+    def bad(e):
+        unread.append(os.path.relpath(e.filename, top))
+    for d, subs, names in os.walk(top, onerror=bad):
+        rd = os.path.relpath(d, top)
+        pre = "" if rd == "." else rd + "/"
+        if ".git" in subs:
+            repos.append(rd)
+        if ".git" in names:
+            odd.append(rd)
+        keep = []
+        for n in subs:
+            if n == ".git" or ignored(pre + n, True):
+                continue
+            if os.path.islink(os.path.join(d, n)):
+                files.add(pre + n)
+            else:
+                keep.append(n)
+        subs[:] = keep
+        for n in names:
+            full = os.path.join(d, n)
+            if n == ".git" or ignored(pre + n, False):
+                continue
+            m = os.lstat(full).st_mode
+            if stat.S_ISLNK(m) or stat.S_ISREG(m):
+                if stat.S_ISREG(m) and not os.access(full, os.R_OK):
+                    unread.append(pre + n)
+                else:
+                    files.add(pre + n)
+    return files, repos, odd, unread
+ENV = dict(os.environ, GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0")
+def git(d, *a):
+    r = subprocess.run(["git", "-C", d] + list(a), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=300, env=ENV)
+    return r.stdout.decode("utf-8", "surrogateescape") if r.returncode == 0 else None
+def same(a, b):
+    if not (os.path.lexists(a) and os.path.lexists(b)):
+        return False
+    if os.path.islink(a) or os.path.islink(b):
+        return os.path.islink(a) and os.path.islink(b) and os.readlink(a) == os.readlink(b)
+    if not (os.path.isfile(a) and os.path.isfile(b)):
+        return False
+    if (os.stat(a).st_mode & 0o100) != (os.stat(b).st_mode & 0o100):
+        return False
+    return filecmp.cmp(a, b, shallow=False)
+def busy():
+    out = {}
+    for pid in os.listdir("/proc") if os.path.isdir("/proc") else []:
+        if not pid.isdigit() or int(pid) == os.getpid():
+            continue
+        try:
+            cwd = os.readlink("/proc/" + pid + "/cwd")
+            if cwd == copy or cwd.startswith(copy + "/"):
+                n = open("/proc/" + pid + "/comm").read().strip()
+                out[n] = out.get(n, 0) + 1
+        except OSError:
+            pass
+    why = []
+    if out:
+        why.append("still running in your copy: " + ", ".join(n + (" ×" + str(c) if c > 1 else "") for n, c in sorted(out.items()))
+                   + " — close those chats, terminals and run commands first")
+    try:
+        ids = subprocess.run(["docker", "ps", "-q"], capture_output=True, text=True, timeout=20).stdout.split()
+        for c in json.loads(subprocess.run(["docker", "inspect"] + ids, capture_output=True, text=True, timeout=30).stdout) if ids else []:
+            if any((m.get("Source") or "") == copy or (m.get("Source") or "").startswith(copy + "/") for m in c.get("Mounts") or []):
+                why.append("container " + c["Name"].lstrip("/") + " uses your copy — stop it first")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return why
+def label(r):
+    return os.path.basename(base) if r == "." else r
+def digest(f):
+    if os.path.islink(f):
+        return "link " + os.readlink(f)
+    return hashlib.sha256(open(f, "rb").read()).hexdigest() if os.path.isfile(f) else ""
+def dirty(d):                                        # tracked files that differ from the last commit; None = git failed
+    out = git(d, "status", "--porcelain", "--untracked-files=no", "--no-renames", "-z")
+    return None if out is None else [x[3:] for x in out.split("\0") if x]
+why = busy()
+
+if op == "finish":
+    try:
+        mk = json.load(open(marker))
+    except (OSError, ValueError):
+        no(["this copy was not moved to the shared folder yet"])
+    for r, head in mk["heads"].items():
+        if git(os.path.join(copy, r), "rev-parse", "HEAD") != head:
+            why.append(label(r) + ": a new commit in the copy after the move")
+    files, _, _, unread = scan(copy)
+    for rel in sorted(files):
+        c = os.path.join(copy, rel)
+        if os.lstat(c).st_ctime >= mk["at"] and not same(c, os.path.join(base, rel)):
+            why.append("changed in the copy after the move: " + rel)
+    if unread:
+        why.append("cannot read in the copy: " + ", ".join(unread[:3]))
+    if why:
+        no(why)
+    # Claude's chats and notes are kept per folder name: without this they are gone from the lists
+    P, chats = os.path.expanduser("~/.claude/projects"), 0
+    for r in sorted(set(["."] + list(mk["heads"]))):
+        src, dst = [os.path.join(P, re.sub(r"[^A-Za-z0-9]", "-", os.path.normpath(os.path.join(t, r)))) for t in (copy, base)]
+        for d, _, names in os.walk(src):
+            for n in names:
+                a = os.path.join(d, n)
+                b = os.path.join(dst, os.path.relpath(a, src))
+                if os.path.exists(b):
+                    if filecmp.cmp(a, b, shallow=False):
+                        continue
+                    if n.endswith(".jsonl"):         # only the same chat, gone on longer; else both stay where they are
+                        with open(a, "rb") as fa, open(b, "rb") as fb:
+                            if os.path.getsize(a) <= os.path.getsize(b) or fa.read(os.path.getsize(b)) != fb.read():
+                                continue
+                    elif os.path.getmtime(a) <= os.path.getmtime(b):
+                        continue
+                    keep = os.path.join(mk["backup"], "claude", os.path.relpath(b, P))
+                    os.makedirs(os.path.dirname(keep), exist_ok=True)
+                    shutil.copy2(b, keep)
+                os.makedirs(os.path.dirname(b), exist_ok=True)
+                shutil.copy2(a, b)
+                chats += n.endswith(".jsonl") and os.path.dirname(a) == src
+    dest = os.path.join(cache, "removed-copies")
+    os.makedirs(dest, exist_ok=True)
+    to = os.path.join(dest, os.path.basename(copy) + "-" + time.strftime("%Y%m%d-%H%M%S"))
+    try:
+        os.rename(copy, to)                          # never a half-done copy + delete
+    except OSError as e:
+        no(["could not put the copy aside: " + str(e)[:200]])
+    with open(to + ".from", "w") as fh:
+        fh.write(base)
+    os.remove(marker)
+    done(ok=True, to=to, chats=chats)
+
+# ---- apply: check first
+at = time.time()
+try:
+    before = json.load(open(marker)).get("dirty") or {}   # an earlier try brought these: not someone else's work
+except (OSError, ValueError):
+    before = {}
+cf, cr, codd, cun = scan(copy)
+bf, br, bodd, bun = scan(base)
+for r in sorted(set(codd + bodd)):
+    why.append(label(r) + ": a git submodule or worktree — move it by hand")
+if cun:
+    why.append("cannot read in your copy: " + ", ".join(cun[:3]))
+for r in br:
+    if r not in cr and os.path.isdir(os.path.join(copy, r)):
+        why.append(label(r) + ": a git repository only in the shared folder")
+def tracked(d):
+    return [x for x in (git(d, "ls-files", "-z") or "").split("\0") if x]
+take, gone, heads = set(), set(), {}
+def prefix(r):
+    return "" if r == "." else r + "/"
+for r in cr:
+    c, b = os.path.join(copy, r), os.path.join(base, r)
+    for side, d in (("your copy", c), ("the shared folder", b)):
+        g = os.path.join(d, ".git")
+        if os.path.isdir(g):
+            if any(os.path.exists(os.path.join(g, x)) for x in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "index.lock")):
+                why.append(label(r) + ": a merge, rebase or other git command is not finished in " + side)
+            if os.path.isdir(os.path.join(g, "worktrees")) and os.listdir(os.path.join(g, "worktrees")):
+                why.append(label(r) + ": has git worktrees in " + side + " — remove them first")
+    head = git(c, "rev-parse", "HEAD")
+    if git(c, "status", "--porcelain", "--untracked-files=no") is None:
+        why.append(label(r) + ": git cannot read your copy"); continue
+    heads[r] = head
+    take.update(prefix(r) + x for x in tracked(c))
+    if r not in br:
+        continue
+    st = dirty(b)
+    if st is None:
+        why.append(label(r) + ": git cannot read the shared folder"); continue
+    if any(os.path.lexists(os.path.join(x, f)) for f in st for x in (b, c) if not same(os.path.join(c, f), os.path.join(b, f))
+           and before.get(prefix(r) + f) != digest(os.path.join(b, f))):
+        why.append(label(r) + ": files not committed in the shared folder — commit them there first")
+    bh = git(b, "rev-parse", "HEAD")
+    if bh and (not head or git(c, "merge-base", "--is-ancestor", bh.strip(), "HEAD") is None):
+        why.append(label(r) + ": the shared folder has commits you do not have — use Bring first")
+    refs = (git(b, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/tags") or "").split("\n")
+    for ref, sha in [x.split(" ") for x in refs if x]:
+        left = git(c, "rev-list", "-1", sha, "--not", "--all", *(["HEAD"] if head else []))
+        if left is None or left.strip():
+            why.append(label(r) + ": " + ref.split("/", 2)[2] + " in the shared folder has commits you do not have")
+    mine = set((git(c, "stash", "list", "--format=%H") or "").split())
+    if set((git(b, "stash", "list", "--format=%H") or "").split()) - mine:
+        why.append(label(r) + ": the shared folder has a git stash you do not have")
+    gone.update(prefix(r) + x for x in tracked(b))
+gone = {x for x in gone if x in bf and not os.path.lexists(os.path.join(copy, x))}
+# a tracked file under a Not synced pattern is part of the commit: goes over too (never docker/data, node_modules)
+extra = {x for x in take - cf if not under(x, HARD) and (os.path.islink(os.path.join(copy, x)) or os.path.isfile(os.path.join(copy, x)))}
+put, back = [], []                                   # copy → shared folder, shared folder → copy
+for rel in sorted(cf | extra):
+    a, b = os.path.join(copy, rel), os.path.join(base, rel)
+    parent = base
+    for part in rel.split("/")[:-1]:
+        parent = os.path.join(parent, part)
+        if os.path.islink(parent):
+            why.append(os.path.relpath(parent, base) + ": a link in the shared folder, a folder in your copy"); break
+    if os.path.isfile(b) and not os.path.islink(b) and not os.access(b, os.R_OK):
+        why.append("cannot read in the shared folder: " + rel)
+    elif same(a, b):
+        continue
+    elif rel not in take and os.path.lexists(b) and (os.path.isfile(b) or os.path.islink(b)) and os.lstat(b).st_mtime > os.lstat(a).st_mtime:
+        back.append(rel)
+    else:
+        put.append(rel)
+if why:
+    no(list(dict.fromkeys(why)))
+
+# ---- write, with a journal
+backup = os.path.join(cache, "merge-backups", os.path.basename(copy) + "-" + time.strftime("%Y%m%d-%H%M%S"))
+os.makedirs(backup)
+with open(backup + ".from", "w") as fh:
+    fh.write(base)
+journal = []
+def save(side, top, rel):
+    dst = os.path.join(top, rel)
+    keep = None
+    if os.path.isdir(dst) and not os.path.islink(dst) and rel.split("/")[-1] != ".git":
+        os.rmdir(dst)                                # only an empty folder can make room for a file
+    elif os.path.lexists(dst):
+        keep = os.path.join(backup, side, rel)
+        os.makedirs(os.path.dirname(keep), exist_ok=True)
+        shutil.move(dst, keep)
+    journal.append((dst, keep))
+    return dst
+def write(side, top, rel, src):
+    os.makedirs(os.path.dirname(os.path.join(top, rel)), exist_ok=True)
+    shutil.copy2(src, save(side, top, rel), follow_symlinks=False)
+try:
+    for rel in sorted(gone):
+        d = os.path.dirname(save("shared", base, rel))
+        while d != base and not os.listdir(d):
+            os.rmdir(d)
+            d = os.path.dirname(d)
+    for rel in back:
+        write("copy", copy, rel, os.path.join(base, rel))
+    for rel in put:
+        write("shared", base, rel, os.path.join(copy, rel))
+    for r in cr:
+        rel = prefix(r) + ".git"
+        new = os.path.join(backup, "new-git")
+        shutil.copytree(os.path.join(copy, rel), new, symlinks=True)
+        os.makedirs(os.path.join(base, r), exist_ok=True)
+        shutil.move(new, save("shared", base, rel))
+    # ---- compare everything again, from the disk
+    for rel in sorted(scan(copy)[0] | extra):
+        if not same(os.path.join(copy, rel), os.path.join(base, rel)):
+            raise RuntimeError("not the same after the move: " + rel)
+    for r, head in heads.items():
+        b = os.path.join(base, r)
+        if git(b, "rev-parse", "HEAD") != head or (head and git(b, "rev-list", "--objects", "--quiet", "--all", "HEAD") is None):
+            raise RuntimeError("git is not complete after the move: " + label(r))
+    left = {prefix(r) + f: digest(os.path.join(base, r, f)) for r in cr for f in dirty(os.path.join(base, r)) or []}
+    os.makedirs(os.path.dirname(marker), exist_ok=True)
+    with open(marker, "w") as fh:
+        json.dump({"dirty": left, "base": base, "copy": copy, "at": at, "heads": heads, "backup": backup}, fh)
+except Exception as e:
+    lost = []
+    for dst, keep in reversed(journal):
+        try:
+            if os.path.isdir(dst) and not os.path.islink(dst):
+                shutil.rmtree(dst)
+            elif os.path.lexists(dst):
+                os.remove(dst)
+            if keep:
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                shutil.move(keep, dst)
+        except OSError:
+            lost.append(dst)
+    no([str(e)[:300], ("could NOT put back " + ", ".join(lost[:3]) + " — kept in " + backup) if lost else "everything was put back as it was"])
+done(ok=True, files=len(put), newer=back, removed=len(gone), repos=len(cr), backup=backup)
+"""
+
+
+# argv: [list|delete, base server folder, kind, name]. What "remove copy" and the one-button move left in
+# ~/.cache/simabworkspace: removed-copies/ and merge-backups/ <folder>@<computer>-<date>. `<name>.from` next to
+# it is the shared folder it came from (two projects can have the same folder name; older ones have none).
+KEPT_PY = r"""
+import glob, json, os, re, shutil, stat, subprocess, sys
+op, base = sys.argv[1], os.path.realpath(os.path.expanduser(sys.argv[2]))
+cache = os.path.realpath(os.path.expanduser("~/.cache/simabworkspace"))
+KINDS = {"copy": "removed-copies", "backup": "merge-backups"}
+NAME = re.compile(re.escape(os.path.basename(base)) + r"@[a-z0-9][a-z0-9-]{0,39}-[0-9]{8}-[0-9]{6}")
+def mine(kind, name):
+    d = os.path.join(cache, KINDS[kind])
+    full = os.path.join(d, name)
+    if not NAME.fullmatch(name) or os.path.realpath(full) != full or not os.path.isdir(full):
+        return ""
+    try:
+        return full if open(full + ".from").read().strip() == base else ""
+    except OSError:
+        return full
+def needed():                                        # backups of a move that is not finished yet
+    out = set()
+    for f in glob.glob(os.path.join(glob.escape(os.path.join(cache, "merged-copies")), "*.json")):
+        try:
+            mk = json.load(open(f))
+            if os.path.isdir(mk["copy"]):
+                out.add(os.path.realpath(mk["backup"]))
+        except (OSError, ValueError, KeyError):
+            pass
+    return out
+if op == "list":
+    out, keep = [], needed()
+    for kind, sub in KINDS.items():
+        d = os.path.join(cache, sub)
+        for name in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+            full = mine(kind, name)
+            if not full:
+                continue
+            try:
+                size = int(subprocess.run(["du", "-sk", full], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=25).stdout.split()[0]) * 1024
+            except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+                size = None
+            out.append({"kind": kind, "name": name, "path": full, "size": size, "needed": full in keep})
+    out.sort(key=lambda x: x["name"][-15:], reverse=True)
+    print(json.dumps({"items": out})); sys.exit()
+full = mine(sys.argv[3], sys.argv[4]) if sys.argv[3] in KINDS else ""
+if not full:
+    print(json.dumps({"error": "not found"})); sys.exit()
+if full in needed():
+    print(json.dumps({"error": "the move is not finished yet: this backup is still needed"})); sys.exit()
+for pid in os.listdir("/proc") if os.path.isdir("/proc") else []:
+    try:
+        if pid.isdigit() and (os.readlink("/proc/" + pid + "/cwd") + "/").startswith(full + "/"):
+            print(json.dumps({"error": open("/proc/" + pid + "/comm").read().strip() + " is still running in it"})); sys.exit()
+    except OSError:
+        pass
+for d, subs, _ in os.walk(full):                     # read-only folders (Go's module cache) cannot be emptied
+    for x in [d] + [os.path.join(d, n) for n in subs]:
+        try:
+            if not os.path.islink(x) and (os.lstat(x).st_mode & 0o700) != 0o700:
+                os.chmod(x, stat.S_IMODE(os.lstat(x).st_mode) | 0o700)
+        except OSError:
+            pass
+shutil.rmtree(full, ignore_errors=True)
+if os.path.lexists(full):
+    print(json.dumps({"error": "some files could not be deleted (another user owns them): " + full})); sys.exit()
+try:
+    os.remove(full + ".from")
+except OSError:
+    pass
+print(json.dumps({"ok": True}))
 """
 
 
@@ -13065,7 +13455,7 @@ class App:
                             "online": bool(d.get("at")) and now - float(d["at"]) < 180, "sync": sp.get("sync") or None,
                             "here": False})
             out.append({"folder": folder, "full": f.get("folder") or "", "copy": f.get("copy") or "",
-                        "mine": same(folder, rpath), "who": who, "repos": f.get("repos") or []})
+                        "mine": same(folder, rpath), "merged": bool(f.get("merged")), "who": who, "repos": f.get("repos") or []})
         out.sort(key=lambda r: (not r["mine"], r["copy"] == "", r["copy"]))
         return {"base": base, "fullBase": full_base, "here": rpath, "folders": out}
 
@@ -13088,7 +13478,137 @@ class App:
         self.activity.add("git-bring", name, f"{src or 'shared'} → {dst or 'shared'}: {len(ok)} of {len(res.get('repos') or [])} repos")
         return res
 
+    def _kept(self, name: str, *args) -> dict:
+        p = next((x for x in self.projects(max_age=10) if x["name"] == name), None)
+        if not p or not p.get("remote"):
+            raise ApiError(404, "project or its server folder not found")
+        rpath = p["remote"].rstrip("/")
+        r = remote_python(self._project_conf(p), KEPT_PY, [args[0], copy_base(rpath) or rpath, *args[1:]],
+                          multiplex=bool(self.store.settings.get("sshMultiplex")), timeout=600)
+        if not isinstance(r, dict) or r.get("error"):
+            raise ApiError(409, (r or {}).get("error") or "no answer from the server")
+        return r
+
+    def sync_kept(self, name: str) -> dict:
+        """Computers tab: removed copies and move backups of this project still on the server, with their size."""
+        return self._kept(name, "list")
+
+    def sync_kept_delete(self, name: str, kind: str, item: str) -> dict:
+        """Deletes one of them for good."""
+        if kind not in ("copy", "backup") or not isinstance(item, str) or not re.fullmatch(r"[^/\x00]{1,300}", item):
+            raise ApiError(400, "which one?")
+        with self._merge_lock:
+            if name in self._merging:
+                raise ApiError(409, "a move is still running")
+            self._merging.add(name)
+        try:
+            r = self._kept(name, "delete", kind, item)
+        finally:
+            with self._merge_lock:
+                self._merging.discard(name)
+        self.activity.add("kept-deleted", name, f"{item} deleted for good ({kind})")
+        return r
+
+    def _sync_settled(self, name: str, timeout=1800) -> str:
+        """Runs a full sync round and waits for it. "" = both sides are the same; else why not."""
+        exe = which("mutagen")
+        if not exe:
+            return "mutagen not found"
+        for wait in (5, 5, 0):                      # a new session may still be connecting
+            try:
+                r = subprocess.run([exe, "sync", "flush", name], capture_output=True, text=True, timeout=timeout,
+                                   stdin=subprocess.DEVNULL, env=dict(os.environ, PATH=tool_path()))
+            except (OSError, subprocess.SubprocessError):
+                return "the sync did not finish in time"
+            if r.returncode == 0:
+                break
+            time.sleep(wait)
+        if r.returncode != 0:
+            return "the sync did not finish: " + ((r.stderr or r.stdout).strip()[-200:] or "unknown error")
+        x = next((x for x in mutagen_sessions(timeout=60, fresh=True) if x.get("name") == name), None)
+        if not x:
+            return "could not read the sync state"
+        if x.get("paused"):
+            return "the sync is paused"
+        n = len(x.get("conflicts") or []) + excluded_conflicts(x)
+        if n:
+            return f"{n} sync conflict(s) — solve them in the Conflicts tab"
+        for side in ("alpha", "beta"):
+            e = x.get(side) or {}
+            if e.get("scanProblems") or e.get("transitionProblems"):
+                return "the sync could not read or write some files — see Live activity"
+        if x.get("lastError"):
+            return str(x["lastError"])[:200]
+        return "" if int(x.get("successfulCycles") or 0) > 0 else "the first sync round is not done yet"
+
+    def sync_merge_copy(self, name: str, finish: str = "") -> dict:
+        """One button: everything of this computer's own copy into the shared folder, checked, the sync switched
+        there, checked again, then the copy put aside. Stops at the first doubt; the copy stays until the end.
+        `finish`: only the last steps, for a copy that was moved but kept (a conflict, an open chat…)."""
+        with self._merge_lock:
+            if name in self._merging:
+                raise ApiError(409, "already working on it")
+            self._merging.add(name)
+        try:
+            return self._merge_copy(name, finish)
+        finally:
+            with self._merge_lock:
+                self._merging.discard(name)
+
+    def _merge_copy(self, name: str, finish: str) -> dict:
+        p = self._synced(name)
+        remote, conf = str(p.get("remote") or "").rstrip("/"), self._project_conf(p)
+        if finish and (not isinstance(finish, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", finish)):
+            raise ApiError(400, "which copy?")
+        base, copy = (remote, remote + "@" + finish) if finish else (copy_base(remote), remote)
+        if not base or (finish and copy_base(remote)):
+            raise ApiError(400, "this project already uses the shared folder" if not finish else "this computer still works in its own copy")
+        f = next((f for f in self.sync_computers(name)["folders"] if home_rel(f["folder"]) == home_rel(copy)), None)
+        if not f:
+            raise ApiError(404, "no such copy on the server")
+        other = next((w for w in f["who"] if not w.get("here") and not w.get("web") and (w.get("online") or not finish)), None)
+        if other:
+            raise ApiError(409, f"{other.get('name') or 'another computer'} also works in this copy")
+        ign = (self._session(name).get("configuration") or {}).get("ignores") or []
+
+        def run(op):
+            r = remote_python(conf, MERGE_COPY_PY, [op, base, copy, json.dumps(ign)],
+                              multiplex=bool(self.store.settings.get("sshMultiplex")), timeout=1800)
+            return r if isinstance(r, dict) else {"ok": False, "why": ["no answer from the server"]}
+        res = {}
+        if not finish:
+            why = self._sync_settled(name)
+            if why:
+                raise ApiError(409, "Nothing was changed — " + why)
+            res = run("apply")
+            if not res.get("ok"):
+                raise ApiError(409, "Not moved — " + "; ".join(res.get("why") or ["unknown error"]))
+            why = self._sync_settled(name)          # a newer file of the shared folder comes to this computer first
+            if why:
+                raise ApiError(409, "The files are in the shared folder, but this computer still uses its copy — " + why)
+            code, out = self.run_script(["move", name, "--remote", base, "--yes", "--no-wait", "--merge-server"], timeout=900)
+            self.invalidate()
+            if code != 0:
+                raise ApiError(409, "The files are in the shared folder, but the sync did not switch — " + self.script_error(out))
+            self.activity.add("shared-folder", name, "shared folder " + base + " (everything moved from " + copy + ")")
+        out = {"ok": True, "remote": base, "copy": copy, "removed": False, "why": "", "to": "", "chats": 0,
+               "files": res.get("files", 0), "newer": res.get("newer") or [], "backup": res.get("backup") or ""}
+        try:
+            out["why"] = self._sync_settled(name)
+            if not out["why"]:
+                fin = run("finish")
+                if fin.get("ok"):
+                    out.update(removed=True, to=fin.get("to") or "", chats=fin.get("chats") or 0)
+                    self.activity.add("own-copy-removed", name, f"{copy} put aside in {out['to']}")
+                else:
+                    out["why"] = "; ".join(fin.get("why") or ["unknown error"])
+        except ApiError as e:                       # already switched: say so, the copy is still there
+            out["why"] = e.message
+        self.invalidate()
+        return out
+
     STALE_COPY_DAYS = 30
+    _merge_lock, _merging = threading.Lock(), set()
 
     def sync_remove_copy(self, name: str, copy: str) -> dict:
         """Computers tab: put aside an old computer's own copy — nobody working there for 30 days (or ever seen),
@@ -16977,6 +17497,8 @@ class Handler(BaseHTTPRequestHandler):
             return app.git_sync(parts[1], self._body().get("on") is True)
         if route == ("GET", "sync") and len(parts) == 3 and parts[2] == "details":
             return app.sync_details(parts[1])
+        if route == ("GET", "sync") and len(parts) == 3 and parts[2] == "kept":
+            return app.sync_kept(parts[1])
         if route == ("GET", "sync") and len(parts) == 3 and parts[2] == "computers":
             return app.sync_computers(parts[1])
         if route == ("GET", "sync") and len(parts) == 3 and parts[2] == "activity":
@@ -17009,6 +17531,11 @@ class Handler(BaseHTTPRequestHandler):
             return app.move_project(parts[1], b.get("local"), b.get("remote"))
         if route == ("POST", "sync") and len(parts) == 3 and parts[2] == "remove-copy":
             return app.sync_remove_copy(parts[1], self._body().get("copy"))
+        if route == ("POST", "sync") and len(parts) == 3 and parts[2] == "kept-delete":
+            b = self._body()
+            return app.sync_kept_delete(parts[1], b.get("kind"), b.get("name"))
+        if route == ("POST", "sync") and len(parts) == 3 and parts[2] == "merge-copy":
+            return app.sync_merge_copy(parts[1], self._body().get("finish") or "")
         if route == ("POST", "sync") and len(parts) == 3 and parts[2] == "bring":
             b = self._body()
             return app.sync_bring(parts[1], b.get("from"), b.get("to"))

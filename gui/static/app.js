@@ -5182,6 +5182,32 @@
           loadComputers(); refreshProjects();
         }).catch(function (e) { fail(e); loadComputers(); });
       }
+      // one button: my whole copy into the shared folder, checked, the sync switched, then the copy put aside.
+      // On a copy that was moved but kept (a conflict, an open chat…): only the last steps
+      function mergeBtn(f) {
+        var q = project(p.name) || p, fin = f.merged && f.copy && !f.mine && !q.copyOf;
+        if (q.source !== 'mutagen' || !fin && (f.copy || f.mine || !mineF || !mineF.copy || !q.copyOf)) return null;
+        var text = fin ? 'Finish: remove this copy' : 'Move everything to the shared folder…';
+        var b = h('button', { class: 'btn sm primary', onclick: function () {
+          confirmDlg(fin ? 'Check ' + f.folder + ' again and remove it? Its chats move too. The removed copy is kept in ~/.cache/simabworkspace/removed-copies on the server.'
+            : 'Move everything from ' + mineF.folder + ' to ' + f.folder + ' and use only that folder? Files (also not committed), git and Claude chats move; no commit or push is made. '
+              + 'It checks first and stops if something is wrong. Outside git, the newer file wins and replaced files are backed up. '
+              + 'Not synced files do not move. At the end the old copy moves to “Old copies and backups” in this tab, where you can delete it. '
+              + 'Close its chats and terminals first. Other computers on the shared folder get these changes at once.',
+          fin ? 'Remove' : 'Move').then(function (ok) {
+            if (!ok) return;
+            b.disabled = true; b.textContent = 'Working… keep the app open';
+            api('POST', 'sync/' + encodeURIComponent(p.name) + '/merge-copy', fin ? { finish: f.copy } : {}).then(function (r) {
+              if (r.removed) toast('One folder now: ' + r.remote + '. The old copy and backup are listed below: delete them when you are sure.'
+                + (r.newer.length ? '\nNewer in the shared folder, kept: ' + r.newer.slice(0, 5).join(', ') + (r.newer.length > 5 ? ' +' + (r.newer.length - 5) : '') : ''), 'ok', { timeout: 15000 });
+              else toast('This computer uses ' + r.remote + ' now, but the old copy was kept: ' + r.why
+                + '\nThen press “Finish: remove this copy”.', 'warn', { sticky: true });
+              loadComputers(); refreshProjects();
+            }).catch(function (e) { toast(e.message, 'err', { sticky: true }); loadComputers(); refreshProjects(); });
+          });
+        } }, text);
+        return h('div', { class: 'sy-acts' }, b);
+      }
       function moveBtns(f) {
         if (f.mine || !mineF || !f.repos.length) return null;
         var nm = folderName(f).replace(/^⚒ /, '');
@@ -5189,12 +5215,16 @@
         var differ = f.repos.some(function (r) { var m = mineF.repos.filter(function (x) { return x.repo === r.repo; })[0]; return r.ahead || (m && m.head !== r.head); });
         var myAhead = mineF.repos.some(function (r) { return r.ahead; });
         var dirtyThere = f.repos.some(function (r) { return r.dirty; }), dirtyHere = mineF.repos.some(function (r) { return r.dirty; });
+        var why = [];
+        if (dirtyHere) why.push('Commit the changed files here first.');
+        if (dirtyThere) why.push('Commit the changed files in ' + nm + ' first.');
+        var note = why.length ? h('div', { class: 'muted sy-why', style: 'font-size:12px' }, why.join(' ')) : null;
         if (!differ && !myAhead) return null;
         var b1 = h('button', { class: 'btn sm' + (theirsAhead ? ' primary' : ''), disabled: dirtyThere, title: dirtyThere ? nm + ' has files not committed — commit them there first'
           : 'Push ' + nm + '’s commits and pull them here (all on the server)', onclick: function () { bring(f.copy, mineF.copy, nm + '’s work is here', b1); } }, '↓ Bring ' + nm + '’s work here');
         var b2 = h('button', { class: 'btn sm', disabled: dirtyHere, title: dirtyHere ? 'Files not committed here — commit them first'
           : 'Push my commits and pull them into ' + nm + '’s copy', onclick: function () { bring(mineF.copy, f.copy, 'Your work is in ' + nm, b2); } }, '↑ Send my work to ' + nm);
-        return h('div', { class: 'sy-acts' }, b1, b2);
+        return h('div', null, h('div', { class: 'sy-acts' }, b1, b2), note);
       }
       var crowd = c.folders.filter(function (f) { return f.who.filter(function (w) { return w.online && !w.web; }).length > 1; })[0];
       var crowdNote = crowd && crowd.mine && !(project(p.name) || p).copyOf ? h('div', { class: 'sy-alert warn' },
@@ -5237,7 +5267,7 @@
               h('span', { class: 'sy-rc', dir: 'auto', title: r.head }, h('span', { class: 'mono' }, (r.head || '').slice(0, 7)), ' ', r.subject, h('span', { class: 'muted' }, r.when ? ' · ' + agoS(r.when) : '')),
               compBadges(r, m ? { head: m.head, isMine: false } : { isMine: true }));
           })) : h('div', { class: 'muted', style: 'font-size:12px' }, 'No git repository here'),
-          moveBtns(f), staleBtn(f));
+          mergeBtn(f), moveBtns(f), staleBtn(f));
       });
       var refresh = h('button', { class: 'btn sm', onclick: function () { loadComputers(); } }, 'Refresh');
       compSummary.replaceChildren(!others ? '' : h('div', { class: 'sy-alert ' + (issues.length ? 'warn' : 'ok') },
@@ -5245,9 +5275,36 @@
         h('div', { class: 'sy-acts' }, h('button', { class: 'btn sm', onclick: function () { show(CT, true); } }, 'Computers'))));
       var nb = tabBtns[CT].lastChild;
       nb.textContent = issues.length ? String(issues.length) : ''; nb.classList.toggle('hidden', !issues.length); nb.classList.add('warn');
-      return [head, crowdNote].concat(cards, [h('div', { class: 'sy-acts', style: 'justify-content:flex-end' }, refresh)]).filter(Boolean);
+      return [head, crowdNote].concat(cards, [keptBox, h('div', { class: 'sy-acts', style: 'justify-content:flex-end' }, refresh)]).filter(Boolean);
+    }
+    // removed copies and move backups still on the server: their size, and Delete (for good)
+    var keptBox = h('div');
+    function loadKept() {
+      api('GET', 'sync/' + encodeURIComponent(p.name) + '/kept').then(function (r) {
+        var items = r.items || [];
+        if (!items.length) { keptBox.replaceChildren(); return; }
+        var total = items.reduce(function (n, x) { return n + (x.size || 0); }, 0);
+        keptBox.replaceChildren(h('div', { class: 'sy-comp sy-kept' },
+          h('div', { class: 'sy-comp-h' }, h('b', null, 'Old copies and backups'), h('span', { class: 'muted' }, fmtBytes(total) + ' on the server')),
+          h('div', { class: 'sy-repos' }, items.map(function (x) {
+            var d = x.name.slice(-15), when = d.slice(0, 4) + '-' + d.slice(4, 6) + '-' + d.slice(6, 8) + ' ' + d.slice(9, 11) + ':' + d.slice(11, 13);
+            var what = x.kind === 'copy' ? 'Removed copy' : 'Backup', size = x.size == null ? 'size unknown' : fmtBytes(x.size);
+            var b = h('button', { class: 'btn sm danger', disabled: x.needed, title: x.needed ? 'The move is not finished yet: this backup is still needed' : 'Delete for good', onclick: function () {
+              confirmDlg('Delete for good? ' + x.path + ' (' + size + '). This cannot be undone.', 'Delete', true).then(function (ok) {
+                if (!ok) return;
+                b.disabled = true; b.textContent = 'Deleting…';
+                api('POST', 'sync/' + encodeURIComponent(p.name) + '/kept-delete', { kind: x.kind, name: x.name }).then(function () {
+                  toast(x.name + ' deleted', 'ok'); loadKept();
+                }).catch(function (e) { fail(e); loadKept(); });
+              });
+            } }, 'Delete…');
+            return h('div', { class: 'sy-repo' }, h('span', null, what), h('span', { class: 'muted' }, size),
+              h('span', { class: 'sy-rc mono', title: x.path }, when + ' · ' + x.path), b);
+          }))));
+      }).catch(function (e) { keptBox.replaceChildren(h('div', { class: 'add-err' }, 'Old copies and backups: ' + e.message)); });
     }
     function loadComputers() {
+      loadKept();
       panes[CT].replaceChildren(h('div', { class: 'muted' }, 'Reading every copy on the server…'));
       api('GET', 'sync/' + encodeURIComponent(p.name) + '/computers').then(function (c) {
         panes[CT].replaceChildren.apply(panes[CT], computersPane(c));

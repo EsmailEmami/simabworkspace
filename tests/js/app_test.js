@@ -47,6 +47,9 @@ const state = {
   ]
 };
 let offline = false;
+let compAnswer = null;
+let mergeAnswer = null;
+let keptItems = [];
 let guardAlert = null;          // sync guard pause shown in Sync details
 let syncPaused = false, resumeError = '';   // Sync window: a paused project, a Resume the server refuses
 let extraSessions = [];
@@ -129,7 +132,10 @@ global.fetch = (url, opts) => {
   else if (url.startsWith('/api/prereqs/')) res = { ok: true };
   else if (url.startsWith('/api/move/')) res = { ok: true };
   else if (url === '/api/sync/cheshmeh/approve') { res = { ok: true }; guardAlert = null; }
-  else if (url === '/api/sync/cheshmeh/computers') res = { base: '~/cheshmeh', here: '~/cheshmeh@laptop', folders: [
+  else if (url === '/api/sync/cheshmeh/merge-copy') res = mergeAnswer;
+  else if (url === '/api/sync/cheshmeh/kept') res = { items: keptItems };
+  else if (url === '/api/sync/cheshmeh/kept-delete') { keptItems = keptItems.filter((x) => x.name !== body.name); res = { ok: true }; }
+  else if (url === '/api/sync/cheshmeh/computers') res = compAnswer || { base: '~/cheshmeh', here: '~/cheshmeh@laptop', folders: [
     { folder: '~/cheshmeh@laptop', copy: 'laptop', mine: true, who: [{ name: 'laptop', here: true, online: true, sync: { state: 'ok', label: 'in sync', conflicts: 0 } }],
       repos: [{ repo: '.', branch: 'main', head: 'aaaaaaa1', subject: 'mine', when: 1, dirty: 0, ahead: 0, behind: 0 }] },
     { folder: '~/cheshmeh@desk', copy: 'desk', mine: false, who: [{ name: 'desk', dev: 'd2', online: false, seen: 1, sync: { state: 'ok', label: 'in sync', conflicts: 2 } }],
@@ -1100,6 +1106,8 @@ const tests = {
     assert.ok(bringBtn && bringBtn.disabled, 'desk has files not committed: cannot bring yet');
     const sendBtn = q('button', comp).find((x) => x.textContent === '↑ Send my work to desk');
     assert.ok(sendBtn && !sendBtn.disabled);
+    assert.strictEqual(q('.sy-why', comp)[0].textContent, 'Commit the changed files in desk first.');
+    assert.ok(!q('button', comp).some((x) => /^Move everything/.test(x.textContent)), 'only on the shared folder');
     sendBtn.click();
     await settle();
     assert.deepStrictEqual(calls.filter((c) => c.url === '/api/sync/cheshmeh/bring').pop().body, { from: 'laptop', to: 'desk' });
@@ -1113,6 +1121,69 @@ const tests = {
     await settle();
     const post = calls.filter((c) => c.url === '/api/move/cheshmeh').pop();
     assert.deepStrictEqual(post.body, { local: '/l/new-cheshmeh', remote: '' });
+  },
+
+  async 'Computers tab: why Send is off is written, and one button moves everything to the shared folder'() {
+    const pr = global.SW.project('cheshmeh');
+    const closeTop = () => dispatchEvent({ type: 'keydown', key: 'Escape', preventDefault() {}, stopPropagation() {} });
+    const open = async (mine, shared) => {
+      if (compAnswer) closeTop();
+      document.body.querySelector('#modal-root').replaceChildren();
+      const repo = (o) => [Object.assign({ repo: '.', branch: 'main', head: 'aaaaaaa1', subject: 's', when: 1, dirty: 0, ahead: 0, behind: 0 }, o)];
+      compAnswer = { base: '~/cheshmeh', here: '~/cheshmeh@laptop', folders: [
+        { folder: '~/cheshmeh@laptop', copy: 'laptop', mine: true, who: [{ name: 'laptop', here: true, online: true }], repos: repo(mine) },
+        { folder: '~/cheshmeh', copy: '', mine: false, who: [], repos: repo(shared) }] };
+      q('.proj-head')[0].querySelector('.icon-btn').click();
+      q('button').find((b) => b.textContent.trim().indexOf('Sync…') === 0).click();
+      await settle();
+      const comp = q('.sy-pane', q('.modal').pop())[1];
+      return { btn: (t) => q('button', comp).find((x) => x.textContent === t), why: q('.sy-why', comp).map((x) => x.textContent).join() };
+    };
+    pr.copyOf = '~/cheshmeh';
+    try {
+      const move = 'Move everything to the shared folder…';
+      let c = await open({ dirty: 3 }, { head: 'bbbbbbb2', behind: 5 });
+      assert.ok(c.btn('↑ Send my work to Shared folder').disabled);
+      assert.strictEqual(c.why, 'Commit the changed files here first.');
+      assert.ok(!c.btn(move).disabled, 'nothing to commit by hand');
+      c.btn(move).click();
+      await settle();
+      const dlg = q('.modal').pop();
+      assert.match(dlg.textContent, /no commit or push is made/);
+      assert.ok(!calls.some((x) => x.url === '/api/sync/cheshmeh/merge-copy'), 'asks first');
+      mergeAnswer = { ok: true, removed: false, why: '1 sync conflict(s)', remote: '~/cheshmeh', newer: [], to: '' };
+      q('button', dlg).find((x) => x.textContent === 'Move').click();
+      await settle();
+      assert.deepStrictEqual(calls.filter((x) => x.url === '/api/sync/cheshmeh/merge-copy').pop().body, {});
+      assert.ok(q('.toast').some((x) => /old copy was kept: 1 sync conflict/.test(x.textContent)));
+      c = await open({}, {});
+      assert.ok(c.btn(move) && !c.btn('↑ Send my work to Shared folder') && !c.why);
+      assert.strictEqual(q('.sy-kept').length, 0, 'nothing kept: nothing shown');
+      keptItems = [
+        { kind: 'copy', name: 'cheshmeh@laptop-20261130-101500', path: '/h/removed-copies/cheshmeh@laptop-20261130-101500', size: 2 * 1024 * 1024 * 1024, needed: false },
+        { kind: 'backup', name: 'cheshmeh@laptop-20261130-101000', path: '/h/merge-backups/cheshmeh@laptop-20261130-101000', size: null, needed: true }];
+      await open({}, {});
+      let box = q('.sy-kept', q('.modal').pop())[0];
+      assert.match(box.textContent, /2\.0 GB on the server/);
+      assert.match(box.textContent, /Removed copy2\.0 GB2026-11-30 10:15 · \/h\/removed-copies/);
+      assert.match(box.textContent, /Backupsize unknown/);
+      const syncWin = q('.modal').pop(), del = q('button', box);
+      assert.deepStrictEqual(del.map((x) => !!x.disabled), [false, true]);
+      del[0].click();
+      await settle();
+      assert.match(q('.modal').pop().textContent, /cannot be undone/);
+      assert.ok(!calls.some((x) => x.url === '/api/sync/cheshmeh/kept-delete'), 'asks first');
+      q('button', q('.modal').pop()).find((x) => x.textContent === 'Delete').click();
+      await settle();
+      assert.deepStrictEqual(calls.filter((x) => x.url === '/api/sync/cheshmeh/kept-delete').pop().body, { kind: 'copy', name: 'cheshmeh@laptop-20261130-101500' });
+      assert.strictEqual(q('button', q('.sy-kept', syncWin)[0]).length, 1);
+    } finally {
+      closeTop();
+      compAnswer = null;
+      keptItems = [];
+      delete pr.copyOf;
+      document.body.querySelector('#modal-root').replaceChildren();
+    }
   },
 
   async 'own server copy per computer: ⋯ menu switches, a push from the other computer shows a Pull notice'() {

@@ -441,6 +441,233 @@ class Devices(base.TmpHome):
             desk.own_copy("shop", True)
         self.assertFalse(os.path.isdir(os.path.join(self.server_home.name, "shop@desk")), "the sync could not switch: the new copy is removed")
 
+    def merge_setup(self):
+        """~/shop and ~/shop@desk (one commit more, a file not committed, one deleted, files outside git)."""
+        import subprocess
+        home = Path(self.server_home.name).resolve()
+        shop, copy = home / "shop", home / "shop@desk"
+        g = self.git_repo(str(shop / "api"))
+        (shop / "api" / "old.txt").write_text("old")
+        subprocess.run(g + ["add", "."], check=True)
+        subprocess.run(g + ["commit", "-qm", "old"], check=True)
+        (shop / "note.md").write_text("shared")
+        (shop / "mine.md").write_text("before")
+        (shop / "docker" / "data").mkdir(parents=True)
+        (shop / "docker" / "data" / "db").write_text("live")
+        subprocess.run(["cp", "-a", str(shop), str(copy)], check=True)
+        gc = ["git", "-C", str(copy / "api")] + g[3:]
+        (copy / "api" / "b.txt").write_text("b")
+        subprocess.run(gc + ["rm", "-q", "old.txt"], check=True)
+        subprocess.run(gc + ["add", "."], check=True)
+        subprocess.run(gc + ["commit", "-qm", "two"], check=True)
+        (copy / "api" / "a.txt").write_text("not committed")
+        (copy / "api" / ".env").write_text("secret")
+        (copy / "docker" / "data" / "db").write_text("other")
+        (copy / "mine.md").write_text("after")
+        (copy / "note.md").write_text("older")
+        os.utime(copy / "note.md", (1000, 1000))
+        return home, shop, copy, g, gc
+
+    def merge(self, op="apply", ign=()):
+        return self.fake(None, sw.MERGE_COPY_PY, [op, "~/shop", "~/shop@desk", json.dumps(list(ign))])
+
+    @staticmethod
+    def tree(top):
+        return {str(f.relative_to(top)): f.read_bytes() for f in sorted(Path(top).rglob("*")) if f.is_file()}
+
+    def test_merge_copy_moves_everything_then_puts_the_copy_aside(self):
+        import subprocess
+        home, shop, copy, g, gc = self.merge_setup()
+        self.assertFalse(self.merge("finish")["ok"], "never removed before it was moved")
+        r = self.merge()
+        self.assertTrue(r["ok"], r)
+        self.assertEqual((r["newer"], r["removed"]), (["note.md"], 1))
+        self.assertEqual((shop / "api" / "a.txt").read_text(), "not committed")
+        self.assertEqual((shop / "api" / ".env").read_text(), "secret")
+        self.assertFalse((shop / "api" / "old.txt").exists())
+        self.assertEqual((shop / "docker" / "data" / "db").read_text(), "live", "a database is never touched")
+        self.assertEqual((shop / "mine.md").read_text(), "after")
+        self.assertEqual((Path(r["backup"]) / "shared" / "mine.md").read_text(), "before")
+        self.assertEqual(((shop / "note.md").read_text(), (copy / "note.md").read_text()), ("shared", "shared"))
+        self.assertEqual((Path(r["backup"]) / "copy" / "note.md").read_text(), "older")
+        out = [subprocess.run(x[:3] + ["status", "--porcelain"], capture_output=True, text=True).stdout for x in (g, gc)]
+        self.assertEqual(out[0], out[1])
+        # stopped half-way, one more edit, pressed again: what the first try brought does not block it
+        (copy / "api" / "a.txt").write_text("edited again")
+        r = self.merge()
+        self.assertTrue(r["ok"], r)
+        self.assertEqual((shop / "api" / "a.txt").read_text(), "edited again")
+        # someone else's edit in the shared folder does
+        (shop / "api" / "a.txt").write_text("theirs")
+        self.assertIn("not committed in the shared folder", self.merge()["why"][0])
+        (shop / "api" / "a.txt").write_text("edited again")
+        # a late change in the copy keeps it
+        (copy / "late.txt").write_text("x")
+        r = self.merge("finish")
+        self.assertIn("late.txt", r["why"][0])
+        self.assertTrue(copy.is_dir())
+        (shop / "late.txt").write_text("x")
+        # the chats go over; a longer chat wins, another one with the same name is left alone
+        P = home / ".claude" / "projects"
+        src, dst = [P / sw.claude_project_dir(str(x)) for x in (copy, shop)]
+        for d in (src, dst):
+            (d / "memory").mkdir(parents=True)
+        (src / "new.jsonl").write_text("n")
+        (src / "long.jsonl").write_text("12")
+        (dst / "long.jsonl").write_text("1")
+        (src / "fork.jsonl").write_text("abc")
+        (dst / "fork.jsonl").write_text("x")
+        (src / "memory" / "m.md").write_text("m")
+        r = self.merge("finish")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual([(dst / x).read_text() for x in ("new.jsonl", "long.jsonl", "fork.jsonl", "memory/m.md")], ["n", "12", "x", "m"])
+        self.assertFalse(copy.exists())
+        self.assertEqual((Path(r["to"]) / "docker" / "data" / "db").read_text(), "other", "kept, not deleted")
+
+    def test_merge_copy_stops_before_it_writes_anything(self):
+        import subprocess
+        home, shop, copy, g, gc = self.merge_setup()
+
+        def refused(text):
+            a, b = self.tree(shop), self.tree(copy)
+            r = self.merge()
+            self.assertFalse(r["ok"])
+            self.assertIn(text, " ".join(r["why"]))
+            self.assertEqual((self.tree(shop), self.tree(copy)), (a, b))
+            self.assertFalse((home / ".cache" / "simabworkspace" / "merge-backups").exists())
+        (shop / "api" / "a.txt").write_text("theirs")
+        refused("not committed in the shared folder")
+        subprocess.run(g + ["stash", "-q"], check=True)
+        refused("git stash")
+        subprocess.run(g + ["stash", "drop", "-q"], check=True)
+        subprocess.run(g + ["commit", "-q", "--allow-empty", "-m", "theirs"], check=True)
+        refused("commits you do not have")
+        subprocess.run(g + ["reset", "-q", "--hard", "HEAD~1"], check=True)
+        subprocess.run(g + ["checkout", "-q", "-b", "side"], check=True)
+        subprocess.run(g + ["commit", "-q", "--allow-empty", "-m", "side"], check=True)
+        subprocess.run(g + ["checkout", "-q", "-"], check=True)
+        refused("side in the shared folder")
+        subprocess.run(g + ["branch", "-q", "-D", "side"], check=True)
+        pr = subprocess.Popen(["sleep", "60"], cwd=str(copy))
+        try:
+            refused("still running in your copy: sleep")
+        finally:
+            pr.kill()
+            pr.wait()
+        self.assertTrue(self.merge()["ok"])
+
+    def test_merge_copy_puts_everything_back_on_an_error(self):
+        home, shop, copy, g, gc = self.merge_setup()
+        (shop / "zz").mkdir()                             # a folder with files where the copy has a file
+        (shop / "zz" / "keep").write_text("k")
+        (copy / "zz").write_text("file")
+        a, b = self.tree(shop), self.tree(copy)
+        r = self.merge()
+        self.assertFalse(r["ok"])
+        self.assertIn("everything was put back as it was", r["why"])
+        self.assertEqual((self.tree(shop), self.tree(copy)), (a, b))
+        self.assertFalse(self.merge("finish")["ok"])
+        # Not synced patterns are respected, the last one that matches decides
+        self.assertTrue(self.merge(ign=["zz", "*.md", "!mine.md"])["ok"])
+        self.assertEqual(((shop / "mine.md").read_text(), (copy / "note.md").read_text()), ("after", "older"))
+
+    def test_merge_copy_flow_keeps_the_copy_until_the_sync_is_clean(self):
+        home, shop, copy, g, gc = self.merge_setup()
+        desk = self.laptop
+        desk.device_name = lambda: "desk"
+        p = {"name": "shop", "remote": "~/shop@desk", "source": "mutagen"}
+        desk._synced = lambda name: p
+        desk.projects = lambda max_age=3.0: [p]
+        desk._session = lambda name: {"configuration": {"ignores": []}}
+        runs, answers = [], ["2 conflicts"]
+        desk._sync_settled = lambda name, timeout=0: answers.pop(0)
+
+        def script(argv, **kw):
+            runs.append(argv)
+            p["remote"] = "~/shop"
+            return 0, ""
+        desk.run_script = script
+        with self.assertRaises(sw.ApiError) as e:
+            desk.sync_merge_copy("shop")
+        self.assertIn("Nothing was changed", e.exception.message)
+        self.assertEqual((runs, (shop / "mine.md").read_text()), ([], "before"))
+        answers[:] = ["", "the sync is paused"]          # not switched before this computer has everything
+        with self.assertRaises(sw.ApiError):
+            desk.sync_merge_copy("shop")
+        self.assertEqual(runs, [])
+        answers[:] = ["", "", "1 sync conflict(s)"]      # switched, but not clean: the copy stays
+        r = desk.sync_merge_copy("shop")
+        self.assertEqual((r["removed"], r["why"]), (False, "1 sync conflict(s)"))
+        self.assertEqual(runs, [["move", "shop", "--remote", "~/shop", "--yes", "--no-wait", "--merge-server"]])
+        self.assertTrue(copy.is_dir())
+        left = next(f for f in desk.sync_computers("shop")["folders"] if f["copy"] == "desk")
+        self.assertTrue(left["merged"] and not left["mine"])
+        with self.assertRaises(sw.ApiError):
+            desk.sync_merge_copy("shop", "../x")
+        answers[:] = [""]
+        r = desk.sync_merge_copy("shop", "desk")
+        self.assertTrue(r["removed"], r)
+        self.assertFalse(copy.exists())
+        self.assertEqual(desk._merging, set())
+
+    def test_kept_copies_and_backups_are_listed_and_deleted(self):
+        import subprocess
+        home, shop, copy, g, gc = self.merge_setup()
+        self.assertEqual(self.laptop.sync_kept("shop")["items"], [])
+        self.assertTrue(self.merge()["ok"])
+        items = self.laptop.sync_kept("shop")["items"]
+        self.assertEqual([(x["kind"], x["needed"]) for x in items], [("backup", True)])
+        with self.assertRaises(sw.ApiError) as e:
+            self.laptop.sync_kept_delete("shop", "backup", items[0]["name"])
+        self.assertIn("still needed", e.exception.message)
+        self.assertTrue(self.merge("finish")["ok"])
+        cache = home / ".cache" / "simabworkspace"
+        removed = cache / "removed-copies"
+        items = {x["kind"]: x for x in self.laptop.sync_kept("shop")["items"]}
+        self.assertEqual((set(items), [x["needed"] for x in items.values()]), ({"copy", "backup"}, [False, False]))
+        self.assertGreater(items["copy"]["size"], 0)
+        # not listed, never deleted: another project, one with the same folder name somewhere else, a link
+        names = ["shopping@desk-20260101-000000", "shop@pc-20260101-000000", "shop@link-20260101-000000"]
+        for n in names[:2]:
+            (removed / n).mkdir()
+        (removed / (names[1] + ".from")).write_text("/other/shop")
+        (removed / names[2]).symlink_to(shop)
+        self.assertEqual(len(self.laptop.sync_kept("shop")["items"]), 2)
+        for kind, n in [("copy", x) for x in names] + [("copy", ".."), ("copy", "../../../shop"), ("x", items["copy"]["name"]), ("copy", None)]:
+            with self.assertRaises(sw.ApiError):
+                self.laptop.sync_kept_delete("shop", kind, n)
+        self.assertTrue(all((removed / n).exists() for n in names))
+        # something runs in it: refused; then gone for good, read-only folders too; the project is untouched
+        full = Path(items["copy"]["path"])
+        pr = subprocess.Popen(["sleep", "60"], cwd=str(full))
+        try:
+            with self.assertRaises(sw.ApiError) as e:
+                self.laptop.sync_kept_delete("shop", "copy", full.name)
+            self.assertIn("sleep is still running", e.exception.message)
+        finally:
+            pr.kill()
+            pr.wait()
+        (full / "mod").mkdir()
+        (full / "mod" / "f").write_text("x")
+        (full / "mod").chmod(0o555)
+        (full / "out").symlink_to(shop)
+        before = self.tree(shop)
+        for kind, x in items.items():
+            self.assertEqual(self.laptop.sync_kept_delete("shop", kind, x["name"]), {"ok": True})
+            self.assertFalse(Path(x["path"]).exists() or Path(x["path"] + ".from").exists())
+        self.assertEqual(self.laptop.sync_kept("shop")["items"], [])
+        self.assertEqual(self.tree(shop), before)
+
+    def test_sync_settled_says_why_not(self):
+        s = {"name": "shop", "successfulCycles": 1}
+        ok = mock.Mock(returncode=0, stdout="", stderr="")
+        with mock.patch.object(sw, "which", return_value="mutagen"), mock.patch.object(sw.subprocess, "run", return_value=ok):
+            for extra, text in (({}, ""), ({"paused": True}, "paused"), ({"conflicts": [{}], "excludedConflicts": 2}, "3 sync conflict"),
+                                ({"beta": {"scanProblems": [{}]}}, "could not read"), ({"successfulCycles": 0}, "first sync round")):
+                sw.mutagen_sessions.return_value = [dict(s, **extra)]
+                got = self.laptop._sync_settled("shop")
+                self.assertTrue(got == text if not text else text in got, got)
+
     def test_web_lists_a_computers_own_copy_and_opens_its_chats_there(self):
         self.share("lap", "laptop", [{"name": "shop", "remote": "~/shop", "here": True}])
         self.share("desk", "desk", [{"name": "shop", "remote": "~/shop@desk", "here": True}],

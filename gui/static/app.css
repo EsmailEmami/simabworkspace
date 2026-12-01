@@ -737,7 +737,7 @@ body.work-mode .rail { display: none; }
 body.compact .rail { display: none; }
 body.compact.side-open .rail { display: flex; position: fixed; z-index: 46; left: 0; top: 0; bottom: 0; width: 54px;
   padding: calc(8px + env(safe-area-inset-top)) 0 calc(8px + env(safe-area-inset-bottom)); overflow-y: auto; background: var(--bg); }
-body.compact.side-open #sidebar { left: 54px; width: min(330px, calc(92vw - 54px)); }
+body.compact.side-open #sidebar { left: 54px; width: min(400px, calc(100vw - 54px)); }
 .act .gb.dk { margin-left: 4px; }
 
 /* sidebar Files panel */
@@ -1539,3 +1539,30 @@ body.compact .snd-name { flex-basis: 140px; }
 .ag-btns { margin-left: auto; display: flex; gap: 6px; }
 .ag-more { margin-top: 5px; font-size: 12px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .ag-more .add-err { margin-top: 0; flex: 1 1 100%; }
+
+/* phone: the project list in the drawer. The name and ⋯ have the first line, the marks go under the name.
+   Kept at the end of the file: it must win over the desktop and body.touch rules. */
+body.compact .side-head { padding: 6px 6px 4px 12px; }
+body.compact .side-head .icon-btn { flex: none; width: 40px; height: 40px; font-size: 18px; }
+body.compact #proj-filter { height: 38px; font-size: 14px; border-radius: 8px; }
+body.compact #projects, body.compact #projects.grouped .pg-list { overscroll-behavior: contain; }
+body.compact #projects.grouped .pg-strip, body.compact .pg-tab { width: 34px; }
+body.compact .pg-tab { min-height: 40px; }
+body.compact .proj-head { flex-wrap: wrap; gap: 0 8px; align-content: center; min-height: 44px; padding: 4px 4px 4px 8px; }
+/* starts the second line, so the marks line up with the name (no height when there are none) */
+body.compact .proj-head::before { content: ''; order: 3; flex: none; width: 7px; }
+body.compact .proj-head .proj-name { order: 1; flex: 1 0 calc(100% - 64px); width: 0; font-size: 14px; line-height: 22px; }
+body.compact .proj-head > .icon-btn { order: 2; flex: none; width: 36px; height: 36px; font-size: 16px; }
+body.compact .proj-head > :is(.gb, .gbs) { order: 3; margin: 0 0 4px; max-width: calc(100% - 24px); }
+body.compact .proj-head > .gb { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+body.compact .proj-head .gb { font-size: 11px; line-height: 18px; padding: 0 6px; }
+body.compact .proj-body { padding: 4px 4px 10px 8px; }
+body.compact .proj .acts { flex-wrap: wrap; gap: 6px; }
+body.compact .proj .acts .act { flex: 1 1 auto; height: 38px; padding: 0 8px; font-size: 13px; border-radius: 8px; white-space: nowrap; }
+body.compact .proj .acts .act.more { flex: 0 0 40px; padding: 0; }
+body.compact .proj-body .cmd { min-height: 38px; padding: 0 6px; gap: 8px; font-size: 13px; }
+body.compact .proj-body .cmd .nm { min-width: 0; }
+body.compact .proj-body .cmd .tag { max-width: 35%; font-size: 11px; }
+body.compact .proj-body .add-link { min-height: 36px; padding: 0 8px; font-size: 12.5px; }
+body.compact #sidebar > .usage { min-height: 34px; align-items: center; margin-bottom: 6px; }
+body.compact #sidebar > .update-note { height: 36px; }

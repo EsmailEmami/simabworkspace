@@ -2910,6 +2910,23 @@ const tests = {
     assert.ok(!/body\.compact\.side-open \.rail \{[^}]*flex-direction: row/.test(css), 'no bottom row any more');
   },
 
+  'phone: the project list uses the whole width, the name has its own line, rows are big enough for a finger'() {
+    const css = fs.readFileSync(path.join(ROOT, 'gui/static/app.css'), 'utf8');
+    const rule = function (sel) {
+      const i = css.lastIndexOf('\n' + sel + ' {');
+      assert.ok(i >= 0, sel);
+      return css.slice(i, css.indexOf('}', i));
+    };
+    assert.match(css, /body\.compact\.side-open #sidebar \{ left: 54px; width: min\(400px, calc\(100vw - 54px\)\); \}/);
+    assert.match(rule('body.compact .proj-head'), /flex-wrap: wrap;.*min-height: 44px/);
+    assert.match(rule('body.compact .proj-head .proj-name'), /order: 1; flex: 1 0 calc\(100% - 64px\)/, 'marks never squeeze the name');
+    assert.match(rule('body.compact .proj-head > .icon-btn'), /order: 2;/, '⋯ stays beside the name');
+    assert.match(rule('body.compact .proj-head > :is(.gb, .gbs)'), /order: 3;/, 'marks go under the name');
+    assert.match(rule('body.compact .proj .acts'), /flex-wrap: wrap/);
+    assert.match(rule('body.compact .proj-body .cmd'), /min-height: 38px/);
+    assert.ok(!/display:/.test(rule('body.compact .proj-body .cmd')), 'folded commands stay hidden');
+  },
+
   async 'sidebar marks: "…" until the first fresh answer; this computer counts as on while its link is up'() {
     const S = global.SW.S;
     global.SWComputers._fresh(false);

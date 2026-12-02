@@ -58,7 +58,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.84.3"
+VERSION = "1.85.0"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -356,7 +356,7 @@ DEFAULT_SETTINGS = {
     "gitAutoFetch": True,        # …and `git fetch` every few minutes so "behind" is current
     "dockerWatch": True,         # check the projects' docker containers; tell me when one crashes
     "shareDevices": True,        # same projects + open tabs on every device (installed app ↔ web)
-    "ownCopy": "auto",           # own server copy (<folder>@<computer>) of a project another computer syncs: auto (it is on now) / always / never
+    "ownCopy": "never",          # own server copy (<folder>@<computer>) of a project another computer syncs: never / always (user 2026-12-02: one folder, copies cost disk)
     "copyPull": "notify",        # the other computer pushed: notify (Pull button) | auto (pull when clean) | off
     "port": 0,                   # remembered so the window keeps the same address
     "starred": [],               # starred commands (Ctrl+Shift+P) and project ⋯ menu entries, shown first
@@ -364,7 +364,7 @@ DEFAULT_SETTINGS = {
 
 SETTING_CHOICES = {
     "persianView": ("auto", "off"),
-    "ownCopy": ("auto", "always", "never"),
+    "ownCopy": ("never", "always"),
     "composer": ("always", "claude", "never"),
     "chatMode": ("default", "acceptEdits", "plan", "auto"),
     "chatEffort": ("low", "medium", "high", "xhigh", "max"),
@@ -456,7 +456,7 @@ class Store:
         s = dict(DEFAULT_SETTINGS)
         s.update({k: v for k, v in (d.get("settings") or {}).items() if k in DEFAULT_SETTINGS})
         if isinstance(s["ownCopy"], bool):       # a checkbox in older versions
-            s["ownCopy"] = "auto" if s["ownCopy"] else "never"
+            s["ownCopy"] = "never"
         for k, ok in SETTING_CHOICES.items():    # a value an older version left: the list is empty, every Save fails
             if s[k] not in ok:
                 s[k] = DEFAULT_SETTINGS[k]
@@ -3073,6 +3073,7 @@ import filecmp, fnmatch, hashlib, json, os, re, shutil, stat, subprocess, sys, t
 op = sys.argv[1]
 base, copy = [os.path.realpath(os.path.expanduser(x)) for x in sys.argv[2:4]]
 PATS = [p for p in json.loads(sys.argv[4]) if p] + ["node_modules", "/docker/data"]
+force = sys.argv[5:6] == ["force"]                   # the user said yes to "ask": your copy wins, the old is backed up
 HARD = ["node_modules", "/docker/data"]
 cache = os.path.expanduser("~/.cache/simabworkspace")
 marker = os.path.join(cache, "merged-copies", re.sub(r"[^A-Za-z0-9]", "-", copy) + ".json")
@@ -3251,7 +3252,7 @@ for r in br:
         why.append(label(r) + ": a git repository only in the shared folder")
 def tracked(d):
     return [x for x in (git(d, "ls-files", "-z") or "").split("\0") if x]
-take, gone, heads = set(), set(), {}
+take, gone, heads, ask = set(), set(), {}, []      # ask: only the shared folder's own work is lost (backed up)
 def prefix(r):
     return "" if r == "." else r + "/"
 for r in cr:
@@ -3275,18 +3276,18 @@ for r in cr:
         why.append(label(r) + ": git cannot read the shared folder"); continue
     if any(os.path.lexists(os.path.join(x, f)) for f in st for x in (b, c) if not same(os.path.join(c, f), os.path.join(b, f))
            and before.get(prefix(r) + f) != digest(os.path.join(b, f))):
-        why.append(label(r) + ": files not committed in the shared folder — commit them there first")
+        ask.append(label(r) + ": files not committed in the shared folder")
     bh = git(b, "rev-parse", "HEAD")
     if bh and (not head or git(c, "merge-base", "--is-ancestor", bh.strip(), "HEAD") is None):
-        why.append(label(r) + ": the shared folder has commits you do not have — use Bring first")
+        ask.append(label(r) + ": the shared folder has commits you do not have")
     refs = (git(b, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/tags") or "").split("\n")
     for ref, sha in [x.split(" ") for x in refs if x]:
         left = git(c, "rev-list", "-1", sha, "--not", "--all", *(["HEAD"] if head else []))
         if left is None or left.strip():
-            why.append(label(r) + ": " + ref.split("/", 2)[2] + " in the shared folder has commits you do not have")
+            ask.append(label(r) + ": " + ref.split("/", 2)[2] + " in the shared folder has commits you do not have")
     mine = set((git(c, "stash", "list", "--format=%H") or "").split())
     if set((git(b, "stash", "list", "--format=%H") or "").split()) - mine:
-        why.append(label(r) + ": the shared folder has a git stash you do not have")
+        ask.append(label(r) + ": the shared folder has a git stash you do not have")
     gone.update(prefix(r) + x for x in tracked(b))
 gone = {x for x in gone if x in bf and not os.path.lexists(os.path.join(copy, x))}
 # a tracked file under a Not synced pattern is part of the commit: goes over too (never docker/data, node_modules)
@@ -3309,6 +3310,8 @@ for rel in sorted(cf | extra):
         put.append(rel)
 if why:
     no(list(dict.fromkeys(why)))
+if ask and not force:
+    done(ok=False, why=[], ask=list(dict.fromkeys(ask))[:12])
 
 # ---- write, with a journal
 backup = os.path.join(cache, "merge-backups", os.path.basename(copy) + "-" + time.strftime("%Y%m%d-%H%M%S"))
@@ -12852,10 +12855,9 @@ class App:
                                for sp in self._share_projects)
 
     def own_copy_mode(self, body: dict = None) -> str:
-        """auto (default): own copy only when the other computer is on now · always · never.
-        Older settings: True → auto, False → never."""
-        v = (body or {}).get("ownCopy", self.store.settings.get("ownCopy", "auto"))
-        return "never" if v is False else v if v in ("always", "never") else "auto"
+        """never (default) · always. The old auto (copy while the other computer is on) and True/False → never."""
+        v = (body or {}).get("ownCopy", self.store.settings.get("ownCopy", "never"))
+        return "always" if v == "always" else "never"
 
     def _make_copy(self, conf, base: str, reuse=False, ignores=()) -> tuple:
         """-> (copy folder, paths left out because the server user cannot read them, e.g. docker/data/main-db)."""
@@ -13186,7 +13188,7 @@ class App:
                 raise ApiError(400, "pick a server folder")
             mode_c = self.own_copy_mode(body)
             if (mode_c != "never" and not copy_base(remote)
-                    and self._copy_of_other(remote, online_only=mode_c == "auto")):
+                    and self._copy_of_other(remote)):
                 remote, skipped = self._make_copy(self.conf, remote, reuse=True,   # another computer syncs it: own copy
                                                   ignores=self._clean_ignores(body.get("ignores")) if body.get("ignores") is not None else default_ignores())
             argv += ["add-server", remote, "--yes", "--no-wait", "--git", git]
@@ -13551,7 +13553,7 @@ class App:
             return str(x["lastError"])[:200]
         return "" if int(x.get("successfulCycles") or 0) > 0 else "the first sync round is not done yet"
 
-    def sync_merge_copy(self, name: str, finish: str = "") -> dict:
+    def sync_merge_copy(self, name: str, finish: str = "", force: bool = False) -> dict:
         """One button: everything of this computer's own copy into the shared folder, checked, the sync switched
         there, checked again, then the copy put aside. Stops at the first doubt; the copy stays until the end.
         `finish`: only the last steps, for a copy that was moved but kept (a conflict, an open chat…)."""
@@ -13565,8 +13567,8 @@ class App:
         def step(text):
             job.update(n=job["n"] + 1, step=text)
         try:
-            r = self._merge_copy(name, finish, step)
-            job.update(ok=bool(r["removed"]), why=r["why"])
+            r = self._merge_copy(name, finish, step, force)
+            job.update(ok=bool(r["removed"]), why=r["why"] or ("waiting for your answer" if r.get("ask") else ""))
             return r
         except Exception as e:
             job.update(ok=False, why=e.message if isinstance(e, ApiError) else "stopped: " + type(e).__name__)
@@ -13581,7 +13583,7 @@ class App:
         j = self.merge_jobs.get(name)
         return {"job": dict(j, secs=int((j["ended"] or time.time()) - j["started"])) if j else None}
 
-    def _merge_copy(self, name: str, finish: str, step) -> dict:
+    def _merge_copy(self, name: str, finish: str, step, force: bool = False) -> dict:
         p = self._synced(name)
         remote, conf = str(p.get("remote") or "").rstrip("/"), self._project_conf(p)
         if finish and (not isinstance(finish, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", finish)):
@@ -13598,7 +13600,7 @@ class App:
         ign = (self._session(name).get("configuration") or {}).get("ignores") or []
 
         def run(op):
-            r = remote_python(conf, MERGE_COPY_PY, [op, base, copy, json.dumps(ign)],
+            r = remote_python(conf, MERGE_COPY_PY, [op, base, copy, json.dumps(ign)] + (["force"] if force else []),
                               multiplex=bool(self.store.settings.get("sshMultiplex")), timeout=1800)
             return r if isinstance(r, dict) else {"ok": False, "why": ["no answer from the server"]}
         res = {}
@@ -13609,6 +13611,8 @@ class App:
                 raise ApiError(409, "Nothing was changed — " + why)
             step("Checking, moving and comparing the files")
             res = run("apply")
+            if not res.get("ok") and res.get("ask") and not res.get("why"):
+                return {"ok": False, "ask": res["ask"][:12], "removed": False, "why": "", "remote": base, "copy": copy}
             if not res.get("ok"):
                 raise ApiError(409, "Not moved — " + "; ".join(res.get("why") or ["unknown error"]))
             step("Syncing this computer")
@@ -17568,7 +17572,8 @@ class Handler(BaseHTTPRequestHandler):
             b = self._body()
             return app.sync_kept_delete(parts[1], b.get("kind"), b.get("name"))
         if route == ("POST", "sync") and len(parts) == 3 and parts[2] == "merge-copy":
-            return app.sync_merge_copy(parts[1], self._body().get("finish") or "")
+            body = self._body()
+            return app.sync_merge_copy(parts[1], body.get("finish") or "", body.get("force") is True)
         if route == ("POST", "sync") and len(parts) == 3 and parts[2] == "bring":
             b = self._body()
             return app.sync_bring(parts[1], b.get("from"), b.get("to"))

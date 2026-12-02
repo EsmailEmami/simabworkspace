@@ -895,6 +895,34 @@ const tests = {
     q('button', modal).find((b) => b.getAttribute('title') === 'Close (Esc)').click();      // closed, not just removed (the stack)
   },
 
+  async 'settings → Sync: projects with server copies; this computer\'s copy becomes the reference, asked when the shared folder has its own work'() {
+    document.body.querySelector('#modal-root').replaceChildren();
+    const pr = global.SW.project('cheshmeh');
+    pr.copyOf = '~/cheshmeh';
+    try {
+      document.body.querySelector('#btn-settings').click();
+      q('button').find((b) => b.textContent.trim() === 'Settings…').click();
+      await settle();
+      const modal = q('.modal').pop(), box = () => q('.copies-box', modal)[0];
+      assert.match(box().textContent, /1 project with server copies/);
+      assert.match(box().textContent, /@laptop \(this computer\) · @desk \(desk\)/);
+      assert.ok(q('button', box()).find((b) => b.textContent === 'Remove @desk').disabled, 'desk has work not pushed');
+      mergeAnswer = { ok: false, ask: ['api: files not committed in the shared folder'], removed: false, why: '' };
+      q('button', box()).find((b) => b.textContent === 'Use the shared folder for all 1…').click();
+      await settle();
+      q('button', q('.modal').pop()).find((b) => b.textContent === 'Move').click();
+      await settle();
+      const ask = q('.modal').pop();
+      assert.match(ask.textContent, /api: files not committed in the shared folder\. Move anyway\? Your copy wins/);
+      mergeAnswer = { ok: true, removed: true, why: '', remote: '~/cheshmeh', newer: [] };
+      q('button', ask).find((b) => b.textContent === 'Move anyway').click();
+      await settle();
+      assert.deepStrictEqual(calls.filter((x) => x.url === '/api/sync/cheshmeh/merge-copy').slice(-2).map((x) => x.body), [{}, { force: true }]);
+      assert.ok(q('.toast').some((t) => /Now in the shared folder: cheshmeh/.test(t.textContent)));
+      q('button', modal).find((b) => b.getAttribute('title') === 'Close (Esc)').click();
+    } finally { delete pr.copyOf; mergeAnswer = null; }
+  },
+
   async 'settings shows prerequisites and installs a missing one'() {
     document.body.querySelector('#modal-root').replaceChildren();
     document.body.querySelector('#btn-settings').click();
@@ -1188,11 +1216,12 @@ const tests = {
       assert.ok(c.btn('↑ Send my work to Shared folder').disabled);
       assert.strictEqual(c.why, 'Commit the changed files here first.');
       assert.ok(!c.btn(move).disabled, 'nothing to commit by hand');
+      const sent = calls.filter((x) => x.url === '/api/sync/cheshmeh/merge-copy').length;
       c.btn(move).click();
       await settle();
       const dlg = q('.modal').pop();
       assert.match(dlg.textContent, /no commit or push is made/);
-      assert.ok(!calls.some((x) => x.url === '/api/sync/cheshmeh/merge-copy'), 'asks first');
+      assert.strictEqual(calls.filter((x) => x.url === '/api/sync/cheshmeh/merge-copy').length, sent, 'asks first');
       mergeAnswer = { ok: true, removed: false, why: '1 sync conflict(s)', remote: '~/cheshmeh', newer: [], to: '' };
       q('button', dlg).find((x) => x.textContent === 'Move').click();
       await settle();

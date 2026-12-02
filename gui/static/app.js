@@ -2563,6 +2563,94 @@
 
   // Settings → From your other computers: sync every project here at once; copy another computer's
   // starter messages, names, colours and run commands into the projects this one has
+  // "Move everything to the shared folder": when only the shared folder's own work is in the way the server asks
+  // (r.ask); "Move anyway" sends force — this computer's copy wins, the old is kept in the backup. null = cancelled
+  function mergeCopyApi(name, body) {
+    return api('POST', 'sync/' + encodeURIComponent(name) + '/merge-copy', body).then(function (r) {
+      if (!r.ask) return r;
+      return confirmDlg(name + ': the shared folder has work your copy does not have — ' + r.ask.join('; ')
+        + '. Move anyway? Your copy wins; what it replaces in the shared folder (files and its git) is kept in the backup (Sync → Computers → Old copies and backups).',
+        'Move anyway', true).then(function (ok) { return ok ? mergeCopyApi(name, { force: true }) : null; });
+    });
+  }
+  // Settings → Sync: every project with more than one server folder (the shared one + <folder>@<computer> copies).
+  // This computer's copy: "Use the shared folder" (it becomes the reference, see mergeCopyApi). Another computer's
+  // copy: removed here only when nobody used it for 30 days and all is pushed, else from that computer's app
+  function copiesBox() {
+    var box = h('div', { class: 'copies-box' }, h('div', { class: 'muted' }, 'Reading server copies…'));
+    var synced = (S.projects || []).filter(function (p) { return p.source === 'mutagen' && p.remote; });
+    var found = {}, busy = false;
+    function line(p, c) {
+      var month = Date.now() / 1000 - 30 * 86400;
+      var acts = [];
+      if (p.copyOf) acts.push(h('button', { class: 'btn sm primary', disabled: busy, onclick: function () { moveAll([p]); } }, 'Use the shared folder…'));
+      c.folders.forEach(function (f) {
+        if (f.mine || !f.copy) return;
+        var used = f.who.filter(function (w) { return w.online || (w.seen || 0) > month; })[0];
+        var clean = f.repos.every(function (r) { return !r.dirty && !r.ahead; });
+        acts.push(h('button', { class: 'btn sm danger', disabled: busy || !!used || !clean, title: used ? (used.name || 'A computer') + ' still works in it — move it from that computer’s app'
+          : !clean ? 'Something in it is not committed or not pushed' : 'Moves it to ~/.cache/simabworkspace/removed-copies on the server', onclick: function () {
+          confirmDlg('Put aside ' + f.folder + '? It moves to ~/.cache/simabworkspace/removed-copies on the server (delete it there from Sync → Computers).', 'Put aside', true).then(function (ok) {
+            if (!ok) return;
+            api('POST', 'sync/' + encodeURIComponent(p.name) + '/remove-copy', { copy: f.copy }).then(function () { toast(f.folder + ' put aside', 'ok'); load(); }).catch(fail);
+          });
+        } }, 'Remove @' + f.copy));
+      });
+      var where = c.folders.map(function (f) {
+        var who = f.who.map(function (w) { return w.here ? 'this computer' : w.web ? 'Web' : w.name; }).join(', ');
+        return (f.copy ? '@' + f.copy : 'shared') + (who ? ' (' + who + ')' : '');
+      }).join(' · ');
+      return h('div', { class: 'svc' }, h('span', null, h('b', null, p.title || p.name), h('small', { class: 'muted' }, ' ' + where)), h('span', { class: 'grow' }), acts);
+    }
+    function draw() {
+      var list = synced.filter(function (p) { var c = found[p.name]; return c && (p.copyOf || c.folders.length > 1); });
+      var left = synced.filter(function (p) { return !found[p.name]; }).length;
+      var mine = list.filter(function (p) { return p.copyOf; });
+      box.replaceChildren.apply(box, [
+        h('div', { class: 'svc' }, h('span', { class: 'muted' }, list.length ? plural(list.length, 'project') + ' with server copies — each copy takes disk space on the server'
+          : left ? 'Reading server copies…' : 'No server copies: every project uses one shared folder'),
+          mine.length ? h('button', { class: 'btn sm primary', disabled: busy, onclick: function () { moveAll(mine); } }, 'Use the shared folder for all ' + mine.length + '…') : null),
+        h('div', null, list.map(function (p) { return line(p, found[p.name]); })),
+        left && list.length ? h('div', { class: 'muted', style: 'font-size:12px' }, 'Reading ' + plural(left, 'more project') + '…') : null].filter(Boolean));
+    }
+    function moveAll(ps) {
+      confirmDlg('Move ' + (ps.length > 1 ? 'this computer’s copies of ' + plural(ps.length, 'project') : 'this computer’s copy of ' + (ps[0].title || ps[0].name))
+        + ' into the shared folder and use only that? Your copy becomes the reference: files (also not committed), git and Claude chats move; no commit or push is made. '
+        + 'Close their chats and terminals first. Replaced files are backed up; the old copy is put aside (delete it from Sync → Computers).', 'Move', false).then(function (ok) {
+        if (!ok) return;
+        busy = true; draw();
+        var done = [], bad = [];
+        (function next(i) {
+          if (i >= ps.length) {
+            busy = false;
+            if (done.length) toast('Now in the shared folder: ' + done.join(', '), 'ok', { timeout: 10000 });
+            if (bad.length) toast(bad.join('\n'), 'err', { sticky: true });
+            refreshProjects(); load();
+            return;
+          }
+          var n = ps[i].name;
+          mergeCopyApi(n, {}).then(function (r) {
+            if (r && r.removed) done.push(n);
+            else if (r) bad.push(n + ': uses the shared folder, but the old copy was kept — ' + r.why);
+          }).catch(function (e) { bad.push(n + ': ' + e.message); }).then(function () { next(i + 1); });
+        })(0);
+      });
+    }
+    function load() {
+      found = {};
+      draw();
+      var q = synced.slice();
+      function one() {
+        var p = q.shift();
+        if (!p) return;
+        api('GET', 'sync/' + encodeURIComponent(p.name) + '/computers').then(function (c) { found[p.name] = c; })
+          .catch(function () { found[p.name] = { folders: [] }; }).then(function () { if (!busy) draw(); one(); });
+      }
+      one(); one(); one();
+    }
+    if (synced.length) load(); else draw();
+    return box;
+  }
   function otherPcsRow() {
     var notHere = (S.projects || []).filter(notSyncedHere);
     return h('div', { class: 'svc' },
@@ -4679,6 +4767,7 @@
         })(),
         field('Tell me when a sync stays paused (min, 0 = off)', inp('guardPausedMin', { type: 'number', min: 0, class: 'inp mono' })),
         otherPcsRow(),
+        copiesBox(),
 
         h('div', { class: 'sec' }, 'This machine'),
         prereqBox(),
@@ -4707,7 +4796,7 @@
         snd.el,
         chk('dockerWatch', 'Watch the projects’ docker containers', 'Tells you when a container on the server crashes, keeps restarting or turns unhealthy.'),
       chk('shareDevices', 'Same projects and tabs on every device', 'The installed app and the web version show each other’s projects; chats, Files, Changes and Tasks tabs open and close on all of them.'),
-        h('div', { class: 'row' }, field('Own server copy for this computer', sel('ownCopy', [['auto', 'Only when the other computer is on now'], ['always', 'Always (folder@this-computer)'], ['never', 'Never — one shared folder']]))),
+        h('div', { class: 'row' }, field('Own server copy for this computer', sel('ownCopy', [['never', 'Never — one shared folder'], ['always', 'Always (folder@this-computer)']]))),
         h('div', { class: 'muted', style: 'font-size:12px;margin:-4px 0 8px' }, 'When you add a project another computer syncs. With an own copy, changes go across only with git push / pull (Sync → Computers).'),
         h('div', { class: 'row' }, field('When another computer pushes', sel('copyPull', [['notify', 'Tell me (Pull button)'], ['auto', 'Pull by itself when nothing is changed here'], ['off', 'Nothing']]))),
         h('div', { class: 'sec' }, 'Uninstall'),
@@ -5241,7 +5330,8 @@
             if (!ok) return;
             b.disabled = true; b.textContent = 'Working… keep the app open';
             setTimeout(live, 300);
-            api('POST', 'sync/' + encodeURIComponent(p.name) + '/merge-copy', fin ? { finish: f.copy } : {}).then(function (r) {
+            mergeCopyApi(p.name, fin ? { finish: f.copy } : {}).then(function (r) {
+              if (!r) { live(); b.disabled = false; b.textContent = text; return; }
               if (r.removed) toast('One folder now: ' + r.remote + '. The old copy and backup are listed below: delete them when you are sure.'
                 + (r.newer.length ? '\nNewer in the shared folder, kept: ' + r.newer.slice(0, 5).join(', ') + (r.newer.length > 5 ? ' +' + (r.newer.length - 5) : '') : ''), 'ok', { timeout: 15000 });
               else toast('This computer uses ' + r.remote + ' now, but the old copy was kept: ' + r.why

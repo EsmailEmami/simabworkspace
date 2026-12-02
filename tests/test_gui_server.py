@@ -63,7 +63,7 @@ class StoreTests(TmpHome):
 
     def test_old_setting_values_do_not_block_saving(self):
         # ownCopy was a checkbox: Settings showed an empty list and Save said "invalid value for ownCopy"
-        for old, new in ((True, "auto"), (False, "never"), ("always", "always"), ("gone", "auto")):
+        for old, new in ((True, "never"), (False, "never"), ("always", "always"), ("auto", "never"), ("gone", "never")):
             self.store.data["settings"].update(ownCopy=old, copyPull="gone")
             self.store.save()
             st = sw.Store(self.store.path)
@@ -2670,7 +2670,7 @@ class BashScript(unittest.TestCase):
         self.assertEqual(subprocess.run(["bash", "-n", str(script)]).returncode, 0)
         text = script.read_text()
         self.assertIn("gui)", text)
-        self.assertIn('VERSION="1.84.3"', text)
+        self.assertIn('VERSION="1.85.0"', text)
 
 
 if __name__ == "__main__":

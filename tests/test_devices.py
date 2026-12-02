@@ -358,6 +358,9 @@ class Devices(base.TmpHome):
         runs = []
         desk.run_script = lambda argv, **kw: runs.append(argv) or (0, "Project 'shop' added")
         desk.add_project({"mode": "download", "remote": "~/shop", "name": "shop"})
+        self.assertEqual(runs[-1][:2], ["add-server", "~/shop"], "default (user 2026-12-02): no copy, one shared folder")
+        desk.store.settings["ownCopy"] = "always"
+        desk.add_project({"mode": "download", "remote": "~/shop", "name": "shop"})
         self.assertEqual(runs[-1][:2], ["add-server", "~/shop@desk"])
         self.assertTrue(os.path.isdir(os.path.join(self.server_home.name, "shop@desk")))
         desk.add_project({"mode": "download", "remote": "~/shop", "name": "shop"})
@@ -365,19 +368,14 @@ class Devices(base.TmpHome):
         desk.store.settings["ownCopy"] = False
         desk.add_project({"mode": "download", "remote": "~/shop", "name": "shop"})
         self.assertEqual(runs[-1][1], "~/shop", "setting off (old True/False): the shared folder")
-        # auto (default): only while the laptop is on; it has not been seen for an hour → the shared folder
-        desk.store.settings["ownCopy"] = "auto"
-        desk._share_devs["lap"]["at"] -= 3600
-        self.assertFalse(desk._copy_of_other("~/shop", online_only=True))
-        self.assertTrue(desk._copy_of_other("~/shop"))
-        import shutil
-        shutil.rmtree(os.path.join(self.server_home.name, "shop@desk"))
+        desk.store.settings["ownCopy"] = "auto"                        # gone: as never
         desk.add_project({"mode": "download", "remote": "~/shop", "name": "shop"})
-        self.assertEqual(runs[-1][1], "~/shop", "auto, the other computer off: one shared folder")
+        self.assertEqual(runs[-1][1], "~/shop")
+        desk._share_devs["lap"]["at"] -= 3600
         desk.store.settings["ownCopy"] = "always"
         desk.add_project({"mode": "download", "remote": "~/shop", "name": "shop"})
         self.assertEqual(runs[-1][1], "~/shop@desk", "always: own copy even when it is off")
-        self.assertEqual(sw.App.own_copy_mode(desk, {"ownCopy": True}), "auto")
+        self.assertEqual(sw.App.own_copy_mode(desk, {"ownCopy": True}), "never")
         with self.assertRaises(sw.ApiError):
             desk.store.update_settings({"ownCopy": "sometimes"})
         desk.add_project({"mode": "download", "remote": "~/blog", "name": "blog"})
@@ -468,8 +466,8 @@ class Devices(base.TmpHome):
         os.utime(copy / "note.md", (1000, 1000))
         return home, shop, copy, g, gc
 
-    def merge(self, op="apply", ign=()):
-        return self.fake(None, sw.MERGE_COPY_PY, [op, "~/shop", "~/shop@desk", json.dumps(list(ign))])
+    def merge(self, op="apply", ign=(), force=False):
+        return self.fake(None, sw.MERGE_COPY_PY, [op, "~/shop", "~/shop@desk", json.dumps(list(ign))] + (["force"] if force else []))
 
     @staticmethod
     def tree(top):
@@ -499,7 +497,7 @@ class Devices(base.TmpHome):
         self.assertEqual((shop / "api" / "a.txt").read_text(), "edited again")
         # someone else's edit in the shared folder does
         (shop / "api" / "a.txt").write_text("theirs")
-        self.assertIn("not committed in the shared folder", self.merge()["why"][0])
+        self.assertIn("not committed in the shared folder", self.merge()["ask"][0])
         (shop / "api" / "a.txt").write_text("edited again")
         # a late change in the copy keeps it
         (copy / "late.txt").write_text("x")
@@ -532,7 +530,7 @@ class Devices(base.TmpHome):
             a, b = self.tree(shop), self.tree(copy)
             r = self.merge()
             self.assertFalse(r["ok"])
-            self.assertIn(text, " ".join(r["why"]))
+            self.assertIn(text, " ".join(r["why"] + r.get("ask", [])))
             self.assertEqual((self.tree(shop), self.tree(copy)), (a, b))
             self.assertFalse((home / ".cache" / "simabworkspace" / "merge-backups").exists())
         (shop / "api" / "a.txt").write_text("theirs")
@@ -547,14 +545,20 @@ class Devices(base.TmpHome):
         subprocess.run(g + ["commit", "-q", "--allow-empty", "-m", "side"], check=True)
         subprocess.run(g + ["checkout", "-q", "-"], check=True)
         refused("side in the shared folder")
-        subprocess.run(g + ["branch", "-q", "-D", "side"], check=True)
+        (shop / "api" / "a.txt").write_text("theirs")
+        r = self.merge()
+        self.assertEqual((r["why"], len(r["ask"])), ([], 2))          # only asks: the shared folder's own work
         pr = subprocess.Popen(["sleep", "60"], cwd=str(copy))
-        try:
-            refused("still running in your copy: sleep")
+        try:                                                           # something running is never skipped
+            self.assertIn("still running", " ".join(self.merge(force=True)["why"]))
         finally:
             pr.kill()
             pr.wait()
-        self.assertTrue(self.merge()["ok"])
+        r = self.merge(force=True)                                     # "Move anyway": the copy wins, the old is backed up
+        self.assertTrue(r["ok"], r)
+        self.assertEqual((shop / "api" / "a.txt").read_text(), (copy / "api" / "a.txt").read_text())
+        self.assertEqual((Path(r["backup"]) / "shared" / "api" / "a.txt").read_text(), "theirs")
+        self.assertTrue((Path(r["backup"]) / "shared" / "api" / ".git").is_dir())
 
     def test_merge_copy_puts_everything_back_on_an_error(self):
         home, shop, copy, g, gc = self.merge_setup()

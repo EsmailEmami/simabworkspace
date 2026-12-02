@@ -56,6 +56,7 @@
 #    1.78.1  2026-11-28  The Claude button is now Chat: pick Claude or another AI (opencode, …) for a new chat
 #    1.78.3  2026-11-28  Tab bar: scroll wheel scrolls the strip instead of switching tabs
 #    1.78.4  2026-11-29  Files tab: Chat button (✳) opens Claude chat; file paths in chat output are clickable (opens Files tab)
+#    1.85.0  2026-12-02  No own server copy per computer by default; Settings → Sync lists and cleans up every project's copies; the move asks instead of refusing
 #    1.84.3  2026-12-02  Windows: "Connect this computer" no longer stops at "no answer in 30s"
 #    1.84.2  2026-12-01  Phone: the project list is wider, each name has its own line with the marks under it, bigger buttons
 #    1.84.1  2026-11-30  Git window: a pull that stops with conflicts opens them there, one file after another
@@ -444,7 +445,7 @@
 
 set -u -o pipefail
 
-VERSION="1.84.3"
+VERSION="1.85.0"
 APP="simabworkspace"
 LABEL="simabworkspace=managed"
 

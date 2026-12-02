@@ -58,7 +58,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.84.2"
+VERSION = "1.84.3"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -3448,7 +3448,15 @@ print(json.dumps({"ok": True}))
 """
 
 
+# Windows' ssh.exe often never passes on the end of a piped stdin: the script's read waited forever and
+# "Connect this computer" said "no answer in 30s". So the length goes first and exactly that much is read.
+STDIN_PRELUDE = ("import sys as _s, io as _io; _n = int(_s.stdin.buffer.readline() or 0); "
+                 "_s.stdin = _io.TextIOWrapper(_io.BytesIO(_s.stdin.buffer.read(_n)), encoding='utf-8')\n")
+
+
 def remote_python(conf: ServerConf, code: str, args: list, multiplex=True, timeout=30, stdin: bytes = None):
+    if stdin is not None:
+        code, stdin = STDIN_PRELUDE + code, b"%d\n" % len(stdin) + stdin
     cmd = "python3 -c " + shlex.quote(code) + " " + " ".join(shlex.quote(a) for a in args)
     try:
         with tempfile.TemporaryFile() as errf:

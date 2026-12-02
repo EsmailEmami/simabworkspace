@@ -362,6 +362,35 @@ class BashOnWindows(unittest.TestCase):
         self.assertNotIn("PKG curl tar gzip ssh jq", r.stdout)
 
 
+class StdinWithoutEof(unittest.TestCase):
+    """Windows' ssh.exe may never close the server side's stdin: remote_python must not need the EOF."""
+
+    def test_script_answers_while_stdin_stays_open(self):
+        code = "import sys, json; print(json.dumps(json.load(sys.stdin)['a'] + sys.argv[1]))"
+        captured = {}
+
+        def fake_run(argv, input=None, **kw):
+            captured["input"] = input
+            import shlex
+            p = subprocess.Popen([sys.executable] + shlex.split(argv[-1])[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            p.stdin.write(input)
+            p.stdin.flush()                     # never closed, like ssh.exe
+            out = p.stdout.read()
+            p.wait(timeout=10)
+            p.stdin.close()
+            return subprocess.CompletedProcess(argv, 0, out, b"")
+
+        conf = mock.Mock(target="u@h", port=22, key="")
+        with mock.patch.object(sw.subprocess, "run", side_effect=fake_run):
+            self.assertEqual(sw.remote_python(conf, code, ["x"], multiplex=False, stdin=json.dumps({"a": "é"}).encode()), "éx")
+        self.assertTrue(captured["input"].startswith(b"%d\n" % len(json.dumps({"a": "é"}).encode())))
+
+    def test_no_stdin_unchanged(self):
+        with mock.patch.object(sw.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"1", b"")) as r:
+            sw.remote_python(mock.Mock(target="u@h", port=22, key=""), "print(1)", [], multiplex=False)
+        self.assertNotIn("_io", r.call_args[0][0][-1])
+
+
 class Installer(unittest.TestCase):
     def test_install_ps1_is_native(self):
         ps = (ROOT / "install.ps1").read_text()

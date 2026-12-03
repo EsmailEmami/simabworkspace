@@ -58,7 +58,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.85.0"
+VERSION = "1.85.1"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -9021,8 +9021,15 @@ def pc_link_argv(conf: ServerConf, sock: str, port: int) -> list:
 def pc_shell_argv(cmd: str) -> list:
     """A login shell, so nvm / sdkman / Homebrew paths are there like in the user's own terminal."""
     if IS_WIN:
-        return [bash_exe(), "-lc", cmd]
-    return [os.environ.get("SHELL") or "/bin/sh", "-lc", cmd]
+        return [bash_exe(), "-lc", cmd]   # low priority there: PC_RUN_FLAGS
+    # Builds of the chats (go build, npm …) run at a low priority (nice 10): they still take every idle
+    # core, but the user's own desktop keeps the CPU first and does not freeze (the user asked).
+    nice = which("nice")
+    return ([nice, "-n", "10"] if nice else []) + [os.environ.get("SHELL") or "/bin/sh", "-lc", cmd]
+
+
+# Windows: a new process group, no console window, BELOW_NORMAL priority (see pc_shell_argv).
+PC_RUN_FLAGS = 0x00000200 | 0x08000000 | 0x00004000
 
 
 def mutagen_flush(name: str):
@@ -9524,7 +9531,7 @@ class PcHub:
                                      + (f"URL: {' '.join(x['urls'])}\n" if x["urls"] else "no URL seen yet\n") + "--- output so far ---\n" + first})
 
     def start_bg(self, name, project, cmd, cwd, chat="", paths=()) -> dict:
-        kw = {"creationflags": 0x00000200 | 0x08000000} if IS_WIN else {"start_new_session": True}
+        kw = {"creationflags": PC_RUN_FLAGS} if IS_WIN else {"start_new_session": True}
         p = subprocess.Popen(pc_shell_argv(cmd), cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, env=dict(os.environ, PATH=tool_path()), **kw)
         x = {"name": name, "project": project, "cmd": cmd, "pid": p.pid, "start": time.time(), "url": "", "urls": [],
@@ -10079,7 +10086,7 @@ class PcHub:
 
     def _exec(self, cmd: str, cwd: str, frame, run: dict, conn, paths=()) -> int:
         import select
-        kw = {"creationflags": 0x00000200 | 0x08000000} if IS_WIN else {"start_new_session": True}
+        kw = {"creationflags": PC_RUN_FLAGS} if IS_WIN else {"start_new_session": True}
         p = subprocess.Popen(pc_shell_argv(cmd), cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, env=dict(os.environ, PATH=tool_path()), **kw)
         gone = threading.Event()

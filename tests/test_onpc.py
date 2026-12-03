@@ -1395,3 +1395,18 @@ class DenyListAskNeverAuto(unittest.TestCase):
         self.assertIn("if (!a.warn && mode === 'chat' && tabs.some", js, "auto chat skips only normal asks")
         self.assertIn("if (!a.warn && (v === 'all'", js, "changing the mode does not answer it")
         self.assertIn("a.warn ? null : b('Always allow this'", (st / "chat.js").read_text())
+
+
+class LowPriority(unittest.TestCase):
+    """Builds of the chats must not freeze the user's desktop: they run at a low priority."""
+
+    @unittest.skipIf(sw.IS_WIN or not shutil.which("nice"), "posix with nice")
+    def test_command_runs_niced(self):
+        argv = sw.pc_shell_argv("cat /proc/self/stat")
+        self.assertEqual(argv[:3], [shutil.which("nice"), "-n", "10"])
+        out = subprocess.run(sw.pc_shell_argv("nice"), capture_output=True, text=True).stdout.strip()
+        self.assertEqual(int(out), os.nice(0) + 10 if os.nice(0) + 10 <= 19 else 19)
+
+    def test_windows_flags_below_normal(self):
+        self.assertTrue(sw.PC_RUN_FLAGS & 0x00004000)
+        self.assertTrue(sw.PC_RUN_FLAGS & 0x08000000)

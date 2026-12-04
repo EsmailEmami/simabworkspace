@@ -31,6 +31,7 @@ class ChatsMcp(unittest.TestCase):
                            capture_output=True, timeout=30, cwd=self.home)
         out = {m["id"]: m for m in (json.loads(x) for x in r.stdout.splitlines())}
         self.assertEqual(out[0]["result"]["serverInfo"]["name"], "chats")
+        self.guide = out[0]["result"]["instructions"]
         self.assertEqual({t["name"] for t in out[1]["result"]["tools"]},
                          {"start_chat", "list_chats", "wait_chats", "chat_answer", "send_chat", "stop_chat"})
         return [(out[10 + i]["result"]["content"][0]["text"], out[10 + i]["result"]["isError"]) for i in range(len(calls))]
@@ -210,6 +211,15 @@ class ChatsMcp(unittest.TestCase):
         self.assertEqual(t["root"], PARENT)
         self.assertEqual([(n["key"], n["depth"]) for n in t["nodes"]], [(PARENT, 0), (k1, 1), (k2, 2)])
         self.assertEqual((t["nodes"][2]["state"], t["cost"], t["budget"]), ("done", 0.5, 5.0))
+
+    def test_claude_is_told_to_split_work_by_itself(self):
+        k1, _ = self.child(PARENT)
+        self.assertIn("without being asked", self.guide)
+        self.assertIn("never split just to split", self.guide)
+        k2, _ = self.child(k1)
+        k3, _ = self.child(k2)
+        self.call(k3, ("list_chats", {}))
+        self.assertIn("deepest level", self.guide, "the last level is told to do the work itself")
 
     def test_claim_gives_the_prompt_once(self):
         k, _ = self.child(PARENT, "T")

@@ -58,7 +58,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.87.0"
+VERSION = "1.87.1"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -2772,6 +2772,23 @@ if sys.argv[1:2] == ["--tree"]:           # --tree KEY [BUDGET]
         pass
     print(json.dumps(tree_json(sys.argv[2] if len(sys.argv) > 2 else ME)))
     sys.exit(0)
+# put into Claude's system prompt by Claude Code: it decides by itself when to split work (the user asks
+# for the work, never for "separate chats")
+GUIDE = (
+    "You can split work into separate chats yourself (start_chat): each is a fresh conversation with a small "
+    "context, so a long task costs much less than doing everything in this one. Decide on your own, without "
+    "being asked and without asking: when a request holds two or more sizable tasks that do not depend on each "
+    "other (different features, folders, repos, bugs) — or one big task whose parts are independent — start "
+    "one chat per part with a complete, stand-alone prompt (goal, files, rules, how to check), the cheapest "
+    "model that can do it, and its own files; tell the user in one line what you started; then wait_chats, "
+    "read the reports (chat_answer) and give the user one short combined answer. Do the work here instead when "
+    "it is small (a few files or steps), when the parts depend on each other or touch the same files, or when "
+    "the user wants to follow it here; never split just to split. While chats run, do not redo their work."
+)
+def guide():
+    if int((card(ME) or {}).get("depth") or 0) >= MAX_DEPTH:
+        return "This chat was started by another chat at the deepest level: do its work here, start no chats."
+    return GUIDE
 S = {"type": "string"}
 TOOLS = [
     {"name": "start_chat", "fn": start_chat, "description":
@@ -2831,7 +2848,7 @@ for raw in sys.stdin:
     meth, prm = m.get("method"), m.get("params") or {}
     if meth == "initialize":
         res = {"protocolVersion": prm.get("protocolVersion") or "2024-11-05", "capabilities": {"tools": {}},
-               "serverInfo": {"name": "chats", "version": "1"}}
+               "serverInfo": {"name": "chats", "version": "1"}, "instructions": guide()}
     elif meth == "tools/list":
         res = {"tools": [{k: v for k, v in t.items() if k != "fn"} for t in TOOLS]}
     elif meth == "tools/call":

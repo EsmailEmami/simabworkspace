@@ -58,7 +58,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.87.6"
+VERSION = "1.87.7"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -2773,6 +2773,23 @@ if sys.argv[1:2] == ["--tree"]:           # --tree KEY [BUDGET]
         pass
     print(json.dumps(tree_json(sys.argv[2] if len(sys.argv) > 2 else ME)))
     sys.exit(0)
+def wake(k):
+    """--wake KEY: its chats all stopped working and some finished ones were not read by it (its turn ended
+    before they did, so nothing tells it). Once per set of such chats, on one device only (O_EXCL)."""
+    sts = {c["key"]: (c, scan(c["key"])["state"]) for c in kids(k)}
+    if not sts or any(st.startswith(("working", "opening")) for _, st in sts.values()):
+        return {"wake": False}
+    todo = sorted(x for x, (c, st) in sts.items() if not c.get("readAt") and (st == "done" or st == "closed (finished)"))
+    if not todo:
+        return {"wake": False}
+    try:
+        os.close(os.open(os.path.join(TREE, k + ".wake-" + "-".join(x[:6] for x in todo)), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+    except OSError:
+        return {"wake": False}
+    return {"wake": True, "titles": [sts[x][0].get("title") or x for x in todo]}
+if sys.argv[1:2] == ["--wake"]:           # --wake KEY
+    print(json.dumps(wake(sys.argv[2])))
+    sys.exit(0)
 # put into Claude's system prompt by Claude Code: it decides by itself when to split work (the user asks
 # for the work, never for "separate chats")
 GUIDE = (
@@ -2782,7 +2799,9 @@ GUIDE = (
     "other (different features, folders, repos, bugs) — or one big task whose parts are independent — start "
     "one chat per part with a complete, stand-alone prompt (goal, files, rules, how to check), the cheapest "
     "model that can do it, and its own files; tell the user in one line what you started; then wait_chats, "
-    "read the reports (chat_answer) and give the user one short combined answer. Do the work here instead when "
+    "read the reports (chat_answer) and give the user one short combined answer. Do not end your turn to wait: "
+    "after a wait_chats timeout call it again until they are done (if your turn ends anyway, the app messages "
+    "you when they finish). Do the work here instead when "
     "it is small (a few files or steps), when the parts depend on each other or touch the same files, or when "
     "the user wants to follow it here; never split just to split. While chats run, do not redo their work. "
     "Never hand the user a prompt to paste or tell them to open a new chat / run /clear (even when a project "
@@ -15162,6 +15181,16 @@ class App:
             raise ApiError(502, "bad answer from the server")
         return r
 
+    def chat_tree_wake(self, sid: str) -> dict:
+        """The chats this chat started are finished but it is idle and never read them: {wake, titles} — true
+        once (on one device), then the app asks it to read their reports."""
+        s = self.get(sid)
+        if not isinstance(s, ChatSession) or not s.relay_key:
+            raise ApiError(400, "not a Claude chat on the server")
+        r = remote_python(s.built["conf"], CHATS_MCP_PY, ["--wake", s.relay_key],
+                          multiplex=bool(self.store.settings.get("sshMultiplex")))
+        return r if isinstance(r, dict) else {"wake": False}
+
     def _spawn_settings(self, built: dict, card: dict):
         """A chat started by another chat: the model / effort its parent chose (cheaper ones for simple work),
         the parent's permission mode (no new questions for what the user already allowed there; plan → default)."""
@@ -17829,6 +17858,8 @@ class Handler(BaseHTTPRequestHandler):
             return app.create_session(self._body())
         if route == ("GET", "sessions") and len(parts) == 3 and parts[2] == "tree":
             return app.chat_tree(parts[1])
+        if route == ("POST", "sessions") and len(parts) == 3 and parts[2] == "tree-wake":
+            return app.chat_tree_wake(parts[1])
         if route == ("POST", "sessions") and len(parts) == 3:
             s = app.get(parts[1])
             act = parts[2]

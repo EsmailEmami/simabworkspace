@@ -215,10 +215,23 @@ class ChatsMcp(unittest.TestCase):
         self.assertEqual(t["nodes"][2]["readAt"], 0, "its report is not read yet")
         self.assertIsInstance(t["nodes"][2]["quiet"], int)
 
+    def test_wake_once_when_its_chats_finished_unread(self):
+        run = lambda: json.loads(subprocess.run([sys.executable, "-c", sw.CHATS_MCP_PY, "--wake", PARENT], capture_output=True,
+                                                timeout=10, env={"HOME": self.home}).stdout)
+        k1, _ = self.child(PARENT, "one")
+        k2, _ = self.child(PARENT, "two")
+        self.relay(k1, [{"type": "result", "result": "a", "total_cost_usd": 0.1}])
+        self.relay(k2, [{"type": "assistant", "message": {"content": []}}])
+        self.assertEqual(run(), {"wake": False}, "one still works: wait_chats / the next check handles it")
+        self.relay(k2, [{"type": "result", "result": "b", "total_cost_usd": 0.1}])
+        self.assertEqual(run(), {"wake": True, "titles": sorted(["one", "two"], key=lambda t: {"one": k1, "two": k2}[t])})
+        self.assertEqual(run(), {"wake": False}, "only once (one device)")
+
     def test_claude_is_told_to_split_work_by_itself(self):
         k1, _ = self.child(PARENT)
         self.assertIn("without being asked", self.guide)
         self.assertIn("never split just to split", self.guide)
+        self.assertIn("Do not end your turn to wait", self.guide)
         self.assertIn("Never hand the user a prompt to paste", self.guide)
         k2, _ = self.child(k1)
         k3, _ = self.child(k2)

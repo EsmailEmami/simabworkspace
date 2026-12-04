@@ -1323,6 +1323,31 @@ const tests = {
     }
   },
 
+  async 'chat tree: chats that finished after my turn ended are read: one message, once, only when idle'() {
+    const wait = () => new Promise((r) => setTimeout(r, 0));
+    const { tab } = newTab();
+    tab.info.spec.relay = 'aaaaaaaaaaaaaaaa';
+    tab.conn = 'online';
+    const api0 = global.apiImpl, calls = [], sent = [];
+    global.apiImpl = (m, u) => { calls.push(m + ' ' + u); return Promise.resolve({ wake: true, titles: ['Fix build'] }); };
+    tab.sendText = (x) => { sent.push(x); return true; };
+    const tree = { nodes: [{ key: 'aaaaaaaaaaaaaaaa', depth: 0 },
+      { key: 'bbbbbbbbbbbbbbbb', depth: 1, state: 'done', readAt: 0 },
+      { key: 'cccccccccccccccc', depth: 1, state: 'done', readAt: 5 }] };
+    try {
+      tab.busy = true;
+      await tab.wakeForKids(tree); await wait();
+      assert.strictEqual(calls.length, 0, 'busy (maybe inside wait_chats): nothing');
+      tab.busy = false;
+      await tab.wakeForKids(tree); await wait();
+      assert.deepStrictEqual(calls, ['POST sessions/c1/tree-wake']);
+      assert.strictEqual(sent.length, 1);
+      assert.match(sent[0], /“Fix build”.*chat_answer/);
+      await tab.wakeForKids(tree); await wait();
+      assert.strictEqual(calls.length, 1, 'the same chats: not asked again');
+    } finally { global.apiImpl = api0; }
+  },
+
   async 'token saving: rules go into CLAUDE.md once, a new file when missing, never over a read error'() {
     const wait = () => new Promise((r) => setTimeout(r, 0));
     const { tab } = newTab();

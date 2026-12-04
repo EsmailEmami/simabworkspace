@@ -2341,9 +2341,28 @@
     return api('GET', 'sessions/' + this.id + '/tree').then(function (t) {
       if (self.closed) return t;
       var live = self.renderKids(t);
+      if (!live) self.wakeForKids(t);
       self.kidsTimer = setTimeout(function () { self.refreshKids(); }, live ? 5000 : 60000);
       return t;
     }).catch(function () { if (!self.closed) self.kidsTimer = setTimeout(function () { self.refreshKids(); }, 15000); });
+  };
+
+  // its chats finished after its turn ended ("I'll wait for them…"): nothing would tell it, so the app asks it
+  // to read their reports (the server lets only one device do it, once per set of chats)
+  var KIDS_DONE_ASK = 'The chats you started have finished: %s. Read their reports (chat_answer) and give me one combined answer.';
+  P.wakeForKids = function (t) {
+    var self = this, me = (this.info.spec || {}).relay;
+    var mine = ((t && t.nodes) || []).find(function (n) { return n.key === me; }), depth = mine ? mine.depth : 0;
+    var todo = ((t && t.nodes) || []).filter(function (n) {
+      return n.depth === depth + 1 && !n.readAt && /^(done|closed \(finished)/.test(n.state || '');
+    });
+    var sig = todo.map(function (n) { return n.key; }).sort().join(',');
+    if (!todo.length || this.busy || this.conn !== 'online' || sig === this.wokeSig) return Promise.resolve(false);
+    this.wokeSig = sig;
+    return api('POST', 'sessions/' + this.id + '/tree-wake').then(function (r) {
+      if (!r || !r.wake || self.busy) return false;
+      return self.sendText(KIDS_DONE_ASK.replace('%s', (r.titles || []).map(function (x) { return '“' + x + '”'; }).join(', ')));
+    }).catch(function () { self.wokeSig = ''; return false; });
   };
 
   // returns true while a chat of the tree still works (opening / working / waiting)

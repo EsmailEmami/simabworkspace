@@ -256,6 +256,18 @@ class SpawnSettings(unittest.TestCase):
         self.assertEqual(b, {"model": "opus", "effort": "high", "mode": "default"}, "plan is not inherited")
         self.assertIn("## Report", sw.CHATS_REPORT)
 
+    def test_reopening_a_chat_does_not_claim_a_started_chat(self):
+        # a resumed chat went through the start_chat claim with no key: "cannot access local variable 'k'"
+        app = sw.App.__new__(sw.App)
+        app._restored, app.sessions = mock.Mock(), {}
+        app.store, app.web = mock.Mock(settings={}), True
+        app.projects = lambda **kw: []
+        with mock.patch.object(sw.App, "conf", {}), mock.patch.object(sw, "remote_python") as rp, \
+                mock.patch.object(sw, "build_chat", side_effect=RuntimeError("built")):
+            with self.assertRaisesRegex(RuntimeError, "built"):
+                app._create_session({"kind": "chat", "resume": "11111111-2222-3333-4444-555555555555"})
+        rp.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

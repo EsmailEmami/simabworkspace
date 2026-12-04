@@ -58,7 +58,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.87.1"
+VERSION = "1.87.2"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -12956,13 +12956,7 @@ class App:
             same = next((x for x in list(self.sessions.values()) if isinstance(x, ChatSession) and not x.closed
                          and body["resume"] in (x.session_id, x.spec.get("resume"))), None)
             if same:
-                return same.info()
-            try:
-                card = remote_python(self.conf, CHATS_CLAIM_PY, [k], multiplex=bool(self.store.settings.get("sshMultiplex")))
-            except ApiError as e:
-                log_line(f"started chat {k}: {e.message}")
-                card = {}
-            body = dict(body, spawnCard=card if isinstance(card, dict) else {})          # already open (maybe in another window): that tab, not a second Claude
+                return same.info()          # already open (maybe in another window): that tab, not a second Claude
         if body.get("kind") == "chat" and body.get("watch") is True:
             conv = body.get("resume") if isinstance(body.get("resume"), str) else ""
             if not UUID_RE.fullmatch(conv):
@@ -13000,6 +12994,12 @@ class App:
                          and x.relay_key == k), None)
             if same:
                 return same.info()
+            try:
+                card = remote_python(self.conf, CHATS_CLAIM_PY, [k], multiplex=bool(self.store.settings.get("sshMultiplex")))
+            except ApiError as e:
+                log_line(f"started chat {k}: {e.message}")
+                card = {}
+            body = dict(body, spawnCard=card if isinstance(card, dict) else {})
         if body.get("kind") == "chat":
             built = build_chat(body, self.conf, self.store, self.projects(max_age=10),
                                prefer="" if self.web else self.pc.cfg()["id"])

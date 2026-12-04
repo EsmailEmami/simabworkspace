@@ -462,6 +462,7 @@
           h('label', { class: 'clip', title: 'Attach image' }, '+', h('input', { type: 'file', accept: 'image/*', multiple: true, class: 'hidden', onchange: function (e) { self.addFiles(e.target.files); e.target.value = ''; } })),
           h('span', { class: 'grow' }),
           h('button', { class: 'link cb-hist', title: 'Past conversations', onclick: function () { self.historyMenu(); } }, h('span', { class: 'lbl' }, 'history'), h('span', { class: 'ico' }, '⟲')),
+          this.ctxEl = h('button', { class: 'link cb-ctx hidden', onclick: function (ev) { self.ctxMenu(ev.currentTarget); } }),
           h('button', { class: 'link cb-new', title: 'Start a new conversation in this tab', onclick: function () { self.newChat(); } }, h('span', { class: 'lbl' }, 'new'), h('span', { class: 'ico' }, '✎')),
           this.micBtn, this.actionBtn)));
 
@@ -577,6 +578,9 @@
         self.reset();
         self.sessionId = '';                       // a new conversation: the old one is gone from this tab
         if (self.info.spec) delete self.info.spec.resume;
+        self.setCtx(0);
+        self.freshShown = false;
+        if (self.handoffText) { self.ta.value = self.handoffText; self.handoffText = ''; self.autosize(); }
         self.prefillStarter();
       } else if (m.t === 'title') {
         // Claude named the conversation (or it was renamed): the tab shows that name, like in VS Code
@@ -1198,6 +1202,8 @@
       if (typeof f === 'string' && f[0] === '/') self.usedFiles[f] = 1;
     });
     if (e.parent_tool_use_id) { this.subagent(e.parent_tool_use_id, msg); return; }
+    var ctx = ctxTokens(msg.usage);
+    if (ctx) this.setCtx(ctx);
     // Claude's own "API Error: …" stand-in answer: the result line under it says it once, with a hint and Retry
     if (msg.model === '<synthetic>' && (msg.content || []).some(function (b) { return b.type === 'text' && /^API Error/.test(b.text || ''); })) {
       (msg.content || []).forEach(function (b) { var d = self.takeDraft(msg.id, b.type); if (d) d.remove(); });
@@ -1434,8 +1440,11 @@
       ? ' (model ' + (Math.min(e.duration_api_ms, e.duration_ms) / 1000).toFixed(1) + 's)' : ''));
     if (e.num_turns) parts.push(e.num_turns + (e.num_turns === 1 ? ' turn' : ' turns'));
     if (typeof e.total_cost_usd === 'number') parts.push('$' + e.total_cost_usd.toFixed(3));
+    if (this.ctxTok) parts.push(fmtTok(this.ctxTok) + ' context');
     var err = e.is_error || (e.subtype && e.subtype !== 'success');
     var line = this.add(h('div', { class: 'result-line' + (err ? ' err' : '') }, (err ? '✗ ' : '✓ ') + parts.join(' · ')));
+    if (this.handoffWait && !this.replaying) this.finishHandoff(err ? '' : (typeof e.result === 'string' ? e.result : speech));
+    else if (!err && !this.replaying) this.suggestFresh(line);
     if (speech.trim() && window.SWSound && window.speechSynthesis) line.append(this.readBtn(speech));
     if (err && e.result) {
       var hint = apiErrorHint(String(e.result));
@@ -2177,6 +2186,101 @@
     this.autosize();
   };
 
+  // ------------------------------------------------------------ keeping a chat cheap
+  // every message sends the whole conversation again: a long one costs more on each turn
+  var CTX_LONG = 120000;
+  var HANDOFF_ASK = 'Write a short handoff note so this work can continue in a NEW conversation: the goal, ' +
+    'what is done (files with line numbers), decisions and why, what is left, and the next step. ' +
+    'No code blocks, under 300 words. Do not change any files.';
+  var LEAN_MARK = '<!-- simab: token-saving rules -->';
+  var LEAN_RULES = LEAN_MARK + '\n## Token-saving rules\n' +
+    '- Find, then read: search (grep) first, then read only the lines you need. Never read a whole big, generated or lock file. Never read a file twice.\n' +
+    '- Keep tool output short: pipe to head/tail; builds and tests `2>&1 | tail -30`.\n' +
+    '- Small edits: the smallest unique text to replace; write whole files only when new.\n' +
+    '- No sub-agents for a search of a few steps.\n' +
+    '- Run only the tests for what changed.\n' +
+    '- Act once you know enough; keep answers short: what changed, file:line, what is left.\n';
+
+  // the context Claude read for one answer: everything sent in, cached or not
+  function ctxTokens(u) {
+    if (!u) return 0;
+    return (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.output_tokens || 0);
+  }
+  SW.ctxTokens = ctxTokens;
+  SW.LEAN_RULES = LEAN_RULES;
+
+  P.setCtx = function (n) {
+    this.ctxTok = n;
+    if (!this.ctxEl) return;
+    this.ctxEl.classList.toggle('hidden', !n);
+    this.ctxEl.classList.toggle('long', n >= CTX_LONG);
+    this.ctxEl.textContent = n ? fmtTok(n) : '';
+    this.ctxEl.title = n ? 'This conversation: ' + fmtTok(n) + ' tokens are sent with every message' +
+      (n >= CTX_LONG ? ' — long: continue in a new chat to spend less' : '') : '';
+  };
+
+  P.ctxMenu = function (anchor) {
+    var self = this, r = anchor.getBoundingClientRect();
+    SW.showMenu(r.left, r.top, [
+      { label: 'Continue in a new chat (with a summary)', action: function () { self.handoff(); } },
+      { label: 'Compact this conversation', action: function () { self.compact(); } },
+      { label: 'Add token-saving rules to CLAUDE.md', action: function () { self.leanRules(); } }
+    ]);
+  };
+
+  // a long conversation: offer once to go on in a fresh one
+  P.suggestFresh = function (line) {
+    var self = this;
+    if (this.freshShown || this.agent || (this.ctxTok || 0) < CTX_LONG) return;
+    this.freshShown = true;
+    line.append(h('div', { class: 'rl-hint rl-fresh' }, 'Long conversation (' + fmtTok(this.ctxTok) + ' tokens each message). ',
+      h('button', { class: 'rl-retry', title: 'Claude writes a summary; a new chat starts with it', onclick: function () { self.handoff(); } }, 'Continue in a new chat'),
+      h('button', { class: 'rl-retry', title: 'Claude shortens this conversation (/compact)', onclick: function () { self.compact(); } }, 'Compact')));
+  };
+
+  P.sendText = function (text) {
+    if (this.busy) { toast('Claude is working — try again when it is done', 'warn'); return false; }
+    this.ta.value = text;
+    this.submit();
+    return true;
+  };
+
+  P.compact = function () { this.sendText('/compact'); };
+
+  P.handoff = function () {
+    if (this.handoffWait) return;
+    var keep = this.ta.value;
+    if (this.sendText(HANDOFF_ASK)) { this.handoffWait = true; this.handoffKeep = keep; }
+  };
+
+  P.finishHandoff = function (summary) {
+    var self = this, keep = this.handoffKeep || '';
+    this.handoffWait = false;
+    this.handoffKeep = '';
+    if (!String(summary || '').trim()) { toast('No summary came back — the conversation stays as it is', 'warn'); return; }
+    this.handoffText = 'Continue the work from my previous conversation. Its summary:\n\n' + String(summary).trim() + '\n\n' + (keep.trim() ? keep.trim() + '\n' : '');
+    api('POST', 'sessions/' + this.id + '/new-chat').then(function (info) { self.info = info; self.focus(); })
+      .catch(function (e) { self.handoffText = ''; fail(e); });
+  };
+
+  // appends the rules once (a marker line), to CLAUDE.md in the project's root
+  P.leanRules = function () {
+    var key = encodeURIComponent(this.info.spec.project || '~');
+    var write = function (old, mtime) {
+      if (old.indexOf(LEAN_MARK) >= 0) { toast('CLAUDE.md already has the token-saving rules', 'ok'); return null; }
+      var text = old ? old.replace(/\s*$/, '\n\n') + LEAN_RULES : LEAN_RULES;
+      return api('POST', 'fs/' + key + '/write', { path: 'CLAUDE.md', text: text, mtime: mtime || '', force: !old })
+        .then(function () { toast('Token-saving rules added to CLAUDE.md — new chats follow them', 'ok'); });
+    };
+    api('GET', 'fs/' + key + '/read?path=CLAUDE.md').then(function (d) {
+      if (typeof d.text !== 'string') throw new Error('CLAUDE.md is not a text file');
+      return write(d.text, d.mtime);
+    }, function (e) {
+      if (!/not a file/.test(e.message || '')) throw e;     // a real error: never overwrite blindly
+      return write('', '');
+    }).catch(fail);
+  };
+
   P.newChat = function () {
     var self = this;
     var go = function () { api('POST', 'sessions/' + self.id + '/new-chat').then(function (info) { self.info = info; self.focus(); }).catch(fail); };
@@ -2202,6 +2306,9 @@
     SW.showMenu(x, y, read.concat([
       { label: 'Rename…', action: function () { SW.renameTab(self); } },
       { label: 'New conversation', action: function () { self.newChat(); } },
+      this.agent ? null : { label: 'Continue in a new chat (with a summary)', action: function () { self.handoff(); } },
+      this.agent ? null : { label: 'Compact this conversation', action: function () { self.compact(); } },
+      this.agent ? null : { label: 'Add token-saving rules to CLAUDE.md', action: function () { self.leanRules(); } },
       this.agent ? null : { label: 'Past conversations…', action: function () { self.historyMenu(); } },
       { label: 'Restart ' + this.who + ' (same conversation)', action: function () { self.restart(); } },
       { label: 'Copy whole conversation', action: function () { navigator.clipboard.writeText(self.msgs.innerText).then(function () { toast('Copied', 'ok'); }).catch(fail); } },

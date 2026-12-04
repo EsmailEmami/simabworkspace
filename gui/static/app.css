@@ -373,6 +373,9 @@ details.thinking.live summary { animation: pulse 1.4s infinite; }
 .result-line.err { color: var(--err); }
 .result-line .rl-hint { color: var(--muted, var(--faint)); margin-top: 2px; font-family: var(--sans, inherit); }
 .result-line .rl-retry { margin-top: 4px; font: 11px var(--mono); padding: 2px 8px; }
+.result-line .rl-fresh .rl-retry { margin-right: 6px; }
+.cb-ctx { font: 11px var(--mono); opacity: .7; }
+.cb-ctx.long { color: var(--warn, #d08a00); opacity: 1; }
 .rl-read { font: 11px var(--mono); color: var(--faint); background: none; border: 0; padding: 2px 6px; margin-left: 8px; cursor: pointer; border-radius: 4px; }
 .rl-read:hover, .rl-read.on { color: var(--accent); }
 @media (pointer: coarse) { .rl-read { padding: 6px 10px; } }

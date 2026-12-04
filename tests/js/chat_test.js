@@ -1150,6 +1150,61 @@ const tests = {
     }
   },
 
+  async 'token saving: context chip, long-chat offer once, handoff opens a new chat with the summary'() {
+    const { tab, feed, ws } = newTab();
+    const sent = [], calls = [];
+    ws.readyState = 1; ws.send = (m) => sent.push(JSON.parse(m));
+    global.apiImpl = (m, p) => { calls.push(m + ' ' + p); return Promise.resolve(tab.info); };
+    feed({ t: 's', state: { alive: true }, events: [] });
+    tab.conn = 'online';
+    const u = { input_tokens: 5, cache_read_input_tokens: 130000, cache_creation_input_tokens: 0, output_tokens: 10 };
+    feed({ t: 'e', e: { type: 'assistant', message: { id: 'a1', content: [{ type: 'text', text: 'hi' }], usage: u } } });
+    assert.strictEqual(tab.ctxTok, 130015);
+    assert.ok(tab.ctxEl.classList.contains('long'));
+    feed({ t: 'e', e: { type: 'result', subtype: 'success', result: 'hi', duration_ms: 1000 } });
+    assert.match(tab.msgs.textContent, /130\.0k context/);
+    assert.strictEqual(byClass(tab.msgs, 'rl-fresh').length, 1);
+    feed({ t: 'e', e: { type: 'result', subtype: 'success', result: 'hi', duration_ms: 1000 } });
+    assert.strictEqual(byClass(tab.msgs, 'rl-fresh').length, 1, 'offered once');
+    tab.ta.value = 'next: tests';
+    tab.handoff();
+    assert.match(sent[sent.length - 1].content[0].text, /handoff note/);
+    feed({ t: 'e', e: { type: 'result', subtype: 'success', result: 'Goal: X. Left: Y.', duration_ms: 1000 } });
+    assert.ok(calls.includes('POST sessions/c1/new-chat'));
+    feed({ t: 'clear' });
+    assert.match(tab.ta.value, /Goal: X\. Left: Y\./);
+    assert.match(tab.ta.value, /next: tests/);
+    assert.ok(!tab.ctxTok && tab.ctxEl.classList.contains('hidden'));
+    tab.compact();
+    assert.strictEqual(sent[sent.length - 1].content[0].text, '/compact');
+    global.apiImpl = () => Promise.resolve({});
+  },
+
+  async 'token saving: rules go into CLAUDE.md once, a new file when missing, never over a read error'() {
+    const wait = () => new Promise((r) => setTimeout(r, 0));
+    const { tab } = newTab();
+    const writes = [];
+    let read;
+    global.apiImpl = (m, p, b) => m === 'GET' ? read() : (writes.push(b), Promise.resolve({}));
+    read = () => Promise.reject(new Error('not a file'));
+    tab.leanRules(); await wait();
+    assert.strictEqual(writes.length, 1);
+    assert.ok(writes[0].force && writes[0].text === global.SW.LEAN_RULES);
+    read = () => Promise.resolve({ text: '# P\n', mtime: 7 });
+    tab.leanRules(); await wait();
+    assert.strictEqual(writes[1].text, '# P\n\n' + global.SW.LEAN_RULES);
+    assert.ok(!writes[1].force && writes[1].mtime === 7);
+    read = () => Promise.resolve({ text: writes[1].text, mtime: 8 });
+    tab.leanRules(); await wait();
+    assert.strictEqual(writes.length, 2, 'already there');
+    read = () => Promise.reject(new Error('connection lost'));
+    const quiet = () => {}; process.on('unhandledRejection', quiet);
+    tab.leanRules(); await wait();
+    assert.strictEqual(writes.length, 2, 'no write after a real error');
+    process.off('unhandledRejection', quiet);
+    global.apiImpl = () => Promise.resolve({});
+  },
+
   'markdown: code, lists, tables, links'() {
     const md = global.SWChat.markdown('# عنوان\n\nمتن `کد` و **پررنگ** https://x.dev\n\n- یک\n- دو\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```go\nfmt.Println(1)\n```');
     assert.strictEqual(md.querySelectorAll('h3').length, 1);

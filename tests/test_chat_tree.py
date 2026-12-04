@@ -216,6 +216,7 @@ class ChatsMcp(unittest.TestCase):
         k1, _ = self.child(PARENT)
         self.assertIn("without being asked", self.guide)
         self.assertIn("never split just to split", self.guide)
+        self.assertIn("Never hand the user a prompt to paste", self.guide)
         k2, _ = self.child(k1)
         k3, _ = self.child(k2)
         self.call(k3, ("list_chats", {}))

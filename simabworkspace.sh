@@ -59,6 +59,7 @@
 #    1.86.0  2026-12-04  Chats spend fewer tokens: context size per chat, a long chat offers "Continue in a new chat" (with a summary) or Compact, token-saving rules for CLAUDE.md
 #    1.87.0  2026-12-04  Chats start chats (a tree): Claude gets start_chat / list_chats / wait_chats / chat_answer / send_chat / stop_chat, a cheaper model per child, short reports, the parent's mode, budget per tree, auto-close, same-file warning, tree view; ▶ chat and "Run all N in new chats" on prompt blocks
 #    1.87.1  2026-12-04  Claude splits big work into separate chats by itself (no need to ask)
+#    1.87.2  2026-12-04  Claude starts the next chat itself instead of handing you a prompt to paste
 #    1.87.2  2026-12-04  fix: reopening a chat failed with "cannot access local variable k"
 #    1.85.1  2026-12-03  Commands the chats run on your computer (go build, npm …) run at a low priority: the desktop no longer freezes
 #    1.85.0  2026-12-02  No own server copy per computer by default; Settings → Sync lists and cleans up every project's copies; the move asks instead of refusing

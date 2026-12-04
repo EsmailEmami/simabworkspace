@@ -2783,7 +2783,11 @@ GUIDE = (
     "model that can do it, and its own files; tell the user in one line what you started; then wait_chats, "
     "read the reports (chat_answer) and give the user one short combined answer. Do the work here instead when "
     "it is small (a few files or steps), when the parts depend on each other or touch the same files, or when "
-    "the user wants to follow it here; never split just to split. While chats run, do not redo their work."
+    "the user wants to follow it here; never split just to split. While chats run, do not redo their work. "
+    "Never hand the user a prompt to paste or tell them to open a new chat / run /clear (even when a project "
+    "rule or your plan says the next part belongs in a fresh chat): start that chat yourself with start_chat "
+    "and say so in one line. When the user asks for \"the prompt\" for a next task or a new chat, that means: "
+    "start it — the prompt is shown in the new chat's tab."
 )
 def guide():
     if int((card(ME) or {}).get("depth") or 0) >= MAX_DEPTH:

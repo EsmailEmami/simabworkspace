@@ -2351,29 +2351,50 @@
     var nodes = ((t && t.nodes) || []).filter(function (n) { return n.key !== me; });
     this.kidsEl.classList.toggle('hidden', !nodes.length);
     if (!nodes.length) { this.kidsEl.replaceChildren(); return false; }
-    var live = 0, done = 0;
-    nodes.forEach(function (n) { var st = String(n.state || '').split(' ')[0]; if (st === 'done' || st === 'closed') done++; else live++; });
+    var cnt = { working: 0, need: 0, idle: 0, done: 0 };
+    nodes.forEach(function (n) { cnt[kidState(n).group]++; });
+    var live = cnt.working + cnt.need;
     var head = h('div', { class: 'ag-head', title: 'Show / hide the list', onclick: function () {
       self.kidsFold = !self.kidsFold; self.kidsEl.classList.toggle('fold', !!self.kidsFold);
-    } }, (self.kidsFold ? '▸ ' : '▾ ') + nodes.length + (nodes.length === 1 ? ' chat' : ' chats') + ' · ' + live + ' working · ' + done + ' done · $' +
+    } }, (self.kidsFold ? '▸ ' : '▾ ') + nodes.length + (nodes.length === 1 ? ' chat' : ' chats') + ' · ' +
+      ['working', 'need', 'idle', 'done'].filter(function (g) { return cnt[g]; }).map(function (g) { return cnt[g] + ' ' + KID_GROUP[g]; }).join(' · ') + ' · $' +
       Number(t.cost || 0).toFixed(2) + (t.budget > 0 ? ' of $' + Number(t.budget).toFixed(2) : ''));
     this.kidsEl.classList.toggle('fold', !!this.kidsFold);
     this.kidsEl.replaceChildren.apply(this.kidsEl, [head].concat(nodes.map(function (n) {
-      var st = String(n.state || ''), k = st.split(' ')[0], mark = TREE_MARK[k] || '';
-      return h('div', { class: 'ag kid', title: 'Show this chat', onclick: function () { self.showTreeChat(n); } },
+      var ks = kidState(n);
+      return h('div', { class: 'ag kid ' + ks.group, title: ks.tip, onclick: function () { self.showTreeChat(n); } },
         h('span', { class: 'kid-ind' }, new Array(Math.max(0, n.depth || 0)).join('  ') + (n.depth > 1 ? '↳ ' : '')),
-        k === 'working' || k === 'opening' ? h('i', { class: 'spin' }) : h('span', { class: 'kid-mark' }, mark),
-        h('b', { dir: 'auto' }, n.title || 'chat'), h('span', { class: 'ag-last' }, st.replace(/ \(.*$/, '')),
+        ks.spin ? h('i', { class: 'spin' }) : h('span', { class: 'kid-mark' }, ks.mark),
+        h('b', { dir: 'auto' }, n.title || 'chat'), h('span', { class: 'kid-st' }, ks.label),
+        h('span', { class: 'ag-last' }, ks.more),
         n.model ? h('span', { class: 'ag-type' }, n.model) : null,
         h('span', { class: 'ag-time' }, '$' + Number(n.cost || 0).toFixed(2)));
     })));
     return live > 0;
   };
 
+  // what a chat of the tree is doing, in words: label (coloured by group), detail, tooltip
+  var KID_GROUP = { working: 'working', need: 'need you', idle: 'not started', done: 'done' };
+  function kidState(n) {
+    var st = String(n.state || ''), k = st.split(' ')[0], now = Date.now() / 1000;
+    var short = function (sec) { return fmtDur(Math.max(0, sec) * 1000).replace(/ \d+s$/, ''); };
+    var quiet = n.quiet > 0 ? 'last output ' + short(n.quiet) + ' ago' : '';
+    var started = n.at > 0 ? 'started ' + short(now - n.at) + ' ago' : '';
+    if (k === 'opening') return { group: 'working', spin: true, label: 'starting', more: started, tip: 'Its tab is opening and its prompt is being sent' };
+    if (k === 'working') return { group: 'working', spin: true, label: 'working', more: [quiet, started].filter(Boolean).join(' · '), tip: 'Claude is working on it — click to watch' };
+    if (k === 'waiting') return { group: 'need', mark: '!', label: 'needs you', more: 'a permission or a question', tip: 'It waits for your answer in its tab — click to open it' };
+    if (k === 'not') return { group: 'idle', mark: '○', label: 'not started', more: 'click to start it', tip: 'No app was open when it was created, so its prompt was never sent — click to open it and send it' };
+    if (k === 'done') return { group: 'done', mark: '✓', label: 'done', more: n.readAt > 0 ? 'report read ' + short(now - n.readAt) + ' ago' : 'report not read yet', tip: 'Finished — click to see its answer' };
+    if (k === 'closed') return { group: 'done', mark: '■', label: 'closed', more: /finished/.test(st) ? 'finished' : 'stopped before it finished', tip: 'Its Claude has stopped — click to see the conversation' };
+    return { group: 'idle', mark: '?', label: k || 'unknown', more: '', tip: st };
+  }
+
   P.showTreeChat = function (n) {
     var open = (SW.S.tabs || []).find(function (t) { return t.isChat && !t.gone && t.info.spec && t.info.spec.relay === n.key; });
     if (open) { SW.activate(open); return Promise.resolve(open); }
-    return SW.openSession({ kind: 'chat', project: this.info.spec.project || undefined, relay: n.key, title: '↳ ' + (n.title || 'chat') });
+    var spec = { kind: 'chat', project: this.info.spec.project || undefined, relay: n.key, title: '↳ ' + (n.title || 'chat') };
+    if (/^not opened/.test(n.state || '')) spec.spawn = true;   // never started: the server claims its prompt and sends it
+    return SW.openSession(spec);
   };
 
   P.queueSend = function (text) {

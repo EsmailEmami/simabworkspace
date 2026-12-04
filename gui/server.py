@@ -58,7 +58,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.87.4"
+VERSION = "1.87.5"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -2760,7 +2760,8 @@ def tree_json(k):
         c = card(x) or {"key": x}
         s = scan(x) if c.get("parent") else {"state": "", "cost": scan(x)["cost"]}
         nodes.append({"key": x, "title": c.get("title") or "", "depth": depth, "state": s["state"],
-                      "cost": round(s["cost"], 4), "model": c.get("model") or ""})
+                      "cost": round(s["cost"], 4), "model": c.get("model") or "",
+                      "at": c.get("at") or 0, "readAt": c.get("readAt") or 0, "quiet": round(s.get("quiet") or 0)})
         for d in kids(x):
             walk(d["key"], depth + 1)
     walk(top, 0)

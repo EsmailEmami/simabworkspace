@@ -1282,7 +1282,9 @@ const tests = {
     global.apiImpl = () => { asked++; return Promise.resolve({ cost: 0.75, budget: 10, nodes: [
       { key: 'aaaaaaaaaaaaaaaa', title: '', depth: 0, state: 'working', cost: 0.5 },
       { key: 'bbbbbbbbbbbbbbbb', title: 'Vector status', depth: 1, state: 'working', cost: 0.2, model: 'sonnet' },
-      { key: 'cccccccccccccccc', title: 'Cache check', depth: 1, state: 'done', cost: 0.05, model: 'haiku' }] }); };
+      { key: 'cccccccccccccccc', title: 'Cache check', depth: 1, state: 'done', cost: 0.05, model: 'haiku', readAt: Date.now() / 1000 - 120 },
+      { key: 'dddddddddddddddd', title: 'Rules cost', depth: 1, state: 'not opened (Simab Workspace was not open to start it)', cost: 0, model: 'opus' },
+      { key: 'eeeeeeeeeeeeeeee', title: 'Perm', depth: 1, state: 'waiting for the user (a permission or a question in its tab)', cost: 0 }] }); };
     global.SW.openSession = (spec) => { opened.push(spec); return Promise.resolve(null); };
     try {
       assert.ok(tab.kidsEl.classList.contains('hidden'));
@@ -1298,7 +1300,14 @@ const tests = {
       assert.ok(asked >= 1);
       assert.ok(!tab.kidsEl.classList.contains('hidden'));
       const txt = tab.kidsEl.textContent;
-      assert.match(txt, /2 chats · 1 working · 1 done · \$0\.75 of \$10\.00/);
+      assert.match(txt, /4 chats · 1 working · 1 need you · 1 not started · 1 done · \$0\.75 of \$10\.00/);
+      const rows = tab.kidsEl.querySelectorAll('.kid');
+      assert.ok(rows[0].classList.contains('working') && /working/.test(rows[0].textContent));
+      assert.match(rows[1].textContent, /done.*report read 2m ago/);
+      assert.ok(rows[2].classList.contains('idle') && /not started.*click to start it/.test(rows[2].textContent));
+      assert.ok(rows[3].classList.contains('need') && /needs you/.test(rows[3].textContent));
+      rows[2].click();
+      assert.strictEqual(opened.pop().spawn, true, 'a chat never started is opened as a spawn: its prompt gets sent');
       assert.match(txt, /Vector status/); assert.match(txt, /Cache check/); assert.match(txt, /\$0\.05/);
       assert.ok(!/top chat/.test(txt), 'this chat itself is not listed');
       tab.kidsEl.querySelectorAll('.kid')[1].click();

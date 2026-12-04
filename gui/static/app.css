@@ -667,6 +667,11 @@ select.inl-sel { font-size: 12px; padding: 1px 4px; border: 1px solid var(--line
 .ag-last { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font: 11.5px var(--mono); unicode-bidi: plaintext; }
 .ag-time { font: 10.5px var(--mono); color: var(--faint); flex: none; }
 .kids .ag-head { cursor: pointer; }
+.kid-st { font: 11px var(--mono); flex: none; color: var(--muted); }
+.kid.working .kid-st { color: var(--accent); }
+.kid.need .kid-st, .kid.need .kid-mark { color: var(--err); font-weight: 600; }
+.kid.idle .kid-st, .kid.idle .kid-mark { color: var(--warn); }
+.kid.done .kid-st, .kid.done .kid-mark { color: var(--ok); }
 .kids.fold .ag { display: none; }
 .kid-ind { white-space: pre; font: 11px var(--mono); color: var(--faint); flex: none; }
 .kid-mark { font: 11px var(--mono); color: var(--accent); flex: none; width: 10px; text-align: center; }

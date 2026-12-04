@@ -211,6 +211,9 @@ class ChatsMcp(unittest.TestCase):
         self.assertEqual(t["root"], PARENT)
         self.assertEqual([(n["key"], n["depth"]) for n in t["nodes"]], [(PARENT, 0), (k1, 1), (k2, 2)])
         self.assertEqual((t["nodes"][2]["state"], t["cost"], t["budget"]), ("done", 0.5, 5.0))
+        self.assertGreater(t["nodes"][2]["at"], 0, "when it was started, for the app's 'started 3m ago'")
+        self.assertEqual(t["nodes"][2]["readAt"], 0, "its report is not read yet")
+        self.assertIsInstance(t["nodes"][2]["quiet"], int)
 
     def test_claude_is_told_to_split_work_by_itself(self):
         k1, _ = self.child(PARENT)

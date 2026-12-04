@@ -2468,7 +2468,7 @@ RELAY_KEY_RE = re.compile(r"[0-9a-f]{16}")
 CHATS_MAX_DEPTH = 3       # parent → child → grandchild → great-grandchild, no deeper
 CHATS_MAX_KIDS = 10       # children of one chat
 CHATS_MCP_PY = r'''
-import os, sys, json, time, secrets, threading
+import os, sys, json, time, signal, secrets, threading
 ME = os.environ.get("SIMAB_CHAT") or ""
 HOME = os.path.expanduser("~/.cache/simabworkspace")
 CH, TREE = os.path.join(HOME, "chats"), os.path.join(HOME, "tree")
@@ -2603,6 +2603,20 @@ def send_chat(a):
     finally:
         os.close(fd)
     return "sent to %s" % k, False
+def stop_chat(a):
+    k = str(a.get("id") or "")
+    if not mine(k):
+        return "no chat %s under this one" % k, True
+    keys, done = [k], []
+    while keys:                          # the chat and every chat under it
+        x = keys.pop()
+        keys += [c["key"] for c in kids(x)]
+        try:
+            os.kill(int(open(os.path.join(CH, x, "pid")).read().strip()), signal.SIGTERM)
+            done.append(x)
+        except (OSError, ValueError):
+            pass
+    return ("stopped: " + ", ".join(done)) if done else "chat %s was not running" % k, False
 def wait_chats(a):
     ids = [str(x) for x in (a.get("ids") or [])] or [c["key"] for c in kids(ME)]
     ids = [k for k in ids if mine(k)]
@@ -2633,6 +2647,10 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {"ids": {"type": "array", "items": S}, "timeout_s": {"type": "integer"}}}},
     {"name": "chat_answer", "fn": chat_answer, "description": "The last full answer of a chat this chat started (or one under it).",
      "inputSchema": {"type": "object", "properties": {"id": S, "max_chars": {"type": "integer"}}, "required": ["id"]}},
+    {"name": "stop_chat", "fn": stop_chat, "description":
+     "Stop a chat this chat started, and every chat under it (its Claude ends; its tab stays to read). "
+     "Use it when a chat goes the wrong way or is no longer needed.",
+     "inputSchema": {"type": "object", "properties": {"id": S}, "required": ["id"]}},
     {"name": "send_chat", "fn": send_chat, "description":
      "Send a follow-up message to a chat this chat started, when it is done with its turn.",
      "inputSchema": {"type": "object", "properties": {"id": S, "message": S}, "required": ["id", "message"]}},

@@ -31,7 +31,7 @@ class ChatsMcp(unittest.TestCase):
         out = {m["id"]: m for m in (json.loads(x) for x in r.stdout.splitlines())}
         self.assertEqual(out[0]["result"]["serverInfo"]["name"], "chats")
         self.assertEqual({t["name"] for t in out[1]["result"]["tools"]},
-                         {"start_chat", "list_chats", "wait_chats", "chat_answer", "send_chat"})
+                         {"start_chat", "list_chats", "wait_chats", "chat_answer", "send_chat", "stop_chat"})
         return [(out[10 + i]["result"]["content"][0]["text"], out[10 + i]["result"]["isError"]) for i in range(len(calls))]
 
     def child(self, me, title="t"):
@@ -110,6 +110,28 @@ class ChatsMcp(unittest.TestCase):
         (txt, _), = self.call(PARENT, ("wait_chats", {"ids": [k], "timeout_s": 5}))
         self.assertIn("[working]", txt)
         self.assertLess(time.time() - t, 20)
+
+    def test_stop_ends_the_chat_and_its_branch_only(self):
+        k1, _ = self.child(PARENT)
+        k2, _ = self.child(k1)
+        k3, _ = self.child(PARENT)
+        procs = {}
+        for k in (k1, k2, k3):
+            procs[k] = subprocess.Popen(["sleep", "60"])
+            self.relay(k, [])
+            Path(self.base, "chats", k, "pid").write_text(str(procs[k].pid))
+        try:
+            (txt, err), = self.call(k3, ("stop_chat", {"id": k1}))
+            self.assertTrue(err, "not a sibling")
+            (txt, err), = self.call(PARENT, ("stop_chat", {"id": k1}))
+            self.assertFalse(err, txt)
+            self.assertEqual(procs[k1].wait(5), -15)
+            self.assertEqual(procs[k2].wait(5), -15, "the grandchild too")
+            self.assertIsNone(procs[k3].poll(), "the other branch keeps working")
+        finally:
+            for p in procs.values():
+                p.kill()
+                p.wait()
 
     def test_claim_gives_the_prompt_once(self):
         k, _ = self.child(PARENT, "T")

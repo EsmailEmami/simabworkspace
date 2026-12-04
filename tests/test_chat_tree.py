@@ -21,13 +21,13 @@ class ChatsMcp(unittest.TestCase):
         self.base = os.path.join(self.home, ".cache", "simabworkspace")
         self.n = 0
 
-    def call(self, me, *calls):
+    def call(self, me, *calls, env=None):
         msgs = [{"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}},
                 {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}]
         for i, (name, args) in enumerate(calls):
             msgs.append({"jsonrpc": "2.0", "id": 10 + i, "method": "tools/call", "params": {"name": name, "arguments": args}})
         r = subprocess.run([sys.executable, "-c", sw.CHATS_MCP_PY], input="\n".join(json.dumps(m) for m in msgs).encode(),
-                           env={"HOME": self.home, "PATH": os.environ["PATH"], "SIMAB_CHAT": me},
+                           env=dict({"HOME": self.home, "PATH": os.environ["PATH"], "SIMAB_CHAT": me}, **(env or {})),
                            capture_output=True, timeout=30, cwd=self.home)
         out = {m["id"]: m for m in (json.loads(x) for x in r.stdout.splitlines())}
         self.assertEqual(out[0]["result"]["serverInfo"]["name"], "chats")
@@ -154,6 +154,63 @@ class ChatsMcp(unittest.TestCase):
         (a, _), = self.call(PARENT, ("chat_answer", {"id": k}))
         self.assertLess(len(a), 1600, "no report: only the end")
 
+    def test_budget_counts_the_whole_tree(self):
+        k1, _ = self.child(PARENT)
+        k2, _ = self.child(k1)
+        self.relay(PARENT, [{"type": "result", "result": "a", "total_cost_usd": 1.0}])
+        self.relay(k1, [{"type": "result", "result": "b", "total_cost_usd": 0.5},
+                        {"type": "result", "result": "c", "total_cost_usd": 0.25},     # Claude restarted: counted again
+                        {"type": "result", "result": "d", "total_cost_usd": 0.5}])
+        self.relay(k2, [{"type": "result", "result": "e", "total_cost_usd": 1.0}])
+        (txt, _), = self.call(PARENT, ("list_chats", {}), env={"SIMAB_BUDGET": "10"})
+        self.assertIn("tree spent $3.00 of $10.00", txt)
+        (txt, err), = self.call(k2, ("start_chat", {"prompt": "more work"}), env={"SIMAB_BUDGET": "3"})
+        self.assertTrue(err)
+        self.assertIn("budget reached", txt, "a grandchild sees the whole tree's spending")
+        (txt, err), = self.call(k2, ("start_chat", {"prompt": "more work"}))
+        self.assertFalse(err, "no budget = no limit")
+
+    def test_a_read_finished_quiet_chat_is_closed(self):
+        k, _ = self.child(PARENT)
+        p = subprocess.Popen(["sleep", "60"])
+        try:
+            d = self.relay(k, [{"type": "result", "result": "## Report\nok"}])
+            Path(d, "pid").write_text(str(p.pid))
+            self.call(PARENT, ("chat_answer", {"id": k}), ("list_chats", {}))
+            self.assertIsNone(p.poll(), "just read: still open")
+            c = json.loads(Path(self.base, "tree", k + ".json").read_text())
+            c["readAt"] -= 3600
+            Path(self.base, "tree", k + ".json").write_text(json.dumps(c))
+            old = time.time() - 3600
+            os.utime(Path(d, "out.log"), (old, old))
+            self.call(PARENT, ("list_chats", {}))
+            self.assertEqual(p.wait(5), -15)
+        finally:
+            p.kill()
+            p.wait()
+
+    def test_same_file_edited_by_two_chats_is_flagged(self):
+        k1, _ = self.child(PARENT)
+        k2, _ = self.child(PARENT)
+        edit = lambda f: {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Edit", "input": {"file_path": f}}]}}
+        self.relay(k1, [edit("src/a.py"), edit("src/b.py")])
+        self.relay(k2, [edit(os.path.join(self.home, "src/a.py"))])
+        (txt, _), = self.call(PARENT, ("list_chats", {}))
+        self.assertIn("edited by more than one chat", txt)
+        self.assertIn(os.path.join(self.home, "src/a.py"), txt)
+        self.assertNotIn("src/b.py —", txt)
+
+    def test_tree_json_for_the_app(self):
+        k1, _ = self.child(PARENT, "one")
+        k2, _ = self.child(k1, "two")
+        self.relay(k2, [{"type": "result", "result": "x", "total_cost_usd": 0.5}])
+        r = subprocess.run([sys.executable, "-c", sw.CHATS_MCP_PY, "--tree", k2], capture_output=True, timeout=10,
+                           env={"HOME": self.home, "SIMAB_BUDGET": "5"})
+        t = json.loads(r.stdout)
+        self.assertEqual(t["root"], PARENT)
+        self.assertEqual([(n["key"], n["depth"]) for n in t["nodes"]], [(PARENT, 0), (k1, 1), (k2, 2)])
+        self.assertEqual((t["nodes"][2]["state"], t["cost"], t["budget"]), ("done", 0.5, 5.0))
+
     def test_claim_gives_the_prompt_once(self):
         k, _ = self.child(PARENT, "T")
         run = lambda: json.loads(subprocess.run([sys.executable, "-c", sw.CHATS_CLAIM_PY, k], capture_output=True,
@@ -166,6 +223,8 @@ class ChatCommand(unittest.TestCase):
     def test_every_chat_with_a_key_gets_the_chats_tools(self):
         s = sw.chat_remote_script("~/p", "claude", [], PARENT)
         self.assertIn("--allowedTools mcp__chats --mcp-config", s)
+        self.assertEqual(json.loads(sw.chats_mcp_config(PARENT, 7))["mcpServers"]["chats"]["env"]["SIMAB_BUDGET"], "7")
+        self.assertIn("SIMAB_BUDGET", sw.chat_remote_script("~/p", "claude", [], PARENT, budget=7))
         cfg = sw.chats_mcp_config(PARENT)
         self.assertEqual(json.loads(cfg)["mcpServers"]["chats"]["env"], {"SIMAB_CHAT": PARENT})
         self.assertEqual(sw.chats_mcp_config("x; rm -rf ~"), "")

@@ -346,6 +346,7 @@ DEFAULT_SETTINGS = {
     "chatMode": "default",       # Claude chat: default (ask) | acceptEdits | plan | auto
     "chatModel": "opus",         # Opus 5.5 (the latest Opus)
     "chatEffort": "medium",      # thinking effort: low, medium, high, xhigh, max
+    "treeBudget": 10,            # USD one tree of chats (chats that start chats) may spend; 0 = no limit
     "keepComposer": False,       # chat: never hide the message box when away from the tab
     "copyOnSelect": True,
     "bellNotify": True,
@@ -371,7 +372,7 @@ SETTING_CHOICES = {
     "copyPull": ("notify", "auto", "off"),
 }
 SETTING_RANGES = {"fontSize": (9, 32), "scrollback": (1000, 100000), "port": (0, 65535), "guardDropPct": (1, 100),
-                  "guardDropFiles": (0, 10 ** 7),
+                  "guardDropFiles": (0, 10 ** 7), "treeBudget": (0, 10000),
                   "guardPausedMin": (0, 10080)}
 WHERE = ("local", "server")
 WIN_RE = re.compile(r"[a-z0-9]{4,16}")
@@ -2073,12 +2074,13 @@ def pc_edit_verdict(tool, mode):
     return True if mode in ("acceptEdits", "auto", "bypassPermissions") else False if mode == "plan" else None
 
 
-def chat_remote_script(rpath: str, claude_cmd: str, args: list, chat: str = "", pc: str = "", prefer: str = "") -> str:
+def chat_remote_script(rpath: str, claude_cmd: str, args: list, chat: str = "", pc: str = "", prefer: str = "",
+                       budget=0) -> str:
     """chat: the relay key of the chat tab — onpc sends it, so a question about a command goes to
     exactly that chat (not to whatever tab is open). prefer: the computer the chat was opened on — with no
     computer chosen, onpc runs there first and moves to another connected one only while it is off."""
     cmd = claude_cmd or "claude"
-    cj = chats_mcp_config(chat)          # the "chats" tools: this chat can start chats of its own
+    cj = chats_mcp_config(chat, budget)  # the "chats" tools: this chat can start chats of its own
     # a project built on the user's own computers: Claude is told to use onpc (see PC_HINT)
     inner = (CLAUDE_FIND + (CLAUDE_MISSING if cmd == "claude" else "")
              + (f"SIMAB_CHAT={chat}; export SIMAB_CHAT; " if RELAY_KEY_RE.fullmatch(chat or "") else "")
@@ -2467,62 +2469,98 @@ RELAY_KEY_RE = re.compile(r"[0-9a-f]{16}")
 # child's relay folder (chats/<key>/out.log) and write a message into its FIFO (chats/<key>/in).
 CHATS_MAX_DEPTH = 3       # parent → child → grandchild → great-grandchild, no deeper
 CHATS_MAX_KIDS = 10       # children of one chat
+CHATS_CLOSE_AFTER = 600   # s: a finished chat whose report its parent read, quiet this long → its Claude is closed
 CHATS_MCP_PY = r'''
 import os, sys, json, time, signal, secrets, threading
 ME = os.environ.get("SIMAB_CHAT") or ""
+try:
+    BUDGET = float(os.environ.get("SIMAB_BUDGET") or 0)      # USD per tree of chats, 0 = no limit
+except ValueError:
+    BUDGET = 0.0
 HOME = os.path.expanduser("~/.cache/simabworkspace")
 CH, TREE = os.path.join(HOME, "chats"), os.path.join(HOME, "tree")
 MAX_DEPTH, MAX_KIDS = @@DEPTH@@, @@KIDS@@
 MODELS, EFFORTS = ("haiku", "sonnet", "opus"), @@EFFORTS@@
+CLOSE_AFTER = @@CLOSE@@      # a finished chat whose report was read, quiet this long: its Claude is closed
+EDITS = ("Edit", "Write", "MultiEdit", "NotebookEdit", "mcp__pc__Edit", "mcp__pc__Write")
 REPORT = "## Report"
+TAIL = 4 * 1024 * 1024
 def report(ans):
     """The child's closing report (asked of every started chat), else the end of its answer."""
     i = ans.rfind(REPORT)
     return ans[i + len(REPORT):].strip() if i >= 0 else ("…" + ans[-1500:] if len(ans) > 1500 else ans)
-TAIL = 4 * 1024 * 1024
 def card(k):
     try:
         return json.load(open(os.path.join(TREE, k + ".json")))
     except (OSError, ValueError):
         return None
-def kids(k):
-    out = []
+def save(c):
+    tmp = os.path.join(TREE, "%s.%d.%d.tmp" % (c["key"], os.getpid(), threading.get_ident()))   # tool calls run side by side
     try:
-        names = os.listdir(TREE)
+        with open(tmp, "w") as f:
+            json.dump(c, f)
+        os.replace(tmp, os.path.join(TREE, c["key"] + ".json"))
     except OSError:
-        return out
-    for n in names:
-        c = card(n[:-5]) if n.endswith(".json") else None
-        if c and c.get("parent") == k:
-            out.append(c)
-    return sorted(out, key=lambda c: c.get("at") or 0)
-def mine(k):
+        pass
+_cards = [None, 0.0]
+def cards():
+    if _cards[0] is None or time.time() - _cards[1] > 1:
+        out = []
+        try:
+            names = os.listdir(TREE)
+        except OSError:
+            names = []
+        for n in names:
+            c = card(n[:-5]) if n.endswith(".json") else None
+            if c:
+                out.append(c)
+        _cards[0], _cards[1] = out, time.time()
+    return _cards[0]
+def kids(k):
+    return sorted([c for c in cards() if c.get("parent") == k], key=lambda c: c.get("at") or 0)
+def below(k):
+    out, todo = [], [k]
+    while todo:
+        x = todo.pop()
+        for c in kids(x):
+            out.append(c["key"])
+            todo.append(c["key"])
+    return out
+def root(k):
+    seen = set()
     c = card(k)
-    while c:
-        if c.get("parent") == ME:
-            return True
-        c = card(c.get("parent") or "")
-    return False
+    while c and c.get("parent") and c["parent"] not in seen:
+        seen.add(k)
+        k = c["parent"]
+        c = card(k)
+    return k
+def mine(k):
+    return k in below(ME)
 def alive(k):
     try:
         os.kill(int(open(os.path.join(CH, k, "pid")).read().strip()), 0)
         return True
     except (OSError, ValueError):
         return False
-def state(k):
-    """(state, last answer): opening / not opened / working / waiting for the user / done / closed."""
+def scan(k):
+    """state, last answer, cost (USD), edited files of chat k — from its relay's out.log.
+    state: opening / not opened / working / waiting for the user / done / closed."""
     c = card(k) or {}
     log = os.path.join(CH, k, "out.log")
+    r = {"state": "working", "answer": "", "cost": 0.0, "files": set(), "quiet": 0}
     if not os.path.exists(log):
-        return ("opening" if time.time() - (c.get("at") or 0) < 90 else
-                "not opened (Simab Workspace was not open to start it)"), ""
+        r["state"] = ("opening" if time.time() - (c.get("at") or time.time()) < 90 else
+                      "not opened (Simab Workspace was not open to start it)") if c else "unknown"
+        return r
     try:
+        r["quiet"] = time.time() - os.path.getmtime(log)
         with open(log, "rb") as f:
             f.seek(max(0, os.path.getsize(log) - TAIL))
             lines = f.read().splitlines()
     except OSError:
-        return "unknown", ""
-    st, ans, asks = "working", "", {}
+        r["state"] = "unknown"
+        return r
+    asks, cost, base = {}, 0.0, 0.0
     for raw in lines:
         if not raw.startswith(b"{"):
             continue
@@ -2532,13 +2570,25 @@ def state(k):
             continue
         t = e.get("type")
         if t == "result":
-            st, ans, asks = "done", str(e.get("result") or ""), {}
+            r["state"], r["answer"], asks = "done", str(e.get("result") or ""), {}
+            tc = e.get("total_cost_usd")
+            if isinstance(tc, (int, float)):
+                if tc < cost:            # Claude was restarted: its count began again
+                    base += cost
+                cost = float(tc)
         elif t == "user" and e.get("isReplay"):
-            st = "working"
+            r["state"] = "working"
+        elif t == "assistant":
+            for b in (e.get("message") or {}).get("content") or []:
+                if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") in EDITS:
+                    p = (b.get("input") or {}).get("file_path") or (b.get("input") or {}).get("notebook_path")
+                    if isinstance(p, str) and p:
+                        r["files"].add(os.path.normpath(os.path.join(c.get("cwd") or "/", p)))
         elif t == "control_request" and (e.get("request") or {}).get("subtype") == "can_use_tool":
             asks[e.get("request_id")] = 1
         elif t == "control_cancel_request":
             asks.pop(e.get("request_id"), None)
+    r["cost"] = base + cost
     try:
         for raw in open(os.path.join(CH, k, "answers.log"), "rb"):
             try:
@@ -2547,21 +2597,62 @@ def state(k):
                 pass
     except OSError:
         pass
-    if st == "working" and asks:
-        st = "waiting for the user (a permission or a question in its tab)"
+    if r["state"] == "working" and asks:
+        r["state"] = "waiting for the user (a permission or a question in its tab)"
     if not alive(k):
-        st = "closed" + (" (finished)" if st == "done" else "")
-    return st, ans
+        r["state"] = "closed" + (" (finished)" if r["state"] == "done" else "")
+    return r
+def tree_cost(k):
+    """Spent so far by the whole tree k belongs to (its root and every chat under it)."""
+    top = root(k)
+    return sum(scan(x)["cost"] for x in [top] + below(top))
+def over_budget():
+    if BUDGET <= 0:
+        return ""
+    spent = tree_cost(ME)
+    if spent < BUDGET:
+        return ""
+    return ("budget reached: this tree of chats spent $%.2f of $%.2f (Settings → Claude → Budget per chat tree). "
+            "Do not start or send more; tell the user and ask before going on." % (spent, BUDGET))
+def sweep():
+    """Close the Claude of chats under this one that finished, whose report was read, and are quiet."""
+    for k in below(ME):
+        c = card(k) or {}
+        if not c.get("readAt") or c.get("closedAt") or not alive(k):
+            continue
+        s = scan(k)
+        if s["state"] == "done" and s["quiet"] > CLOSE_AFTER and time.time() - c["readAt"] > CLOSE_AFTER:
+            try:
+                os.kill(int(open(os.path.join(CH, k, "pid")).read().strip()), signal.SIGTERM)
+                c["closedAt"] = time.time()
+                save(c)
+            except (OSError, ValueError):
+                pass
+def same_files(keys):
+    """Files edited by more than one chat of the tree (one of them among keys)."""
+    top = root(ME)
+    every = [top] + below(top)
+    by = {}
+    for k in every:
+        for p in scan(k)["files"]:
+            by.setdefault(p, []).append(k)
+    hits = [(p, ks) for p, ks in sorted(by.items()) if len(ks) > 1 and any(k in keys for k in ks)]
+    return ["⚠ edited by more than one chat (check they do not undo each other): %s — %s" % (p, ", ".join(ks)) for p, ks in hits]
 def line(c, ind=""):
-    st, ans = state(c["key"])
-    r = report(ans)
-    return "%s- %s  [%s]  %s%s" % (ind, c["key"], st, c.get("title") or "", ("\n" + ind + "  report: " + (r[:300] + ("…" if len(r) > 300 else "")).replace("\n", " ")) if ans else "")
+    s = scan(c["key"])
+    r = report(s["answer"])
+    return "%s- %s  [%s]  %s  $%.2f%s%s" % (ind, c["key"], s["state"], c.get("title") or "", s["cost"],
+                                           ("  " + c["model"]) if c.get("model") else "",
+                                           ("\n" + ind + "  report: " + (r[:300] + ("…" if len(r) > 300 else "")).replace("\n", " ")) if s["answer"] else "")
 def tree(k, ind=""):
     out = []
     for c in kids(k):
         out.append(line(c, ind))
         out += tree(c["key"], ind + "  ")
     return out
+def footer(keys):
+    spent = tree_cost(ME)
+    return ["", "tree spent $%.2f%s" % (spent, (" of $%.2f" % BUDGET) if BUDGET > 0 else "")] + same_files(keys)
 def start_chat(a):
     p = str(a.get("prompt") or "").strip()
     if not p:
@@ -2574,6 +2665,9 @@ def start_chat(a):
         return "too deep: a chat %d levels down cannot start more chats; do the work here" % (depth - 1), True
     if len(kids(ME)) >= MAX_KIDS:
         return "this chat already started %d chats (the limit)" % MAX_KIDS, True
+    why = over_budget()
+    if why:
+        return why, True
     k = secrets.token_hex(8)
     title = (str(a.get("title") or "").strip() or p.splitlines()[0])[:60]
     model = str(a.get("model") or "")
@@ -2581,21 +2675,27 @@ def start_chat(a):
     if model not in MODELS + ("",) or effort not in EFFORTS + ("",):
         return "model is one of %s, effort one of %s" % (", ".join(MODELS), ", ".join(EFFORTS)), True
     os.makedirs(TREE, mode=0o700, exist_ok=True)
-    with open(os.path.join(TREE, k + ".json"), "w") as f:
-        json.dump({"key": k, "parent": ME, "title": title, "prompt": p, "depth": depth, "at": time.time(),
-                   "cwd": os.getcwd(), "model": model, "effort": effort}, f)
+    save({"key": k, "parent": ME, "title": title, "prompt": p, "depth": depth, "at": time.time(),
+          "cwd": os.getcwd(), "model": model, "effort": effort})
+    _cards[0] = None
     return ("Chat %s started (\"%s\"); it opens as a new tab and works on its own. Check it with "
             "list_chats / wait_chats / chat_answer. [sw-spawn:%s]" % (k, title, k)), False
 def list_chats(a):
+    sweep()
     out = tree(ME)
-    return "\n".join(out) if out else "This chat has not started any chats.", False
+    return "\n".join(out + footer(below(ME))) if out else "This chat has not started any chats.", False
 def chat_answer(a):
     k = str(a.get("id") or "")
     if not mine(k):
         return "no chat %s under this one" % k, True
-    st, ans = state(k)
+    s = scan(k)
+    st, ans = s["state"], s["answer"]
     if not ans:
         return "state: %s\n\n(no answer yet)" % st, False
+    c = card(k)
+    if c and st == "done":
+        c["readAt"] = time.time()
+        save(c)
     if not a.get("full"):
         return "state: %s\n\n%s" % (st, report(ans)), False
     n = int(a.get("max_chars") or 20000)
@@ -2606,11 +2706,18 @@ def send_chat(a):
         return "no chat %s under this one" % k, True
     if not msg:
         return "message is empty", True
-    st = state(k)[0]
+    st = scan(k)["state"]
     if not alive(k):
-        return "chat %s is %s: it cannot get messages" % (k, st), True
+        return "chat %s is %s: it cannot get messages (start a new chat for more work)" % (k, st), True
     if st != "done":
         return "chat %s is %s — wait for it (wait_chats) first" % (k, st), True
+    why = over_budget()
+    if why:
+        return why, True
+    c = card(k)
+    if c:
+        c.pop("readAt", None)
+        save(c)
     fd = os.open(os.path.join(CH, k, "in"), os.O_WRONLY | os.O_NONBLOCK)
     try:
         os.write(fd, (json.dumps({"type": "user", "session_id": "", "parent_tool_use_id": None,
@@ -2622,10 +2729,8 @@ def stop_chat(a):
     k = str(a.get("id") or "")
     if not mine(k):
         return "no chat %s under this one" % k, True
-    keys, done = [k], []
-    while keys:                          # the chat and every chat under it
-        x = keys.pop()
-        keys += [c["key"] for c in kids(x)]
+    done = []
+    for x in [k] + below(k):             # the chat and every chat under it
         try:
             os.kill(int(open(os.path.join(CH, x, "pid")).read().strip()), signal.SIGTERM)
             done.append(x)
@@ -2640,27 +2745,52 @@ def wait_chats(a):
     end = time.time() + max(5, min(int(a.get("timeout_s") or 240), 540))
     time.sleep(2)
     while True:
-        sts = {k: state(k)[0] for k in ids}
+        _cards[0] = None
+        sts = {k: scan(k)["state"] for k in ids}
         if all(not s.startswith(("working", "opening")) for s in sts.values()) or time.time() > end:
             break
         time.sleep(3)
-    return "\n".join(line(card(k) or {"key": k}) for k in ids), False
+    sweep()
+    return "\n".join([line(card(k) or {"key": k}) for k in ids] + footer(ids)), False
+def tree_json(k):
+    """--tree KEY: the whole tree KEY belongs to, for the app's tree view."""
+    top = root(k)
+    nodes = []
+    def walk(x, depth):
+        c = card(x) or {"key": x}
+        s = scan(x) if c.get("parent") else {"state": "", "cost": scan(x)["cost"]}
+        nodes.append({"key": x, "title": c.get("title") or "", "depth": depth, "state": s["state"],
+                      "cost": round(s["cost"], 4), "model": c.get("model") or ""})
+        for d in kids(x):
+            walk(d["key"], depth + 1)
+    walk(top, 0)
+    return {"root": top, "nodes": nodes, "budget": BUDGET, "cost": round(sum(n["cost"] for n in nodes), 4)}
+if sys.argv[1:2] == ["--tree"]:           # --tree KEY [BUDGET]
+    try:
+        BUDGET = float(sys.argv[3]) if len(sys.argv) > 3 else BUDGET
+    except ValueError:
+        pass
+    print(json.dumps(tree_json(sys.argv[2] if len(sys.argv) > 2 else ME)))
+    sys.exit(0)
 S = {"type": "string"}
 TOOLS = [
     {"name": "start_chat", "fn": start_chat, "description":
      "Start a new, separate Claude chat in this project (a fresh conversation with its own small context) "
      "and give it a task. Use it to split big work: one chat per independent task. The prompt must stand on "
-     "its own (the new chat sees nothing of this conversation). Returns its id at once; the chat opens as a "
-     "tab in Simab Workspace and works there. Started chats can start their own (up to %d levels). "
+     "its own (the new chat sees nothing of this conversation). Give each chat its own files, so two chats "
+     "never edit the same file. Returns its id at once; the chat opens as a tab in Simab Workspace and works "
+     "there. Started chats can start their own (up to %d levels). "
      "Pick the cheapest model that can do the task: haiku for searching, reading and small mechanical edits, "
      "sonnet for usual coding, opus only for hard design or debugging; effort low for simple tasks. "
-     "Each started chat ends its answer with a short report, which is what chat_answer gives back." % MAX_DEPTH,
+     "Each started chat ends its answer with a short report, which is what chat_answer gives back. A chat "
+     "whose report you read is closed after a quiet while: start a new one for more work later." % MAX_DEPTH,
      "inputSchema": {"type": "object", "properties": {"prompt": S, "title": S,
                      "model": {"type": "string", "enum": list(MODELS)}, "effort": {"type": "string", "enum": list(EFFORTS)}},
                      "required": ["prompt"]}},
     {"name": "list_chats", "fn": list_chats, "description":
      "The chats this chat started (and theirs, as a tree): id, state (opening / working / waiting for the "
-     "user / done / closed) and the start of the last answer.", "inputSchema": {"type": "object", "properties": {}}},
+     "user / done / closed), cost, the start of the last report; the tree's spending and files edited by "
+     "more than one chat.", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "wait_chats", "fn": wait_chats, "description":
      "Wait until the given chats (default: all this chat started) are no longer working, then list them. "
      "Cheaper than asking again and again.",
@@ -2717,7 +2847,7 @@ for raw in sys.stdin:
     reply({"jsonrpc": "2.0", "id": m["id"], "result": res})
 for w in workers:                        # stdin closed: let the last answers out
     w.join(600)
-'''.replace("@@DEPTH@@", str(CHATS_MAX_DEPTH)).replace("@@KIDS@@", str(CHATS_MAX_KIDS)).replace("@@EFFORTS@@", repr(CHAT_EFFORTS))
+'''.replace("@@DEPTH@@", str(CHATS_MAX_DEPTH)).replace("@@KIDS@@", str(CHATS_MAX_KIDS)).replace("@@EFFORTS@@", repr(CHAT_EFFORTS)).replace("@@CLOSE@@", str(CHATS_CLOSE_AFTER))
 
 
 # what every started chat is asked at the end of its first message: its parent reads only this (chat_answer)
@@ -2739,12 +2869,16 @@ print(json.dumps({k: c.get(k) or "" for k in ("prompt", "title", "parent", "mode
 '''
 
 
-def chats_mcp_config(chat: str) -> str:
-    """--mcp-config JSON of the "chats" MCP server for the chat with relay key `chat` ("" = none)."""
+def chats_mcp_config(chat: str, budget=0) -> str:
+    """--mcp-config JSON of the "chats" MCP server for the chat with relay key `chat` ("" = none);
+    budget: USD a whole tree of chats may spend (0 = no limit)."""
     if not RELAY_KEY_RE.fullmatch(chat or ""):
         return ""
+    env = {"SIMAB_CHAT": chat}
+    if isinstance(budget, (int, float)) and not isinstance(budget, bool) and budget > 0:
+        env["SIMAB_BUDGET"] = str(budget)
     return json.dumps({"mcpServers": {"chats": {"type": "stdio", "command": "python3", "args": ["-c", CHATS_MCP_PY],
-                                                "env": {"SIMAB_CHAT": chat}}}})
+                                                "env": env}}})
 # how a chat tab got its name: "ai" = Claude named the conversation, "custom" = renamed by the user
 CHAT_NAMED = ("ai", "custom")
 TITLE_TRIES = 3          # ask Claude for a title on at most this many messages (like the VS Code extension)
@@ -4726,7 +4860,8 @@ def build_chat(spec: dict, conf: ServerConf, store: Store, projects: list, prefe
     def make_argv(mode_, model_, resume_, effort_="", relay=None, pc=""):
         """relay: (start|attach|kill, key, offset) — Claude kept running on the server (see CHAT_RELAY_PY).
         pc: the computer chosen in this chat (onpc runs its commands there)."""
-        script = chat_remote_script(rpath, claude_cmd, chat_args(mode_, model_, resume_, effort_), relay[1] if relay else "", pc, prefer)
+        script = chat_remote_script(rpath, claude_cmd, chat_args(mode_, model_, resume_, effort_), relay[1] if relay else "", pc, prefer,
+                                    store.settings.get("treeBudget", 0) if store else 0)
         if relay:
             script = chat_relay_command(relay[0], relay[1], relay[2], script, relay[3] if len(relay) > 3 else "")
         ext = ["-o", "ConnectTimeout=15"] if relay else []      # a dead line fails fast and is tried again
@@ -14994,6 +15129,17 @@ class App:
         return remote_python(self.conf, PC_BRIDGE_PY, ["call", dev or ""], stdin=json.dumps(body).encode())
 
     # ---- other AI agents (opencode, …): Settings → AI, and their chats
+    def chat_tree(self, sid: str) -> dict:
+        """The tree of chats this chat belongs to (chats that start chats): states, costs, the budget."""
+        s = self.get(sid)
+        if not isinstance(s, ChatSession) or not s.relay_key:
+            raise ApiError(400, "not a Claude chat on the server")
+        r = remote_python(s.built["conf"], CHATS_MCP_PY, ["--tree", s.relay_key, str(self.store.settings.get("treeBudget", 0))],
+                          multiplex=bool(self.store.settings.get("sshMultiplex")))
+        if not isinstance(r, dict):
+            raise ApiError(502, "bad answer from the server")
+        return r
+
     def _spawn_settings(self, built: dict, card: dict):
         """A chat started by another chat: the model / effort its parent chose (cheaper ones for simple work),
         the parent's permission mode (no new questions for what the user already allowed there; plan → default)."""
@@ -17659,6 +17805,8 @@ class Handler(BaseHTTPRequestHandler):
             return {"ok": True}
         if route == ("POST", "sessions") and len(parts) == 1:
             return app.create_session(self._body())
+        if route == ("GET", "sessions") and len(parts) == 3 and parts[2] == "tree":
+            return app.chat_tree(parts[1])
         if route == ("POST", "sessions") and len(parts) == 3:
             s = app.get(parts[1])
             act = parts[2]

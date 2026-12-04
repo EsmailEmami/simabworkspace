@@ -1235,6 +1235,43 @@ const tests = {
     } finally { global.SW.openSession = open0; }
   },
 
+  async 'chat tree: the tree menu lists every chat with state and cost; a click shows its tab or opens it'() {
+    const wait = () => new Promise((r) => setTimeout(r, 0));
+    const { tab } = newTab();
+    tab.info.spec.project = 'shop';
+    tab.info.spec.relay = 'aaaaaaaaaaaaaaaa';
+    const api0 = global.apiImpl, menu0 = global.SW.showMenu, open0 = global.SW.openSession, act0 = global.SW.activate;
+    let items = null, asked = '';
+    const opened = [], shown = [];
+    global.apiImpl = (m, u) => { asked = m + ' ' + u; return Promise.resolve({ cost: 1.5, budget: 10, nodes: [
+      { key: 'aaaaaaaaaaaaaaaa', title: '', depth: 0, state: '', cost: 1 },
+      { key: 'bbbbbbbbbbbbbbbb', title: 'Learn drafts', depth: 1, state: 'done', cost: 0.25, model: 'haiku' },
+      { key: 'cccccccccccccccc', title: 'Tests', depth: 2, state: 'waiting for the user (a permission…)', cost: 0.25 }] }); };
+    global.SW.showMenu = (x, y, it) => { items = it; };
+    global.SW.openSession = (spec) => { opened.push(spec); return Promise.resolve(null); };
+    global.SW.activate = (t) => shown.push(t);
+    try {
+      await tab.treeMenu(null); await wait();
+      assert.strictEqual(asked, 'GET sessions/c1/tree');
+      assert.strictEqual(items[0].label, 'Tree spent $1.50 of $10.00');
+      assert.ok(items[1].disabled && /\(this chat\)/.test(items[1].label));
+      assert.match(items[2].label, /^   ✓ Learn drafts · done · \$0\.25 · haiku$/);
+      assert.match(items[3].label, /^      \? Tests · waiting for the user · \$0\.25$/);
+      items[2].action();
+      assert.deepStrictEqual(opened[0], { kind: 'chat', project: 'shop', relay: 'bbbbbbbbbbbbbbbb', title: '↳ Learn drafts' });
+      const other = { isChat: true, info: { spec: { relay: 'cccccccccccccccc' } } };
+      global.SW.S.tabs = (global.SW.S.tabs || []).concat([other]);
+      items[3].action();
+      assert.deepStrictEqual(shown, [other], 'already open: its tab is shown, not a second one');
+      assert.ok(tab.treeEl.classList.contains('hidden'));
+      tab.openSpawned('Chat bbbbbbbbbbbbbbbb started ("x") [sw-spawn:bbbbbbbbbbbbbbbb]');
+      assert.ok(!tab.treeEl.classList.contains('hidden'), 'the ↳ tree chip shows once it started a chat');
+    } finally {
+      global.apiImpl = api0; global.SW.showMenu = menu0; global.SW.openSession = open0; global.SW.activate = act0;
+      global.SW.S.tabs = global.SW.S.tabs.filter((t) => t.info.spec.relay !== 'cccccccccccccccc');
+    }
+  },
+
   async 'token saving: rules go into CLAUDE.md once, a new file when missing, never over a read error'() {
     const wait = () => new Promise((r) => setTimeout(r, 0));
     const { tab } = newTab();

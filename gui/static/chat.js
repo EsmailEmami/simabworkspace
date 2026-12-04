@@ -487,6 +487,7 @@
           h('span', { class: 'grow' }),
           h('button', { class: 'link cb-hist', title: 'Past conversations', onclick: function () { self.historyMenu(); } }, h('span', { class: 'lbl' }, 'history'), h('span', { class: 'ico' }, '⟲')),
           this.ctxEl = h('button', { class: 'link cb-ctx hidden', onclick: function (ev) { self.ctxMenu(ev.currentTarget); } }),
+          this.treeEl = h('button', { class: 'link cb-tree hidden', title: 'Chats this chat started (a tree)', onclick: function (ev) { self.treeMenu(ev.currentTarget); } }, '↳ tree'),
           h('button', { class: 'link cb-new', title: 'Start a new conversation in this tab', onclick: function () { self.newChat(); } }, h('span', { class: 'lbl' }, 'new'), h('span', { class: 'ico' }, '✎')),
           this.micBtn, this.actionBtn)));
 
@@ -2296,8 +2297,34 @@
     var m = /\[sw-spawn:([0-9a-f]{16})\]/.exec(txt || '');
     if (!m) return null;
     var t = /^Chat [0-9a-f]{16} started \("(.*)"\)/.exec(txt);
+    if (this.treeEl) this.treeEl.classList.remove('hidden');
     return SW.openSession({ kind: 'chat', project: this.info.spec.project || undefined, relay: m[1], spawn: true,
       title: '↳ ' + (t ? t[1] : 'chat') }, { background: true });
+  };
+
+  // the tree this chat belongs to: every chat with its state and cost; a click opens / shows its tab
+  var TREE_MARK = { working: '…', opening: '…', done: '✓', waiting: '?', closed: '■' };
+  P.treeMenu = function (anchor) {
+    var self = this, r = anchor ? anchor.getBoundingClientRect() : { left: 80, top: 80 };
+    return api('GET', 'sessions/' + this.id + '/tree').then(function (t) {
+      var items = [{ label: 'Tree spent $' + Number(t.cost || 0).toFixed(2) + (t.budget > 0 ? ' of $' + Number(t.budget).toFixed(2) : ''), disabled: true }];
+      (t.nodes || []).forEach(function (n) {
+        var st = String(n.state || ''), mark = TREE_MARK[st.split(' ')[0]] || '';
+        var here = n.key === (self.info.spec || {}).relay;
+        items.push({ label: new Array(n.depth + 1).join('   ') + (mark ? mark + ' ' : '') + (n.title || (n.depth ? 'chat' : 'top chat')) +
+          (here ? ' (this chat)' : '') + (st ? ' · ' + st.replace(/ \(.*$/, '') : '') + ' · $' + Number(n.cost || 0).toFixed(2) + (n.model ? ' · ' + n.model : ''),
+          disabled: here, action: function () { self.showTreeChat(n); } });
+      });
+      if (items.length < 3) items.push({ label: 'This chat has not started any chats', disabled: true });
+      SW.showMenu(r.left, r.top, items);
+      return t;
+    }).catch(fail);
+  };
+
+  P.showTreeChat = function (n) {
+    var open = (SW.S.tabs || []).find(function (t) { return t.isChat && !t.gone && t.info.spec && t.info.spec.relay === n.key; });
+    if (open) { SW.activate(open); return Promise.resolve(open); }
+    return SW.openSession({ kind: 'chat', project: this.info.spec.project || undefined, relay: n.key, title: '↳ ' + (n.title || 'chat') });
   };
 
   P.queueSend = function (text) {
@@ -2376,6 +2403,7 @@
       this.agent ? null : { label: 'Compact this conversation', action: function () { self.compact(); } },
       this.agent ? null : { label: 'Add token-saving rules to CLAUDE.md', action: function () { self.leanRules(); } },
       this.agent ? null : { label: 'Past conversations…', action: function () { self.historyMenu(); } },
+      this.agent ? null : { label: 'Chat tree…', action: function () { self.treeMenu(self.treeEl && !self.treeEl.classList.contains('hidden') ? self.treeEl : null); } },
       { label: 'Restart ' + this.who + ' (same conversation)', action: function () { self.restart(); } },
       { label: 'Copy whole conversation', action: function () { navigator.clipboard.writeText(self.msgs.innerText).then(function () { toast('Copied', 'ok'); }).catch(fail); } },
       this.agent ? null : { label: 'Open in Claude’s text terminal (TUI)', action: function () { SW.claudeInTerminal(self.info.spec.project, self.sessionId || self.info.spec.resume || '', self.info.title.replace(/^Claude · /, '')); } },

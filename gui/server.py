@@ -2473,6 +2473,12 @@ ME = os.environ.get("SIMAB_CHAT") or ""
 HOME = os.path.expanduser("~/.cache/simabworkspace")
 CH, TREE = os.path.join(HOME, "chats"), os.path.join(HOME, "tree")
 MAX_DEPTH, MAX_KIDS = @@DEPTH@@, @@KIDS@@
+MODELS, EFFORTS = ("haiku", "sonnet", "opus"), @@EFFORTS@@
+REPORT = "## Report"
+def report(ans):
+    """The child's closing report (asked of every started chat), else the end of its answer."""
+    i = ans.rfind(REPORT)
+    return ans[i + len(REPORT):].strip() if i >= 0 else ("…" + ans[-1500:] if len(ans) > 1500 else ans)
 TAIL = 4 * 1024 * 1024
 def card(k):
     try:
@@ -2548,7 +2554,8 @@ def state(k):
     return st, ans
 def line(c, ind=""):
     st, ans = state(c["key"])
-    return "%s- %s  [%s]  %s%s" % (ind, c["key"], st, c.get("title") or "", ("\n" + ind + "  answer: " + ans[:300].replace("\n", " ")) if ans else "")
+    r = report(ans)
+    return "%s- %s  [%s]  %s%s" % (ind, c["key"], st, c.get("title") or "", ("\n" + ind + "  report: " + (r[:300] + ("…" if len(r) > 300 else "")).replace("\n", " ")) if ans else "")
 def tree(k, ind=""):
     out = []
     for c in kids(k):
@@ -2569,10 +2576,14 @@ def start_chat(a):
         return "this chat already started %d chats (the limit)" % MAX_KIDS, True
     k = secrets.token_hex(8)
     title = (str(a.get("title") or "").strip() or p.splitlines()[0])[:60]
+    model = str(a.get("model") or "")
+    effort = str(a.get("effort") or "")
+    if model not in MODELS + ("",) or effort not in EFFORTS + ("",):
+        return "model is one of %s, effort one of %s" % (", ".join(MODELS), ", ".join(EFFORTS)), True
     os.makedirs(TREE, mode=0o700, exist_ok=True)
     with open(os.path.join(TREE, k + ".json"), "w") as f:
         json.dump({"key": k, "parent": ME, "title": title, "prompt": p, "depth": depth, "at": time.time(),
-                   "cwd": os.getcwd()}, f)
+                   "cwd": os.getcwd(), "model": model, "effort": effort}, f)
     return ("Chat %s started (\"%s\"); it opens as a new tab and works on its own. Check it with "
             "list_chats / wait_chats / chat_answer. [sw-spawn:%s]" % (k, title, k)), False
 def list_chats(a):
@@ -2583,8 +2594,12 @@ def chat_answer(a):
     if not mine(k):
         return "no chat %s under this one" % k, True
     st, ans = state(k)
-    n = int(a.get("max_chars") or 6000)
-    return "state: %s\n\n%s" % (st, ans[-n:] if ans else "(no answer yet)"), False
+    if not ans:
+        return "state: %s\n\n(no answer yet)" % st, False
+    if not a.get("full"):
+        return "state: %s\n\n%s" % (st, report(ans)), False
+    n = int(a.get("max_chars") or 20000)
+    return "state: %s\n\n%s" % (st, ans[-n:]), False
 def send_chat(a):
     k, msg = str(a.get("id") or ""), str(a.get("message") or "").strip()
     if not mine(k):
@@ -2636,8 +2651,13 @@ TOOLS = [
      "Start a new, separate Claude chat in this project (a fresh conversation with its own small context) "
      "and give it a task. Use it to split big work: one chat per independent task. The prompt must stand on "
      "its own (the new chat sees nothing of this conversation). Returns its id at once; the chat opens as a "
-     "tab in Simab Workspace and works there. Started chats can start their own (up to %d levels)." % MAX_DEPTH,
-     "inputSchema": {"type": "object", "properties": {"prompt": S, "title": S}, "required": ["prompt"]}},
+     "tab in Simab Workspace and works there. Started chats can start their own (up to %d levels). "
+     "Pick the cheapest model that can do the task: haiku for searching, reading and small mechanical edits, "
+     "sonnet for usual coding, opus only for hard design or debugging; effort low for simple tasks. "
+     "Each started chat ends its answer with a short report, which is what chat_answer gives back." % MAX_DEPTH,
+     "inputSchema": {"type": "object", "properties": {"prompt": S, "title": S,
+                     "model": {"type": "string", "enum": list(MODELS)}, "effort": {"type": "string", "enum": list(EFFORTS)}},
+                     "required": ["prompt"]}},
     {"name": "list_chats", "fn": list_chats, "description":
      "The chats this chat started (and theirs, as a tree): id, state (opening / working / waiting for the "
      "user / done / closed) and the start of the last answer.", "inputSchema": {"type": "object", "properties": {}}},
@@ -2645,8 +2665,11 @@ TOOLS = [
      "Wait until the given chats (default: all this chat started) are no longer working, then list them. "
      "Cheaper than asking again and again.",
      "inputSchema": {"type": "object", "properties": {"ids": {"type": "array", "items": S}, "timeout_s": {"type": "integer"}}}},
-    {"name": "chat_answer", "fn": chat_answer, "description": "The last full answer of a chat this chat started (or one under it).",
-     "inputSchema": {"type": "object", "properties": {"id": S, "max_chars": {"type": "integer"}}, "required": ["id"]}},
+    {"name": "chat_answer", "fn": chat_answer, "description":
+     "The closing report of the last answer of a chat this chat started (or one under it). full: true gives "
+     "the whole answer (costs more context; only when the report is not enough).",
+     "inputSchema": {"type": "object", "properties": {"id": S, "full": {"type": "boolean"}, "max_chars": {"type": "integer"}},
+                     "required": ["id"]}},
     {"name": "stop_chat", "fn": stop_chat, "description":
      "Stop a chat this chat started, and every chat under it (its Claude ends; its tab stays to read). "
      "Use it when a chat goes the wrong way or is no longer needed.",
@@ -2694,8 +2717,13 @@ for raw in sys.stdin:
     reply({"jsonrpc": "2.0", "id": m["id"], "result": res})
 for w in workers:                        # stdin closed: let the last answers out
     w.join(600)
-'''.replace("@@DEPTH@@", str(CHATS_MAX_DEPTH)).replace("@@KIDS@@", str(CHATS_MAX_KIDS))
+'''.replace("@@DEPTH@@", str(CHATS_MAX_DEPTH)).replace("@@KIDS@@", str(CHATS_MAX_KIDS)).replace("@@EFFORTS@@", repr(CHAT_EFFORTS))
 
+
+# what every started chat is asked at the end of its first message: its parent reads only this (chat_answer)
+CHATS_REPORT = ("\n\n---\nYou were started by another chat, which reads only your closing report. End every "
+                "answer with a section `## Report` of at most 10 lines: what was done, the files (file:line), "
+                "what is left or went wrong. Keep the rest of the answer short too.")
 
 # the first device that opens a started chat takes its prompt (sends it); any other gets nothing to send
 CHATS_CLAIM_PY = r'''
@@ -2707,7 +2735,7 @@ try:
     os.close(os.open(os.path.join(d, k + ".opened"), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
 except (OSError, ValueError):
     c = {}
-print(json.dumps({"prompt": c.get("prompt") or "", "title": c.get("title") or ""}))
+print(json.dumps({k: c.get(k) or "" for k in ("prompt", "title", "parent", "model", "effort")}))
 '''
 
 
@@ -12776,7 +12804,13 @@ class App:
             same = next((x for x in list(self.sessions.values()) if isinstance(x, ChatSession) and not x.closed
                          and body["resume"] in (x.session_id, x.spec.get("resume"))), None)
             if same:
-                return same.info()          # already open (maybe in another window): that tab, not a second Claude
+                return same.info()
+            try:
+                card = remote_python(self.conf, CHATS_CLAIM_PY, [k], multiplex=bool(self.store.settings.get("sshMultiplex")))
+            except ApiError as e:
+                log_line(f"started chat {k}: {e.message}")
+                card = {}
+            body = dict(body, spawnCard=card if isinstance(card, dict) else {})          # already open (maybe in another window): that tab, not a second Claude
         if body.get("kind") == "chat" and body.get("watch") is True:
             conv = body.get("resume") if isinstance(body.get("resume"), str) else ""
             if not UUID_RE.fullmatch(conv):
@@ -12835,6 +12869,9 @@ class App:
                     built["history_error"] = e.message
             pn = built["spec"]["project"]
             built["prepare"] = lambda force=False: self.pc.ensure_mount(pn, force) if pn else None
+            card = body.get("spawnCard") if body.get("spawn") is True else None
+            if card:
+                self._spawn_settings(built, card)
             c = ChatSession(sid, built, on_change=self._changed)
             c.log = self.activity.add
             def remember(*a, **k):
@@ -12846,8 +12883,8 @@ class App:
             c.on_cost = self.usage.cost
             c.on_notify = self.push_notify
             c.start()
-            if body.get("spawn") is True:
-                threading.Thread(target=self._spawn_first, args=(c,), daemon=True).start()
+            if card and isinstance(card.get("prompt"), str) and card["prompt"].strip():
+                c.handle({"t": "send", "content": [{"type": "text", "text": card["prompt"].strip() + CHATS_REPORT}]})
             self.activity.add("chat", built["spec"]["project"], c.title, session=built.get("resume") or "")
             with self.lock:
                 self.sessions[sid] = c
@@ -14957,16 +14994,17 @@ class App:
         return remote_python(self.conf, PC_BRIDGE_PY, ["call", dev or ""], stdin=json.dumps(body).encode())
 
     # ---- other AI agents (opencode, …): Settings → AI, and their chats
-    def _spawn_first(self, c):
-        """A chat started by another chat (start_chat): its prompt, written on the server, is its first message."""
-        try:
-            r = remote_python(c.built["conf"], CHATS_CLAIM_PY, [c.relay_key],
-                              multiplex=bool(self.store.settings.get("sshMultiplex")))
-        except ApiError as e:
-            log_line(f"spawned chat {c.relay_key}: {e.message}")
-            return
-        if isinstance(r, dict) and isinstance(r.get("prompt"), str) and r["prompt"].strip():
-            c.handle({"t": "send", "content": [{"type": "text", "text": r["prompt"]}]})
+    def _spawn_settings(self, built: dict, card: dict):
+        """A chat started by another chat: the model / effort its parent chose (cheaper ones for simple work),
+        the parent's permission mode (no new questions for what the user already allowed there; plan → default)."""
+        if card.get("model") in ("haiku", "sonnet", "opus"):
+            built["model"] = card["model"]
+        if card.get("effort") in CHAT_EFFORTS:
+            built["effort"] = card["effort"]
+        parent = next((x for x in list(self.sessions.values()) if isinstance(x, ChatSession)
+                       and x.relay_key == card.get("parent")), None)
+        if parent is not None and parent.mode in CHAT_MODES:
+            built["mode"] = "default" if parent.mode == "plan" else parent.mode
 
     def _agent_chat(self, sid: str, body: dict) -> dict:
         built = build_agent_chat(body, self)

@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "gui"))
@@ -133,11 +134,31 @@ class ChatsMcp(unittest.TestCase):
                 p.kill()
                 p.wait()
 
+    def test_model_and_effort_go_on_the_card(self):
+        (txt, err), = self.call(PARENT, ("start_chat", {"prompt": "find the callers", "model": "haiku", "effort": "low"}))
+        self.assertFalse(err, txt)
+        c = json.loads(Path(self.base, "tree", txt[5:21] + ".json").read_text())
+        self.assertEqual((c["model"], c["effort"]), ("haiku", "low"))
+        (txt, err), = self.call(PARENT, ("start_chat", {"prompt": "x", "model": "gpt"}))
+        self.assertTrue(err)
+
+    def test_the_parent_gets_the_report_not_the_whole_answer(self):
+        k, _ = self.child(PARENT)
+        long = "step\n" * 2000 + "## Report\nFixed a.py:3. Left: tests."
+        self.relay(k, [{"type": "result", "result": long}])
+        (a, _), (f, _), (ls, _) = self.call(PARENT, ("chat_answer", {"id": k}), ("chat_answer", {"id": k, "full": True}), ("list_chats", {}))
+        self.assertEqual(a, "state: done\n\nFixed a.py:3. Left: tests.")
+        self.assertIn("step\nstep", f)
+        self.assertIn("report: Fixed a.py:3. Left: tests.", ls)
+        self.relay(k, [{"type": "result", "result": "x" * 3000}])
+        (a, _), = self.call(PARENT, ("chat_answer", {"id": k}))
+        self.assertLess(len(a), 1600, "no report: only the end")
+
     def test_claim_gives_the_prompt_once(self):
         k, _ = self.child(PARENT, "T")
         run = lambda: json.loads(subprocess.run([sys.executable, "-c", sw.CHATS_CLAIM_PY, k], capture_output=True,
                                                 env={"HOME": self.home}, timeout=10).stdout)
-        self.assertEqual(run(), {"prompt": "Do the task\nwith details", "title": "T"})
+        self.assertEqual(run(), {"prompt": "Do the task\nwith details", "title": "T", "parent": PARENT, "model": "", "effort": ""})
         self.assertEqual(run()["prompt"], "", "a second device sends nothing")
 
 
@@ -149,6 +170,22 @@ class ChatCommand(unittest.TestCase):
         self.assertEqual(json.loads(cfg)["mcpServers"]["chats"]["env"], {"SIMAB_CHAT": PARENT})
         self.assertEqual(sw.chats_mcp_config("x; rm -rf ~"), "")
         self.assertNotIn("mcp__chats", sw.chat_remote_script("~/p", "claude", []))
+
+
+class SpawnSettings(unittest.TestCase):
+    def test_model_effort_from_the_card_mode_from_the_parent(self):
+        app = sw.App.__new__(sw.App)
+        parent = mock.Mock(spec=sw.ChatSession)
+        parent.relay_key, parent.mode = PARENT, "acceptEdits"
+        app.sessions = {"s1": parent}
+        b = {"model": "opus", "effort": "high", "mode": "default"}
+        app._spawn_settings(b, {"parent": PARENT, "model": "haiku", "effort": "low"})
+        self.assertEqual(b, {"model": "haiku", "effort": "low", "mode": "acceptEdits"})
+        parent.mode = "plan"
+        b = {"model": "opus", "effort": "high", "mode": "default"}
+        app._spawn_settings(b, {"parent": PARENT, "model": "bad", "effort": ""})
+        self.assertEqual(b, {"model": "opus", "effort": "high", "mode": "default"}, "plan is not inherited")
+        self.assertIn("## Report", sw.CHATS_REPORT)
 
 
 if __name__ == "__main__":

@@ -477,9 +477,10 @@
       if (self.agentsEl && Object.keys(self.agents || {}).length) self.renderAgents();
     }, 1000);
     this.agentsEl = h('div', { class: 'agents hidden' });
+    this.kidsEl = h('div', { class: 'agents kids hidden' });   // chats this chat started (chat tree), live
     this.devsEl = h('div', { class: 'pc-devs hidden' });      // dev servers of this project on the user's computer
     this.watchBar = h('div', { class: 'watchbar hidden' });
-    var composer = this.composerEl = h('div', { class: 'chat-composer' }, this.slashEl, this.devsEl, this.agentsEl, this.statusEl, this.watchBar, this.attachEl,
+    var composer = this.composerEl = h('div', { class: 'chat-composer' }, this.slashEl, this.devsEl, this.kidsEl, this.agentsEl, this.statusEl, this.watchBar, this.attachEl,
       h('div', { class: 'cbox' }, this.ta,
         h('div', { class: 'cbar' },
           this.modeSel, this.modelSel, this.effortSel, this.optsBtn,
@@ -1323,7 +1324,9 @@
         } else if (ag) { delete self.agents[b.tool_use_id]; self.renderAgents(); }
         var card = self.cards[b.tool_use_id];
         if (!card) return;
-        if (card._name === 'mcp__chats__start_chat' && !b.is_error && !self.replaying) self.openSpawned(resultText(b.content));
+        if (card._name === 'mcp__chats__start_chat' && !b.is_error) {
+          if (self.replaying) self.showKids(); else self.openSpawned(resultText(b.content));   // replay: list only, no tabs again
+        } else if (/^mcp__chats__/.test(card._name) && self.hasKids) self.refreshKids();
         card.classList.remove('pending');
         card._status.className = b.is_error ? 'st err' : 'st ok';
         card._status.textContent = b.is_error ? '✗' : '✓';
@@ -2297,7 +2300,7 @@
     var m = /\[sw-spawn:([0-9a-f]{16})\]/.exec(txt || '');
     if (!m) return null;
     var t = /^Chat [0-9a-f]{16} started \("(.*)"\)/.exec(txt);
-    if (this.treeEl) this.treeEl.classList.remove('hidden');
+    this.showKids();
     return SW.openSession({ kind: 'chat', project: this.info.spec.project || undefined, relay: m[1], spawn: true,
       title: '↳ ' + (t ? t[1] : 'chat') }, { background: true });
   };
@@ -2319,6 +2322,52 @@
       SW.showMenu(r.left, r.top, items);
       return t;
     }).catch(fail);
+  };
+
+  // the panel above the chat box: every chat of the tree with its state and cost, refreshed while one works
+  P.showKids = function () {
+    if (this.treeEl) this.treeEl.classList.remove('hidden');
+    this.hasKids = true;
+    var self = this;
+    clearTimeout(this.kidsTimer);
+    this.kidsTimer = setTimeout(function () { self.refreshKids(); }, 300);   // the card is written by now; replays call it often
+  };
+
+  P.refreshKids = function () {
+    var self = this;
+    clearTimeout(this.kidsTimer);
+    if (this.closed || !this.kidsEl) return Promise.resolve(null);
+    return api('GET', 'sessions/' + this.id + '/tree').then(function (t) {
+      if (self.closed) return t;
+      var live = self.renderKids(t);
+      self.kidsTimer = setTimeout(function () { self.refreshKids(); }, live ? 5000 : 60000);
+      return t;
+    }).catch(function () { if (!self.closed) self.kidsTimer = setTimeout(function () { self.refreshKids(); }, 15000); });
+  };
+
+  // returns true while a chat of the tree still works (opening / working / waiting)
+  P.renderKids = function (t) {
+    var self = this, me = (this.info.spec || {}).relay;
+    var nodes = ((t && t.nodes) || []).filter(function (n) { return n.key !== me; });
+    this.kidsEl.classList.toggle('hidden', !nodes.length);
+    if (!nodes.length) { this.kidsEl.replaceChildren(); return false; }
+    var live = 0, done = 0;
+    nodes.forEach(function (n) { var st = String(n.state || '').split(' ')[0]; if (st === 'done' || st === 'closed') done++; else live++; });
+    var head = h('div', { class: 'ag-head', title: 'Show / hide the list', onclick: function () {
+      self.kidsFold = !self.kidsFold; self.kidsEl.classList.toggle('fold', !!self.kidsFold);
+    } }, (self.kidsFold ? '▸ ' : '▾ ') + nodes.length + (nodes.length === 1 ? ' chat' : ' chats') + ' · ' + live + ' working · ' + done + ' done · $' +
+      Number(t.cost || 0).toFixed(2) + (t.budget > 0 ? ' of $' + Number(t.budget).toFixed(2) : ''));
+    this.kidsEl.classList.toggle('fold', !!this.kidsFold);
+    this.kidsEl.replaceChildren.apply(this.kidsEl, [head].concat(nodes.map(function (n) {
+      var st = String(n.state || ''), k = st.split(' ')[0], mark = TREE_MARK[k] || '';
+      return h('div', { class: 'ag kid', title: 'Show this chat', onclick: function () { self.showTreeChat(n); } },
+        h('span', { class: 'kid-ind' }, new Array(Math.max(0, n.depth || 0)).join('  ') + (n.depth > 1 ? '↳ ' : '')),
+        k === 'working' || k === 'opening' ? h('i', { class: 'spin' }) : h('span', { class: 'kid-mark' }, mark),
+        h('b', { dir: 'auto' }, n.title || 'chat'), h('span', { class: 'ag-last' }, st.replace(/ \(.*$/, '')),
+        n.model ? h('span', { class: 'ag-type' }, n.model) : null,
+        h('span', { class: 'ag-time' }, '$' + Number(n.cost || 0).toFixed(2)));
+    })));
+    return live > 0;
   };
 
   P.showTreeChat = function (n) {
@@ -2416,6 +2465,7 @@
     hideTip();
     this.closed = true;
     clearInterval(this.timer);
+    clearTimeout(this.kidsTimer);
     if (this.voice) this.voice.destroy();
     if (window.SWSound && window.SWSound.isReading() && this.msgs.querySelector('.rl-read.on')) window.SWSound.stopReading();
     if (this.ws) try { this.ws.close(); } catch (e) { /* ignore */ }

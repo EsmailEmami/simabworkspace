@@ -1272,6 +1272,43 @@ const tests = {
     }
   },
 
+  async 'chat tree: a live list of started chats (count, state, cost) shows above the chat box, also after a resume'() {
+    const wait = () => new Promise((r) => setTimeout(r, 0));
+    const { tab } = newTab();
+    tab.info.spec.relay = 'aaaaaaaaaaaaaaaa';
+    const api0 = global.apiImpl, open0 = global.SW.openSession;
+    let asked = 0;
+    const opened = [];
+    global.apiImpl = () => { asked++; return Promise.resolve({ cost: 0.75, budget: 10, nodes: [
+      { key: 'aaaaaaaaaaaaaaaa', title: '', depth: 0, state: 'working', cost: 0.5 },
+      { key: 'bbbbbbbbbbbbbbbb', title: 'Vector status', depth: 1, state: 'working', cost: 0.2, model: 'sonnet' },
+      { key: 'cccccccccccccccc', title: 'Cache check', depth: 1, state: 'done', cost: 0.05, model: 'haiku' }] }); };
+    global.SW.openSession = (spec) => { opened.push(spec); return Promise.resolve(null); };
+    try {
+      assert.ok(tab.kidsEl.classList.contains('hidden'));
+      tab.replaying = true;
+      tab.cards.t1 = Object.assign(global.document.createElement('div'), { _name: 'mcp__chats__start_chat',
+        _status: global.document.createElement('span'), _res: global.document.createElement('div') });
+      try { tab.onEvent({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1',
+        content: 'Chat bbbbbbbbbbbbbbbb started ("Vector status") [sw-spawn:bbbbbbbbbbbbbbbb]' }] } }); } catch (e) { /* card details */ }
+      tab.replaying = false;
+      assert.strictEqual(opened.length, 0, 'a replayed start_chat does not open its tab again');
+      assert.ok(!tab.treeEl.classList.contains('hidden'), 'but the ↳ tree chip shows');
+      await tab.refreshKids(); await wait();
+      assert.ok(asked >= 1);
+      assert.ok(!tab.kidsEl.classList.contains('hidden'));
+      const txt = tab.kidsEl.textContent;
+      assert.match(txt, /2 chats · 1 working · 1 done · \$0\.75 of \$10\.00/);
+      assert.match(txt, /Vector status/); assert.match(txt, /Cache check/); assert.match(txt, /\$0\.05/);
+      assert.ok(!/top chat/.test(txt), 'this chat itself is not listed');
+      tab.kidsEl.querySelectorAll('.kid')[1].click();
+      assert.strictEqual(opened[0].relay, 'cccccccccccccccc'); assert.strictEqual(opened[0].title, '↳ Cache check');
+    } finally {
+      clearTimeout(tab.kidsTimer); tab.closed = true;
+      global.apiImpl = api0; global.SW.openSession = open0;
+    }
+  },
+
   async 'token saving: rules go into CLAUDE.md once, a new file when missing, never over a read error'() {
     const wait = () => new Promise((r) => setTimeout(r, 0));
     const { tab } = newTab();

@@ -1675,7 +1675,7 @@
   function showInGroup(g, tab) {
     g.active = tab;
     g.tabs.forEach(function (t) {
-      t.el.classList.toggle('active', t === tab);
+      t.el.classList.toggle('active', t === tab || !!(tab && tab.nestParent === t));   // a chat shown inside its parent: the parent's tab stays lit
       t.pane.classList.toggle('hidden-pane', t !== tab);
     });
   }
@@ -1947,6 +1947,21 @@
     return tab;
   }
 
+  // A chat started by another chat lives inside its parent: no tab of its own, shown in the parent's place
+  // (the parent's chat list opens it, its Minimize goes back). parent null: a normal tab again.
+  function nestTab(child, parent) {
+    if (!child || child === parent || child.nestParent === (parent || undefined)) return;
+    if (parent) child.nestParent = parent; else delete child.nestParent;
+    child.el.classList.toggle('nested-tab', !!parent);
+    if (parent && child.group !== parent.group) {
+      var back = parent.group.active;
+      moveTab(child, parent.group, undefined, true);
+      if (back && back !== child) activate(back);
+    }
+    if (child.setNest) child.setNest(parent || null);
+    if (child.group) showInGroup(child.group, child.group.active);
+  }
+
   // Take a tab out of this window. kill: also end it on the server (else it lives on elsewhere).
   function removeTab(tab, kill) {
       var i = S.tabs.indexOf(tab);
@@ -1956,6 +1971,7 @@
       var gi = g.tabs.indexOf(tab);
       g.tabs.splice(gi, 1);
       tab.dispose();
+      S.tabs.forEach(function (t) { if (t.nestParent === tab) nestTab(t, null); });   // its chats get their own tabs back
       if (kill && !tab.gone) api('DELETE', 'sessions/' + tab.id + (kill === 'keep' ? '?keep=1' : '')).catch(function () {});
       if (g.active === tab) {
         g.active = null;
@@ -6619,7 +6635,7 @@
   window.SW = {
     projectFiles: projectFiles, findFiles: findFiles, parseFileQuery: parseFileQuery, markHits: markHits, recentFiles: recentFiles, addRecentFile: addRecentFile,
     h: h, api: api, toast: toast, fail: fail, S: S, faNum: faNum, token: token, project: project,
-    closeTab: closeTab, renderProjects: renderProjects, refreshProjects: refreshProjects, activate: activate, setupDrag: setupDrag, isGlobalShortcut: isGlobalShortcut,
+    closeTab: closeTab, renderProjects: renderProjects, refreshProjects: refreshProjects, activate: activate, nestTab: nestTab, setupDrag: setupDrag, isGlobalShortcut: isGlobalShortcut,
     confirmDlg: confirmDlg, promptDlg: promptDlg, openModal: openModal, openSession: openSession, showMenu: showMenu, renameTab: renameTab, renderTitle: renderTitle,
     notify: notify, sound: sound, pickClaudeSession: pickClaudeSession, layoutItemsFor: layoutItems, tabEl: tabEl, viewImage: viewImage,
     claudeInTerminal: claudeInTerminal, fullLocal: fullLocal, projectColor: projectColor, openTasks: openTasks, serverTerminal: serverTerminal, serverFiles: serverFiles,

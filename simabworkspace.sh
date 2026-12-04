@@ -63,6 +63,7 @@
 #    1.87.3  2026-12-04  Claude starts the next chat itself instead of handing you a prompt to paste
 #    1.87.4  2026-12-04  live list of the chats a chat started (count, state, cost) above the chat box
 #    1.87.5  2026-12-04  chat tree list says what each chat is doing (working / needs you / not started / done, report read); a never-started chat starts on click
+#    1.87.6  2026-12-04  chats started by a chat open inside it (no tab of their own), Minimize goes back
 #    1.85.1  2026-12-03  Commands the chats run on your computer (go build, npm …) run at a low priority: the desktop no longer freezes
 #    1.85.0  2026-12-02  No own server copy per computer by default; Settings → Sync lists and cleans up every project's copies; the move asks instead of refusing
 #    1.84.3  2026-12-02  Windows: "Connect this computer" no longer stops at "no answer in 30s"
@@ -453,7 +454,7 @@
 
 set -u -o pipefail
 
-VERSION="1.87.5"
+VERSION="1.87.6"
 APP="simabworkspace"
 LABEL="simabworkspace=managed"
 

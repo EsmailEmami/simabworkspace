@@ -2024,6 +2024,27 @@ const tests = {
     assert.ok(calls.some((c) => c.method === 'DELETE' && c.url === '/api/sessions/' + chat.id), 'closed');
   },
 
+  async 'chat tree: a started chat lives inside its parent (no tab of its own), Minimize goes back, closing the parent frees it'() {
+    const SW = global.SW;
+    await SW.openSession({ kind: 'chat', project: 'cheshmeh' }); await settle();
+    const parent = SW.S.active;
+    await SW.openSession({ kind: 'chat', project: 'cheshmeh' }); await settle();
+    const child = SW.S.active;
+    SW.nestTab(child, parent);
+    assert.strictEqual(child.nestParent, parent);
+    assert.ok(child.el.classList.contains('nested-tab'), 'its tab button is hidden');
+    assert.ok(parent.el.classList.contains('active'), 'shown inside the parent: the parent tab stays lit');
+    const bar = child.pane.querySelector('.nest-bar');
+    assert.ok(bar, 'a bar with Minimize on top of the child');
+    q('button', bar).find((b) => /Minimize/.test(b.textContent)).click(); await settle();
+    assert.strictEqual(SW.S.active, parent, 'Minimize shows the parent again');
+    assert.ok(child.pane.classList.contains('hidden-pane'));
+    SW.closeTab(parent, true); await settle();
+    assert.ok(!child.el.classList.contains('nested-tab') && !child.nestParent, 'parent closed: the child gets its own tab back');
+    assert.ok(!child.pane.querySelector('.nest-bar'));
+    SW.closeTab(child, true); await settle();
+  },
+
   async 'tab drag: a gap opens where the tab lands, the tab moves there on drop'() {
     const SW = global.SW, S = SW.S;
     for (let i = 0; i < 3; i++) { await SW.openSession({ kind: 'shell', where: 'local', project: '' }); await settle(); }

@@ -667,6 +667,9 @@ select.inl-sel { font-size: 12px; padding: 1px 4px; border: 1px solid var(--line
 .ag-last { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font: 11.5px var(--mono); unicode-bidi: plaintext; }
 .ag-time { font: 10.5px var(--mono); color: var(--faint); flex: none; }
 .kids .ag-head { cursor: pointer; }
+.nested-tab { display: none !important; }
+.nest-bar { flex: none; display: flex; align-items: center; gap: 10px; padding: 5px 10px; border-bottom: 1px solid var(--line2); background: var(--bg2); font-size: 12px; min-width: 0; }
+.nest-path { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; unicode-bidi: plaintext; }
 .kid-st { font: 11px var(--mono); flex: none; color: var(--muted); }
 .kid.working .kid-st { color: var(--accent); }
 .kid.need .kid-st, .kid.need .kid-mark { color: var(--err); font-weight: 600; }

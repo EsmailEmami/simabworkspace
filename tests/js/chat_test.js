@@ -1296,8 +1296,13 @@ const tests = {
       tab.replaying = false;
       assert.strictEqual(opened.length, 0, 'a replayed start_chat does not open its tab again');
       assert.ok(!tab.treeEl.classList.contains('hidden'), 'but the ↳ tree chip shows');
+      const kid = { isChat: true, info: { spec: { relay: 'bbbbbbbbbbbbbbbb' } } }, nested = [];
+      global.SW.S.tabs = (global.SW.S.tabs || []).concat([kid]);
+      global.SW.nestTab = (c, p) => { nested.push([c, p]); c.nestParent = p; };
       await tab.refreshKids(); await wait();
       assert.ok(asked >= 1);
+      assert.deepStrictEqual(nested, [[kid, tab]], 'an open tab of my chat moves inside me (no tab of its own)');
+      global.SW.S.tabs = global.SW.S.tabs.filter((t) => t !== kid);
       assert.ok(!tab.kidsEl.classList.contains('hidden'));
       const txt = tab.kidsEl.textContent;
       assert.match(txt, /4 chats · 1 working · 1 need you · 1 not started · 1 done · \$0\.75 of \$10\.00/);
@@ -1313,7 +1318,7 @@ const tests = {
       tab.kidsEl.querySelectorAll('.kid')[1].click();
       assert.strictEqual(opened[0].relay, 'cccccccccccccccc'); assert.strictEqual(opened[0].title, '↳ Cache check');
     } finally {
-      clearTimeout(tab.kidsTimer); tab.closed = true;
+      clearTimeout(tab.kidsTimer); tab.closed = true; delete global.SW.nestTab;
       global.apiImpl = api0; global.SW.openSession = open0;
     }
   },

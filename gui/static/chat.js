@@ -2301,8 +2301,9 @@
     if (!m) return null;
     var t = /^Chat [0-9a-f]{16} started \("(.*)"\)/.exec(txt);
     this.showKids();
-    return SW.openSession({ kind: 'chat', project: this.info.spec.project || undefined, relay: m[1], spawn: true,
-      title: '↳ ' + (t ? t[1] : 'chat') }, { background: true });
+    var self = this;
+    return Promise.resolve(SW.openSession({ kind: 'chat', project: this.info.spec.project || undefined, relay: m[1], spawn: true,
+      title: '↳ ' + (t ? t[1] : 'chat') }, { background: true })).then(function (tab) { self.nest(tab); return tab; });
   };
 
   // the tree this chat belongs to: every chat with its state and cost; a click opens / shows its tab
@@ -2348,7 +2349,9 @@
   // returns true while a chat of the tree still works (opening / working / waiting)
   P.renderKids = function (t) {
     var self = this, me = (this.info.spec || {}).relay;
+    var mine = ((t && t.nodes) || []).find(function (n) { return n.key === me; }), depth = mine ? mine.depth : 0;
     var nodes = ((t && t.nodes) || []).filter(function (n) { return n.key !== me; });
+    nodes.forEach(function (n) { if (n.depth === depth + 1) self.nest(self.openTreeTab(n.key)); });   // my chats live inside me, not as tabs
     this.kidsEl.classList.toggle('hidden', !nodes.length);
     if (!nodes.length) { this.kidsEl.replaceChildren(); return false; }
     var cnt = { working: 0, need: 0, idle: 0, done: 0 };
@@ -2389,12 +2392,31 @@
     return { group: 'idle', mark: '?', label: k || 'unknown', more: '', tip: st };
   }
 
+  P.openTreeTab = function (key) {
+    return (SW.S.tabs || []).find(function (t) { return t.isChat && !t.gone && t.info.spec && t.info.spec.relay === key; }) || null;
+  };
+
+  P.nest = function (tab) {
+    if (tab && SW.nestTab && !tab.nestParent) SW.nestTab(tab, this);
+  };
+
+  // shown inside its parent chat: a bar on top with Minimize (back to the parent)
+  P.setNest = function (parent) {
+    if (this.nestBar) { this.nestBar.remove(); this.nestBar = null; }
+    if (!parent) return;
+    var self = this;
+    this.nestBar = h('div', { class: 'nest-bar' },
+      h('button', { class: 'btn sm', title: 'Back to the chat that started this one', onclick: function () { SW.activate(self.nestParent || parent); } }, '⌄ Minimize'),
+      h('span', { class: 'nest-path', dir: 'auto' }, (parent.info.title || 'chat').replace(/^↳ /, '') + '  ›  ' + (this.info.title || 'chat').replace(/^↳ /, '')));
+    this.pane.insertBefore(this.nestBar, this.pane.firstChild);
+  };
+
   P.showTreeChat = function (n) {
-    var open = (SW.S.tabs || []).find(function (t) { return t.isChat && !t.gone && t.info.spec && t.info.spec.relay === n.key; });
-    if (open) { SW.activate(open); return Promise.resolve(open); }
+    var self = this, open = this.openTreeTab(n.key);
+    if (open) { if (n.depth > 0) this.nest(open); SW.activate(open); return Promise.resolve(open); }
     var spec = { kind: 'chat', project: this.info.spec.project || undefined, relay: n.key, title: '↳ ' + (n.title || 'chat') };
     if (/^not opened/.test(n.state || '')) spec.spawn = true;   // never started: the server claims its prompt and sends it
-    return SW.openSession(spec);
+    return Promise.resolve(SW.openSession(spec)).then(function (tab) { self.nest(tab); return tab; });
   };
 
   P.queueSend = function (text) {

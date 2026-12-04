@@ -1322,6 +1322,7 @@
         } else if (ag) { delete self.agents[b.tool_use_id]; self.renderAgents(); }
         var card = self.cards[b.tool_use_id];
         if (!card) return;
+        if (card._name === 'mcp__chats__start_chat' && !b.is_error && !self.replaying) self.openSpawned(resultText(b.content));
         card.classList.remove('pending');
         card._status.className = b.is_error ? 'st err' : 'st ok';
         card._status.textContent = b.is_error ? '✗' : '✓';
@@ -2287,6 +2288,16 @@
       });
     };
     return next(0);
+  };
+
+  // Claude of this chat started a chat itself (MCP tool chats/start_chat, see CHATS_MCP_PY in server.py):
+  // its tab opens in the background on the key the tool gave; the server sends its prompt (once, on one device)
+  P.openSpawned = function (txt) {
+    var m = /\[sw-spawn:([0-9a-f]{16})\]/.exec(txt || '');
+    if (!m) return null;
+    var t = /^Chat [0-9a-f]{16} started \("(.*)"\)/.exec(txt);
+    return SW.openSession({ kind: 'chat', project: this.info.spec.project || undefined, relay: m[1], spawn: true,
+      title: '↳ ' + (t ? t[1] : 'chat') }, { background: true });
   };
 
   P.queueSend = function (text) {

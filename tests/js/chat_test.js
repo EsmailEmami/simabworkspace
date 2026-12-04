@@ -1216,6 +1216,25 @@ const tests = {
     } finally { global.SW.openSession = open0; }
   },
 
+  'chat tree: start_chat in a live turn opens the child tab in the background, never again on replay'() {
+    const { tab, feed } = newTab();
+    tab.info.spec.project = 'shop';
+    const open0 = global.SW.openSession, opened = [];
+    global.SW.openSession = (spec, opts) => { opened.push([spec, opts]); return Promise.resolve(null); };
+    const use = { type: 'assistant', message: { id: 'm1', content: [{ type: 'tool_use', id: 'tu1', name: 'mcp__chats__start_chat', input: { prompt: 'x' } }] } };
+    const res = { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tu1', content: [{ type: 'text', text: 'Chat 00112233445566ff started ("Learn drafts"); it opens… [sw-spawn:00112233445566ff]' }] }] } };
+    try {
+      feed({ t: 's', state: { alive: true }, events: [use, res] });
+      assert.strictEqual(opened.length, 0, 'replayed: the tab was opened back then');
+      feed({ t: 'e', e: Object.assign({}, use, { message: { id: 'm2', content: [Object.assign({}, use.message.content[0], { id: 'tu2' })] } }) });
+      feed({ t: 'e', e: { type: 'user', message: { content: [Object.assign({}, res.message.content[0], { tool_use_id: 'tu2' })] } } });
+      assert.strictEqual(opened.length, 1);
+      const [spec, opts] = opened[0];
+      assert.deepStrictEqual([spec.kind, spec.project, spec.relay, spec.spawn, spec.title], ['chat', 'shop', '00112233445566ff', true, '↳ Learn drafts']);
+      assert.ok(opts.background);
+    } finally { global.SW.openSession = open0; }
+  },
+
   async 'token saving: rules go into CLAUDE.md once, a new file when missing, never over a read error'() {
     const wait = () => new Promise((r) => setTimeout(r, 0));
     const { tab } = newTab();

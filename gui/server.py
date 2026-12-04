@@ -2078,6 +2078,7 @@ def chat_remote_script(rpath: str, claude_cmd: str, args: list, chat: str = "", 
     exactly that chat (not to whatever tab is open). prefer: the computer the chat was opened on — with no
     computer chosen, onpc runs there first and moves to another connected one only while it is off."""
     cmd = claude_cmd or "claude"
+    cj = chats_mcp_config(chat)          # the "chats" tools: this chat can start chats of its own
     # a project built on the user's own computers: Claude is told to use onpc (see PC_HINT)
     inner = (CLAUDE_FIND + (CLAUDE_MISSING if cmd == "claude" else "")
              + (f"SIMAB_CHAT={chat}; export SIMAB_CHAT; " if RELAY_KEY_RE.fullmatch(chat or "") else "")
@@ -2088,7 +2089,8 @@ def chat_remote_script(rpath: str, claude_cmd: str, args: list, chat: str = "", 
              + ' — open Simab Workspace there (Computers → Connect this computer)" >&2; exit 98; fi; '
              + 'M=$("$HOME/.local/bin/onpc" --mcp 2>/dev/null); exec ' + cmd + " "
              + " ".join(shlex.quote(x) for x in args) + ' ${H:+--append-system-prompt "$H"} ${L:+--settings "$L"}'
-             + ' ${M:+--mcp-config "$M" --disallowedTools Grep,Glob,Read,Edit,Write,MultiEdit}')
+             + (' --allowedTools mcp__chats --mcp-config ' + shlex.quote(cj) + ' ${M:+"$M"}' if cj else ' ${M:+--mcp-config "$M"}')
+             + ' ${M:+--disallowedTools Grep,Glob,Read,Edit,Write,MultiEdit}')
     # the login shell gives the user's environment; our part runs with sh (zsh/fish differ)
     # a Local only project (~/.simab-mnt/x): no folder = the link to the computer, not the server (96)
     gone = ("{ echo 'simabworkspace: this project lives on your computer and its folder is not reachable from the"
@@ -2454,6 +2456,249 @@ def chat_relay_command(mode: str, key: str, offset: int = 0, script: str = "", c
 
 
 RELAY_KEY_RE = re.compile(r"[0-9a-f]{16}")
+
+
+# ---- chats that start chats (a tree of chats, each with its own small conversation)
+# Every Claude chat gets the MCP server "chats" (CHATS_MCP_PY, inline in --mcp-config, runs on the
+# server beside Claude). start_chat only writes the child's card (~/.cache/simabworkspace/tree/<key>.json:
+# parent, prompt, title, depth) and answers with "[sw-spawn:<key>]"; the app / web tab of the parent sees
+# that tool result and opens the child as a tab on relay key <key> (spec.spawn), its first message the
+# prompt — so the child runs like any chat (permissions asked in its tab). The other tools read the
+# child's relay folder (chats/<key>/out.log) and write a message into its FIFO (chats/<key>/in).
+CHATS_MAX_DEPTH = 3       # parent → child → grandchild → great-grandchild, no deeper
+CHATS_MAX_KIDS = 10       # children of one chat
+CHATS_MCP_PY = r'''
+import os, sys, json, time, secrets, threading
+ME = os.environ.get("SIMAB_CHAT") or ""
+HOME = os.path.expanduser("~/.cache/simabworkspace")
+CH, TREE = os.path.join(HOME, "chats"), os.path.join(HOME, "tree")
+MAX_DEPTH, MAX_KIDS = @@DEPTH@@, @@KIDS@@
+TAIL = 4 * 1024 * 1024
+def card(k):
+    try:
+        return json.load(open(os.path.join(TREE, k + ".json")))
+    except (OSError, ValueError):
+        return None
+def kids(k):
+    out = []
+    try:
+        names = os.listdir(TREE)
+    except OSError:
+        return out
+    for n in names:
+        c = card(n[:-5]) if n.endswith(".json") else None
+        if c and c.get("parent") == k:
+            out.append(c)
+    return sorted(out, key=lambda c: c.get("at") or 0)
+def mine(k):
+    c = card(k)
+    while c:
+        if c.get("parent") == ME:
+            return True
+        c = card(c.get("parent") or "")
+    return False
+def alive(k):
+    try:
+        os.kill(int(open(os.path.join(CH, k, "pid")).read().strip()), 0)
+        return True
+    except (OSError, ValueError):
+        return False
+def state(k):
+    """(state, last answer): opening / not opened / working / waiting for the user / done / closed."""
+    c = card(k) or {}
+    log = os.path.join(CH, k, "out.log")
+    if not os.path.exists(log):
+        return ("opening" if time.time() - (c.get("at") or 0) < 90 else
+                "not opened (Simab Workspace was not open to start it)"), ""
+    try:
+        with open(log, "rb") as f:
+            f.seek(max(0, os.path.getsize(log) - TAIL))
+            lines = f.read().splitlines()
+    except OSError:
+        return "unknown", ""
+    st, ans, asks = "working", "", {}
+    for raw in lines:
+        if not raw.startswith(b"{"):
+            continue
+        try:
+            e = json.loads(raw)
+        except ValueError:
+            continue
+        t = e.get("type")
+        if t == "result":
+            st, ans, asks = "done", str(e.get("result") or ""), {}
+        elif t == "user" and e.get("isReplay"):
+            st = "working"
+        elif t == "control_request" and (e.get("request") or {}).get("subtype") == "can_use_tool":
+            asks[e.get("request_id")] = 1
+        elif t == "control_cancel_request":
+            asks.pop(e.get("request_id"), None)
+    try:
+        for raw in open(os.path.join(CH, k, "answers.log"), "rb"):
+            try:
+                asks.pop((json.loads(raw).get("response") or {}).get("request_id"), None)
+            except ValueError:
+                pass
+    except OSError:
+        pass
+    if st == "working" and asks:
+        st = "waiting for the user (a permission or a question in its tab)"
+    if not alive(k):
+        st = "closed" + (" (finished)" if st == "done" else "")
+    return st, ans
+def line(c, ind=""):
+    st, ans = state(c["key"])
+    return "%s- %s  [%s]  %s%s" % (ind, c["key"], st, c.get("title") or "", ("\n" + ind + "  answer: " + ans[:300].replace("\n", " ")) if ans else "")
+def tree(k, ind=""):
+    out = []
+    for c in kids(k):
+        out.append(line(c, ind))
+        out += tree(c["key"], ind + "  ")
+    return out
+def start_chat(a):
+    p = str(a.get("prompt") or "").strip()
+    if not p:
+        return "prompt is empty", True
+    if not ME:
+        return "this chat cannot start chats (no chat key)", True
+    me = card(ME) or {}
+    depth = int(me.get("depth") or 0) + 1
+    if depth > MAX_DEPTH:
+        return "too deep: a chat %d levels down cannot start more chats; do the work here" % (depth - 1), True
+    if len(kids(ME)) >= MAX_KIDS:
+        return "this chat already started %d chats (the limit)" % MAX_KIDS, True
+    k = secrets.token_hex(8)
+    title = (str(a.get("title") or "").strip() or p.splitlines()[0])[:60]
+    os.makedirs(TREE, mode=0o700, exist_ok=True)
+    with open(os.path.join(TREE, k + ".json"), "w") as f:
+        json.dump({"key": k, "parent": ME, "title": title, "prompt": p, "depth": depth, "at": time.time(),
+                   "cwd": os.getcwd()}, f)
+    return ("Chat %s started (\"%s\"); it opens as a new tab and works on its own. Check it with "
+            "list_chats / wait_chats / chat_answer. [sw-spawn:%s]" % (k, title, k)), False
+def list_chats(a):
+    out = tree(ME)
+    return "\n".join(out) if out else "This chat has not started any chats.", False
+def chat_answer(a):
+    k = str(a.get("id") or "")
+    if not mine(k):
+        return "no chat %s under this one" % k, True
+    st, ans = state(k)
+    n = int(a.get("max_chars") or 6000)
+    return "state: %s\n\n%s" % (st, ans[-n:] if ans else "(no answer yet)"), False
+def send_chat(a):
+    k, msg = str(a.get("id") or ""), str(a.get("message") or "").strip()
+    if not mine(k):
+        return "no chat %s under this one" % k, True
+    if not msg:
+        return "message is empty", True
+    st = state(k)[0]
+    if not alive(k):
+        return "chat %s is %s: it cannot get messages" % (k, st), True
+    if st != "done":
+        return "chat %s is %s — wait for it (wait_chats) first" % (k, st), True
+    fd = os.open(os.path.join(CH, k, "in"), os.O_WRONLY | os.O_NONBLOCK)
+    try:
+        os.write(fd, (json.dumps({"type": "user", "session_id": "", "parent_tool_use_id": None,
+                                  "message": {"role": "user", "content": [{"type": "text", "text": msg}]}}) + "\n").encode())
+    finally:
+        os.close(fd)
+    return "sent to %s" % k, False
+def wait_chats(a):
+    ids = [str(x) for x in (a.get("ids") or [])] or [c["key"] for c in kids(ME)]
+    ids = [k for k in ids if mine(k)]
+    if not ids:
+        return "no chats to wait for", True
+    end = time.time() + max(5, min(int(a.get("timeout_s") or 240), 540))
+    time.sleep(2)
+    while True:
+        sts = {k: state(k)[0] for k in ids}
+        if all(not s.startswith(("working", "opening")) for s in sts.values()) or time.time() > end:
+            break
+        time.sleep(3)
+    return "\n".join(line(card(k) or {"key": k}) for k in ids), False
+S = {"type": "string"}
+TOOLS = [
+    {"name": "start_chat", "fn": start_chat, "description":
+     "Start a new, separate Claude chat in this project (a fresh conversation with its own small context) "
+     "and give it a task. Use it to split big work: one chat per independent task. The prompt must stand on "
+     "its own (the new chat sees nothing of this conversation). Returns its id at once; the chat opens as a "
+     "tab in Simab Workspace and works there. Started chats can start their own (up to %d levels)." % MAX_DEPTH,
+     "inputSchema": {"type": "object", "properties": {"prompt": S, "title": S}, "required": ["prompt"]}},
+    {"name": "list_chats", "fn": list_chats, "description":
+     "The chats this chat started (and theirs, as a tree): id, state (opening / working / waiting for the "
+     "user / done / closed) and the start of the last answer.", "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "wait_chats", "fn": wait_chats, "description":
+     "Wait until the given chats (default: all this chat started) are no longer working, then list them. "
+     "Cheaper than asking again and again.",
+     "inputSchema": {"type": "object", "properties": {"ids": {"type": "array", "items": S}, "timeout_s": {"type": "integer"}}}},
+    {"name": "chat_answer", "fn": chat_answer, "description": "The last full answer of a chat this chat started (or one under it).",
+     "inputSchema": {"type": "object", "properties": {"id": S, "max_chars": {"type": "integer"}}, "required": ["id"]}},
+    {"name": "send_chat", "fn": send_chat, "description":
+     "Send a follow-up message to a chat this chat started, when it is done with its turn.",
+     "inputSchema": {"type": "object", "properties": {"id": S, "message": S}, "required": ["id", "message"]}},
+]
+lock = threading.Lock()
+workers = []
+def reply(o):
+    with lock:
+        sys.stdout.write(json.dumps(o) + "\n")
+        sys.stdout.flush()
+def call(i, prm):
+    t = next((t for t in TOOLS if t["name"] == prm.get("name")), None)
+    try:
+        text, err = t["fn"](prm.get("arguments") or {}) if t else ("unknown tool", True)
+    except Exception as e:
+        text, err = "error: %s" % e, True
+    reply({"jsonrpc": "2.0", "id": i, "result": {"content": [{"type": "text", "text": text}], "isError": err}})
+for raw in sys.stdin:
+    try:
+        m = json.loads(raw)
+    except ValueError:
+        continue
+    if "id" not in m:
+        continue
+    meth, prm = m.get("method"), m.get("params") or {}
+    if meth == "initialize":
+        res = {"protocolVersion": prm.get("protocolVersion") or "2024-11-05", "capabilities": {"tools": {}},
+               "serverInfo": {"name": "chats", "version": "1"}}
+    elif meth == "tools/list":
+        res = {"tools": [{k: v for k, v in t.items() if k != "fn"} for t in TOOLS]}
+    elif meth == "tools/call":
+        w = threading.Thread(target=call, args=(m["id"], prm), daemon=True)
+        w.start()
+        workers = [x for x in workers if x.is_alive()] + [w]
+        continue
+    elif meth == "ping":
+        res = {}
+    else:
+        reply({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32601, "message": "method not found"}})
+        continue
+    reply({"jsonrpc": "2.0", "id": m["id"], "result": res})
+for w in workers:                        # stdin closed: let the last answers out
+    w.join(600)
+'''.replace("@@DEPTH@@", str(CHATS_MAX_DEPTH)).replace("@@KIDS@@", str(CHATS_MAX_KIDS))
+
+
+# the first device that opens a started chat takes its prompt (sends it); any other gets nothing to send
+CHATS_CLAIM_PY = r'''
+import os, sys, json
+d = os.path.expanduser("~/.cache/simabworkspace/tree")
+k = sys.argv[1]
+try:
+    c = json.load(open(os.path.join(d, k + ".json")))
+    os.close(os.open(os.path.join(d, k + ".opened"), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+except (OSError, ValueError):
+    c = {}
+print(json.dumps({"prompt": c.get("prompt") or "", "title": c.get("title") or ""}))
+'''
+
+
+def chats_mcp_config(chat: str) -> str:
+    """--mcp-config JSON of the "chats" MCP server for the chat with relay key `chat` ("" = none)."""
+    if not RELAY_KEY_RE.fullmatch(chat or ""):
+        return ""
+    return json.dumps({"mcpServers": {"chats": {"type": "stdio", "command": "python3", "args": ["-c", CHATS_MCP_PY],
+                                                "env": {"SIMAB_CHAT": chat}}}})
 # how a chat tab got its name: "ai" = Claude named the conversation, "custom" = renamed by the user
 CHAT_NAMED = ("ai", "custom")
 TITLE_TRIES = 3          # ask Claude for a title on at most this many messages (like the VS Code extension)
@@ -3898,6 +4143,9 @@ class ChatSession:
         elif t == "control_cancel_request":
             with self.lock:
                 self.pending.pop(ev.get("request_id"), None)
+        elif t == "user" and ev.get("isReplay") and not self.busy and time.time() - self._linked_at > 5:
+            self.busy = True              # a message not sent from here (send_chat of the parent chat)
+            self._broadcast({"t": "busy", "busy": True})
         elif t == "result":
             if self.busy:
                 self._notify("done", "")
@@ -4443,7 +4691,7 @@ def build_chat(spec: dict, conf: ServerConf, store: Store, projects: list, prefe
     title = spec.get("title") if isinstance(spec.get("title"), str) and spec.get("title").strip() else f"Claude · {pname or 'home'}"
     return {"make_argv": make_argv, "cwd": os.path.expanduser("~"), "title": title.strip()[:80],
             "resume": resume, "mode": mode, "model": model, "effort": effort, "conf": c, "rpath": rpath,
-            "relay": relay or secrets.token_hex(8), "relay_restored": bool(relay),
+            "relay": relay or secrets.token_hex(8), "relay_restored": bool(relay) and spec.get("spawn") is not True,
             "spec": {"kind": "chat", "project": pname, "where": "server", "cmdId": "", "claudeMode": "new",
                      "slot": 0, **({"resume": resume} if resume else {}),
                      **({"named": spec["named"]} if spec.get("named") in CHAT_NAMED else {}),
@@ -12539,6 +12787,15 @@ class App:
             return w.info()
         if body.get("kind") == "chat" and body.get("agent"):
             return self._agent_chat(sid, body)
+        if body.get("kind") == "chat" and body.get("spawn") is True:
+            # a chat another chat started (start_chat): one tab per key, even when two devices see the call
+            k = body.get("relay") if isinstance(body.get("relay"), str) else ""
+            if not RELAY_KEY_RE.fullmatch(k):
+                raise ApiError(400, "which chat?")
+            same = next((x for x in list(self.sessions.values()) if isinstance(x, ChatSession) and not x.closed
+                         and x.relay_key == k), None)
+            if same:
+                return same.info()
         if body.get("kind") == "chat":
             built = build_chat(body, self.conf, self.store, self.projects(max_age=10),
                                prefer="" if self.web else self.pc.cfg()["id"])
@@ -12571,6 +12828,8 @@ class App:
             c.on_cost = self.usage.cost
             c.on_notify = self.push_notify
             c.start()
+            if body.get("spawn") is True:
+                threading.Thread(target=self._spawn_first, args=(c,), daemon=True).start()
             self.activity.add("chat", built["spec"]["project"], c.title, session=built.get("resume") or "")
             with self.lock:
                 self.sessions[sid] = c
@@ -14680,6 +14939,17 @@ class App:
         return remote_python(self.conf, PC_BRIDGE_PY, ["call", dev or ""], stdin=json.dumps(body).encode())
 
     # ---- other AI agents (opencode, …): Settings → AI, and their chats
+    def _spawn_first(self, c):
+        """A chat started by another chat (start_chat): its prompt, written on the server, is its first message."""
+        try:
+            r = remote_python(c.built["conf"], CHATS_CLAIM_PY, [c.relay_key],
+                              multiplex=bool(self.store.settings.get("sshMultiplex")))
+        except ApiError as e:
+            log_line(f"spawned chat {c.relay_key}: {e.message}")
+            return
+        if isinstance(r, dict) and isinstance(r.get("prompt"), str) and r["prompt"].strip():
+            c.handle({"t": "send", "content": [{"type": "text", "text": r["prompt"]}]})
+
     def _agent_chat(self, sid: str, body: dict) -> dict:
         built = build_agent_chat(body, self)
         c = ChatSession(sid, built, on_change=self._changed)

@@ -348,6 +348,9 @@ class BuildChatRelay(unittest.TestCase):
             self.assertFalse(any("ControlMaster" in a for a in argv))       # own connection
             b2 = sw.build_chat({"kind": "chat", "project": "p", "relay": b["relay"]}, conf, store, projects)
             self.assertEqual((b2["relay"], b2["relay_restored"]), (b["relay"], True))
+            b4 = sw.build_chat({"kind": "chat", "project": "p", "relay": b["relay"], "spawn": True}, conf, store, projects)
+            self.assertEqual((b4["relay"], b4["relay_restored"]), (b["relay"], False), "a started chat: new, on its key")
+            self.assertIn("mcp__chats", b4["make_argv"]("default", "", "", "medium", relay=("start", b["relay"], 0))[-1])
             b3 = sw.build_chat({"kind": "chat", "project": "p", "relay": "../../etc"}, conf, store, projects)
             self.assertNotEqual(b3["relay"], "../../etc")
 

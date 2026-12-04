@@ -298,6 +298,9 @@ code.ic.ic-file:hover { background: var(--bg4, #2a2f45); }
 .cb-head { display: flex; justify-content: space-between; padding: 2px 10px; font: 11px var(--mono); color: var(--faint); border-bottom: 1px solid var(--line); }
 .cb-copy { border: none; background: none; color: var(--faint); font-size: 11px; padding: 0; }
 .cb-copy:hover { color: var(--text); }
+.cb-run { margin-right: 12px; color: var(--accent); }
+.cb-run:disabled { opacity: .5; }
+.cb-runall { margin: 6px 0 10px; }
 .codeblock pre { margin: 0; padding: 9px 12px; overflow-x: auto; font: 12px/1.6 var(--mono); }
 details.thinking { font-size: 12px; color: var(--faint); }
 details.thinking summary { cursor: pointer; user-select: none; }

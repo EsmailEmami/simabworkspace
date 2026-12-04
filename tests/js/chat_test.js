@@ -1180,6 +1180,42 @@ const tests = {
     global.apiImpl = () => Promise.resolve({});
   },
 
+  async 'reference chat: prompt blocks open new chats in the same project and are sent once connected'() {
+    const wait = () => new Promise((r) => setTimeout(r, 0));
+    const { tab } = newTab();
+    tab.info.spec.project = 'shop';
+    const md = global.SWChat.markdown('Two tasks:\n\n```\nLearn from edited drafts in crm_reply_event\n```\n\n```prompt\nSuggest a draft automatically from the data\n```\n\n```bash\nls -la /tmp/something/long\n```', tab);
+    const runs = md.querySelectorAll('.cb-run');
+    assert.strictEqual(runs.length, 2, 'no ▶ chat on a bash block');
+    const all = byClass(md, 'cb-runall');
+    assert.strictEqual(all.length, 1);
+    assert.match(all[0].textContent, /Run all 2 in new chats/);
+    assert.strictEqual(global.SWChat.markdown('```\nonly one block here, long enough\n```', tab).querySelectorAll('.cb-runall').length, 0);
+    const open0 = global.SW.openSession, opened = [], kids = [];
+    global.SW.openSession = (spec, opts) => {
+      opened.push([spec, opts]);
+      const k = newTab();
+      const sent = [];
+      k.ws.readyState = 1; k.ws.send = (m) => sent.push(JSON.parse(m));
+      k.tab.conn = 'online';
+      kids.push({ k, sent });
+      return Promise.resolve(k.tab);
+    };
+    try {
+      all[0].querySelector('button').click();
+      await wait(); await wait(); await wait();
+      assert.strictEqual(opened.length, 2);
+      assert.ok(opened.every(([s, o]) => s.kind === 'chat' && s.project === 'shop' && o.background));
+      assert.strictEqual(kids[0].sent.length, 0, 'not before the chat state came');
+      kids[0].k.feed({ t: 's', state: { alive: false }, events: [] });
+      assert.strictEqual(kids[0].sent[0].content[0].text, 'Learn from edited drafts in crm_reply_event');
+      kids[0].k.feed({ t: 's', state: { alive: false }, events: [] });
+      assert.strictEqual(kids[0].sent.filter((m) => m.t === 'send').length, 1, 'sent once');
+      kids[1].k.feed({ t: 's', state: { alive: false }, events: [] });
+      assert.strictEqual(kids[1].sent[0].content[0].text, 'Suggest a draft automatically from the data');
+    } finally { global.SW.openSession = open0; }
+  },
+
   async 'token saving: rules go into CLAUDE.md once, a new file when missing, never over a read error'() {
     const wait = () => new Promise((r) => setTimeout(r, 0));
     const { tab } = newTab();

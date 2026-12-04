@@ -99,13 +99,36 @@
     return out;
   }
 
+  // a block with no language (or prompt / text / md) can be a prompt for another chat: ▶ chat opens a new
+  // chat in the same project and sends it; markdown() adds "Run all N in new chats" under 2 or more of them
+  var PROMPT_LANGS = ['', 'prompt', 'text', 'txt', 'md', 'markdown'];
+  var _prompts = null;
+  function isPromptBlock(code, lang) {
+    return PROMPT_LANGS.indexOf(String(lang || '').toLowerCase()) >= 0 && code.trim().length >= 20;
+  }
+
   function codeBlock(code, lang) {
     var pre = h('pre', { dir: 'ltr' }, h('code', null, code));
+    var chat = _curChat, run = null;
+    if (chat && chat.spawnChats && isPromptBlock(code, lang)) {
+      if (_prompts) _prompts.push(code);
+      run = h('button', { class: 'cb-copy cb-run', title: 'Open a new chat in this project and send this to it', onclick: function (e) {
+        e.target.disabled = true;
+        chat.spawnChats([code]);
+      } }, '▶ chat');
+    }
     return h('div', { class: 'codeblock' },
-      h('div', { class: 'cb-head' }, h('span', null, lang || ''),
+      h('div', { class: 'cb-head' }, h('span', null, lang || ''), h('span', { class: 'grow' }), run,
         h('button', { class: 'cb-copy', onclick: function (e) {
           navigator.clipboard.writeText(code).then(function () { e.target.textContent = 'copied'; setTimeout(function () { e.target.textContent = 'copy'; }, 1200); }).catch(fail);
         } }, 'copy')), pre);
+  }
+
+  function runAllBar(chat, list) {
+    return h('div', { class: 'cb-runall' }, h('button', { class: 'btn sm', title: 'One new chat per block, each gets its block as the first message', onclick: function (e) {
+      e.target.disabled = true;
+      chat.spawnChats(list);
+    } }, '▶ Run all ' + list.length + ' in new chats'));
   }
 
   // ------------------------------------------------------------------ Copy button over selected text
@@ -137,8 +160,8 @@
   document.addEventListener('selectionchange', function () { if (tip && !String(window.getSelection())) hideTip(); });
 
   function markdown(src, chat) {
-    var prev = _curChat;
-    if (chat) _curChat = chat;
+    var prev = _curChat, prevP = _prompts;
+    if (chat) { _curChat = chat; _prompts = []; }
     var root = h('div', { class: 'md' });
     var lines = String(src || '').replace(/\r/g, '').split('\n');
     var i = 0, para = [];
@@ -222,7 +245,8 @@
       i++;
     }
     flush();
-    _curChat = prev;
+    if (chat && _prompts && _prompts.length >= 2) root.append(runAllBar(chat, _prompts));
+    _curChat = prev; _prompts = prevP;
     return root;
   }
 
@@ -561,6 +585,8 @@
         self.stick = true;
         self.scrollEnd();
         self.prefillStarter();
+        self.stateSeen = true;
+        self.sendQueued();
       } else if (m.t === 'e') {
         self.onEvent(m.e);
       } else if (m.t === 'u') {
@@ -2246,6 +2272,35 @@
   };
 
   P.compact = function () { this.sendText('/compact'); };
+
+  // ------------------------------------------------------------ one chat opens others (a "reference" chat)
+  // each prompt gets its own new chat in the same project (opened in the background, its first message
+  // sent as soon as it is connected) — a fresh, small conversation per task instead of one long one
+  P.spawnChats = function (list) {
+    var project = this.info.spec.project || undefined;
+    var n = 0;
+    var next = function (i) {
+      if (i >= list.length) { toast(n + ' new chat' + (n === 1 ? '' : 's') + ' started', 'ok'); return Promise.resolve(n); }
+      return SW.openSession({ kind: 'chat', project: project }, { background: true }).then(function (tab) {
+        if (tab && tab.isChat) { tab.queueSend(list[i]); n++; }
+        return next(i + 1);
+      });
+    };
+    return next(0);
+  };
+
+  P.queueSend = function (text) {
+    this.autoSend = String(text || '').trim();
+    if (this.stateSeen && this.conn === 'online') this.sendQueued();
+  };
+
+  P.sendQueued = function () {
+    if (!this.autoSend || this.busy || this.watching) return;
+    var text = this.autoSend, starter = this.ta.value.trim();
+    this.autoSend = '';
+    this.ta.value = starter ? starter + '\n\n' + text : text;
+    this.submit();
+  };
 
   P.handoff = function () {
     if (this.handoffWait) return;

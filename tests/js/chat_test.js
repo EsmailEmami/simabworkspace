@@ -1301,6 +1301,9 @@ const tests = {
       global.SW.nestTab = (c, p) => { nested.push([c, p]); c.nestParent = p; };
       await tab.refreshKids(); await wait();
       assert.ok(asked >= 1);
+      assert.ok(tab.el.classList.contains('busy'), 'my chats still work: my tab keeps blinking');
+      tab.setBusy(false);
+      assert.ok(tab.el.classList.contains('busy'), 'even after my own turn ended');
       assert.deepStrictEqual(nested, [[kid, tab]], 'an open tab of my chat moves inside me (no tab of its own)');
       global.SW.S.tabs = global.SW.S.tabs.filter((t) => t !== kid);
       assert.ok(!tab.kidsEl.classList.contains('hidden'));

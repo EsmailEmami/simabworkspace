@@ -876,7 +876,7 @@
   P.setBusy = function (b) {
     this.busy = !!b;
     if (this.busy) this.el.classList.remove('done');
-    this.el.classList.toggle('busy', this.busy);
+    this.el.classList.toggle('busy', this.busy || !!this.kidsLive);   // its chats still work: the tab keeps blinking
     this._updateActionBtn();
   };
 
@@ -2341,6 +2341,8 @@
     return api('GET', 'sessions/' + this.id + '/tree').then(function (t) {
       if (self.closed) return t;
       var live = self.renderKids(t);
+      self.kidsLive = live;
+      self.el.classList.toggle('busy', self.busy || live);
       if (!live) self.wakeForKids(t);
       self.kidsTimer = setTimeout(function () { self.refreshKids(); }, live ? 5000 : 60000);
       return t;

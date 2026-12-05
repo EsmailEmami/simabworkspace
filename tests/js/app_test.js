@@ -1261,8 +1261,11 @@ const tests = {
     const pr = global.SW.project('cheshmeh');
     // the window's own 2 s timer, run by hand with the clock moved on
     const realInterval = global.setInterval, realNow = Date.now;
+    // the clock starts just after a minute begins: the window redraws when the minute changes ("5m ago"),
+    // so a real minute boundary inside the 7 s of ticks used to fail the "same nodes stay" check now and then
+    const t0 = realNow(), base = Math.ceil(t0 / 60000) * 60000 + 500;
     let skip = 0, tick = null;
-    Date.now = () => realNow() + skip;
+    Date.now = () => base + realNow() - t0 + skip;
     const ticks = async () => { for (let i = 0; i < 2; i++) { skip += 3500; tick(); await settle(); } };
     const repos = (head) => [{ repo: '.', branch: 'main', head: head, subject: 's', when: 1, dirty: 0, ahead: 0, behind: 0 }];
     const mine = (folder, copy, n) => ({ folder, copy, mine: true, repos: repos('aaaaaaa1'), who: [{ name: 'laptop', here: true, online: true, sync: { state: 'ok', label: 'in sync', conflicts: n } }] });
@@ -1284,7 +1287,7 @@ const tests = {
       // nothing new: the same nodes stay (a click or a selection is never lost)
       const card = q('.sy-comp', comp)[0], what = q('.sy-pane', win)[3].firstChild;
       await ticks();
-      assert.ok(q('.sy-comp', comp)[0] === card && q('.sy-pane', win)[3].firstChild === what);
+      assert.ok(q('.sy-comp', comp)[0] === card, 'card'); assert.ok(q('.sy-pane', win)[3].firstChild === what, 'what');
       // the move runs (also when it was started before this window opened): its step shows, the button waits
       liveJob = { running: true, n: 2, of: 6, step: 'Checking, moving and comparing the files', secs: 65, ok: null, why: '' };
       await ticks();

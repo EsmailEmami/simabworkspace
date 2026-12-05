@@ -11,6 +11,7 @@
 #  Usage (normally through `simabworkspace gui`):
 #    server.py [open]     start in the background if needed, then open the window
 #    server.py serve      run in the foreground (what `open` starts)
+#    server.py start      start in the background only, no window (start at login)
 #    server.py url        print the address (with token)
 #    server.py status     is it running?
 #    server.py stop       close all terminals and stop the GUI server
@@ -58,7 +59,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.87.9"
+VERSION = "1.88.0"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -12189,6 +12190,61 @@ def set_autostart(on: bool):
         f.write_text(text)
 
 
+# ----------------------------------------------------------------------------- start at login
+# The app's background server (no window, `server.py start`) starts when the user signs in: Windows
+# Startup folder, macOS LaunchAgent, Linux desktop XDG autostart. Sync starts with it (serve -> guard).
+LOGIN_LABEL = "com.simabworkspace.app"
+
+
+def login_start_file():
+    """Where the start-at-login entry lives on this OS; None = not supported here (WSL, no desktop)."""
+    if IS_WIN:
+        return windows_startup_file().with_name("simabworkspace.cmd")
+    if sys.platform == "darwin":
+        return home_path("Library", "LaunchAgents", LOGIN_LABEL + ".plist")
+    if sys.platform.startswith("linux") and not is_wsl():
+        return Path(os.environ.get("XDG_CONFIG_HOME") or home_path(".config"), "autostart", "simabworkspace.desktop")
+    return None
+
+
+def login_start_text() -> str:
+    script = str(HERE / "server.py")
+    if IS_WIN:
+        return f'@echo off\r\nstart "" "{win_python(gui=True)}" -X utf8 "{script}" start\r\n'
+    if sys.platform == "darwin":
+        def x(v):
+            return v.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        args = "".join(f"<string>{x(a)}</string>" for a in (sys.executable, script, "start"))
+        return ('<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
+                '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>'
+                f"<key>Label</key><string>{LOGIN_LABEL}</string><key>ProgramArguments</key><array>{args}</array>"
+                # launchd's PATH is bare (no Homebrew, mutagen, claude) and it kills a finished job's children
+                f"<key>EnvironmentVariables</key><dict><key>PATH</key><string>{x(os.environ.get('PATH', ''))}</string></dict>"
+                "<key>RunAtLoad</key><true/><key>AbandonProcessGroup</key><true/></dict></plist>\n")
+    return ("[Desktop Entry]\nType=Application\nName=Simab Workspace\nComment=Starts in the background at login\n"
+            f"Exec={desktop_quote(sys.executable)} {desktop_quote(script)} start\nIcon=simabworkspace\n"
+            "Terminal=false\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n")
+
+
+def login_start_enabled() -> bool:
+    f = login_start_file()
+    return bool(f and f.is_file())
+
+
+def set_login_start(on: bool):
+    f = login_start_file()
+    if f is None:
+        raise ApiError(400, "start at login is not supported here")
+    if not on:
+        if f.is_file():
+            f.unlink()
+        return
+    text = login_start_text()
+    if not f.is_file() or f.read_text(errors="replace") != text:     # rewritten when Python or the app moved
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text)
+
+
 # ----------------------------------------------------------------------------- updates (GitHub releases)
 GITHUB_REPO = "EsmailEmami/simabworkspace"
 
@@ -13856,7 +13912,8 @@ class App:
     def connection(self) -> dict:
         c = load_server_conf()
         return {"user": c.user, "host": c.host, "port": c.port, "key": c.key, "keys": list_ssh_keys(),
-                "autostart": autostart_enabled(), "daemon": daemon_running(), "browsers": installed_browsers()}
+                "autostart": autostart_enabled(), "loginStart": login_start_enabled(),
+                "loginStartOk": login_start_file() is not None, "daemon": daemon_running(), "browsers": installed_browsers()}
 
     def save_connection(self, body: dict) -> dict:
         user = clean_str(body.get("user"), 64, "user", required=True)
@@ -15946,7 +16003,7 @@ class Pusher:
 WEB_COOKIE = "sw_web"
 WEB_KINDS = ("chat", "shell", "claude", "run", "docker")
 WEB_BLOCKED = {("POST", "editor"), ("POST", "open-folder"), ("POST", "pick-folder"), ("POST", "sync"), ("POST", "git-sync"), ("GET", "connection"), ("POST", "connection"),
-               ("POST", "ssh-key"), ("POST", "autostart"), ("POST", "sync-service"), ("POST", "shortcut"),
+               ("POST", "ssh-key"), ("POST", "autostart"), ("POST", "login-start"), ("POST", "sync-service"), ("POST", "shortcut"),
                ("GET", "update"), ("POST", "update"), ("GET", "prereqs"), ("POST", "prereqs"), ("POST", "move"),
                ("POST", "uninstall"), ("POST", "quit"), ("POST", "tunnels"), ("POST", "add-project")}
 SSH_USER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,31}")
@@ -18122,6 +18179,9 @@ class Handler(BaseHTTPRequestHandler):
         if route == ("POST", "autostart"):
             set_autostart(self._body().get("on") is True)
             return {"autostart": autostart_enabled()}
+        if route == ("POST", "login-start"):
+            set_login_start(self._body().get("on") is True)
+            return {"loginStart": login_start_enabled()}
         if route == ("POST", "sync-service") and len(parts) == 2:
             return app.sync_service(parts[1])
         if route == ("POST", "sync") and len(parts) == 3 and parts[2] == "stop":
@@ -18503,6 +18563,11 @@ def serve(foreground_msg=True):
             set_autostart(True)
     except (OSError, ApiError):
         pass
+    try:                          # keep the login entry pointing at this Python + these files
+        if login_start_enabled():
+            set_login_start(True)
+    except (OSError, ApiError):
+        pass
     threading.Thread(target=app.guard.loop, daemon=True).start()
     threading.Thread(target=app.guard_recheck_all, daemon=True).start()
     threading.Thread(target=app.git_watch_loop, daemon=True).start()
@@ -18704,6 +18769,8 @@ def main(argv):
             except OSError:
                 pass
         open_window(ensure_running())
+    elif cmd == "start":                      # start at login: the background server only, no window
+        ensure_running(timeout=30)
     elif cmd == "url":
         print(app_url(ensure_running()))
     elif cmd == "status":

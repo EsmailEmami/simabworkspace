@@ -4609,6 +4609,9 @@
     var pwRow = h('div', { class: 'row hidden', style: 'align-items:center;margin-top:8px' }, pw,
       h('button', { class: 'btn', style: 'flex:none', onclick: installKey }, 'Install key'));
     var autostart = h('input', { type: 'checkbox' });
+    var loginStart = h('input', { type: 'checkbox' });
+    var loginRow = h('label', { class: 'check hidden' }, loginStart, h('span', null, 'Start at login',
+      h('small', null, 'Runs in the background when you sign in to this computer (no window); syncing starts with it.')));
     var daemonInfo = h('span', { class: 'muted' }, '');
 
     function fillKeys(keys, cur) {
@@ -4670,6 +4673,9 @@
       brCmd.classList.toggle('hidden', known);
     }
     autostart.addEventListener('change', function () { api('POST', 'autostart', { on: autostart.checked }).catch(fail); });
+    loginStart.addEventListener('change', function () {
+      api('POST', 'login-start', { on: loginStart.checked }).then(function (d) { loginStart.checked = d.loginStart; }).catch(fail);
+    });
 
     var webBody = S.web ? [
       h('div', { class: 'sec' }, 'Account'),
@@ -4707,6 +4713,8 @@
       fillKeys(c.keys, c.key);
       if (brSel.value !== 'custom' || brCmd.value === s.browser) fillBrowsers(c.browsers || []);
       autostart.checked = c.autostart;
+      loginStart.checked = !!c.loginStart;
+      loginRow.classList.toggle('hidden', !c.loginStartOk);
       daemonInfo.textContent = c.daemon ? 'running' : 'stopped';
       api('GET', 'status?force=1').then(showStatus);
     }).catch(fail);
@@ -4729,6 +4737,7 @@
           h('button', { class: 'btn sm', onclick: function () { service('stop'); } }, 'Stop service'),
           h('button', { class: 'btn sm', onclick: function () { service('start'); } }, 'Start service')),
         h('label', { class: 'check' }, autostart, h('span', null, 'Start syncing automatically', h('small', null, 'When a terminal opens on this machine (adds a line to ~/.bashrc).'))),
+        loginRow,
         chk('guardOn', 'Guard against mass deletes', 'Pauses a sync when a folder looks unmounted, nearly empty or loses many files at once.'),
         h('div', { class: 'row' },
           field('Pause at % gone', inp('guardDropPct', { type: 'number', min: 1, max: 100, class: 'inp mono' })),

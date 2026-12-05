@@ -1960,6 +1960,36 @@ class SetupFromWindow(unittest.TestCase):
         r = subprocess.run(["bash", "-c", f". {self.home}/.config/simabworkspace/config; printf '%s|%s|%s' \"$SSH_USER\" \"$SSH_HOST\" \"$SSH_PORT\""], capture_output=True, text=True)
         self.assertEqual(r.stdout, "esi|1.2.3.4|225")
 
+    def test_login_start_linux_and_mac(self):
+        with mock.patch.object(sw, "is_wsl", return_value=False), mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": ""}), \
+                mock.patch.object(sw.sys, "platform", "linux"):
+            self.assertFalse(sw.login_start_enabled())
+            sw.set_login_start(True)
+            f = Path(self.home, ".config", "autostart", "simabworkspace.desktop")
+            self.assertIn(f"{sw.HERE / 'server.py'}", f.read_text())
+            self.assertIn(" start\n", f.read_text())
+            self.assertTrue(sw.login_start_enabled())
+            sw.set_login_start(False)
+            self.assertFalse(f.exists())
+        with mock.patch.object(sw.sys, "platform", "darwin"), mock.patch.dict(os.environ, {"PATH": "/opt/homebrew/bin:/usr/bin"}):
+            sw.set_login_start(True)
+            t = Path(self.home, "Library", "LaunchAgents", "com.simabworkspace.app.plist").read_text()
+            self.assertIn("<string>start</string>", t)
+            self.assertIn("/opt/homebrew/bin", t)
+            self.assertIn("<key>RunAtLoad</key><true/>", t)
+            sw.set_login_start(False)
+            self.assertFalse(sw.login_start_enabled())
+        with mock.patch.object(sw.sys, "platform", "linux"), mock.patch.object(sw, "is_wsl", return_value=True):
+            self.assertIsNone(sw.login_start_file())
+            with self.assertRaises(sw.ApiError):
+                sw.set_login_start(True)
+
+    def test_start_command_opens_no_window(self):
+        with mock.patch.object(sw, "ensure_running", return_value={}) as er, mock.patch.object(sw, "open_window") as ow:
+            self.assertEqual(sw.main(["server.py", "start"]), 0)
+        er.assert_called_once()
+        ow.assert_not_called()
+
     def test_autostart_toggle(self):
         Path(self.home, ".bashrc").write_text("export A=1\n")
         self.assertFalse(sw.autostart_enabled())
@@ -2670,7 +2700,7 @@ class BashScript(unittest.TestCase):
         self.assertEqual(subprocess.run(["bash", "-n", str(script)]).returncode, 0)
         text = script.read_text()
         self.assertIn("gui)", text)
-        self.assertIn('VERSION="1.87.9"', text)
+        self.assertIn('VERSION="1.88.0"', text)
 
 
 if __name__ == "__main__":

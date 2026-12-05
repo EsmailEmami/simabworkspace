@@ -67,6 +67,7 @@
 #    1.87.7  2026-12-04  a chat whose started chats finish after its turn ended is asked to read their reports (once)
 #    1.87.8  2026-12-05  Windows: a Claude chat opens again ("[WinError 206] filename too long": the relay + chats tools are copied to the server, not sent on the ssh line)
 #    1.87.9  2026-12-05  Chat tree: the tab keeps blinking while its chats work; planned steps listed; status line names the chats it waits for
+#    1.88.0  2026-12-05  Start at login: Settings → Sync starts the app in the background (no window) when you sign in; `gui start`
 #    1.85.1  2026-12-03  Commands the chats run on your computer (go build, npm …) run at a low priority: the desktop no longer freezes
 #    1.85.0  2026-12-02  No own server copy per computer by default; Settings → Sync lists and cleans up every project's copies; the move asks instead of refusing
 #    1.84.3  2026-12-02  Windows: "Connect this computer" no longer stops at "no answer in 30s"
@@ -457,7 +458,7 @@
 
 set -u -o pipefail
 
-VERSION="1.87.9"
+VERSION="1.88.0"
 APP="simabworkspace"
 LABEL="simabworkspace=managed"
 

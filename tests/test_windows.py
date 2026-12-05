@@ -258,6 +258,17 @@ class StartMenuAndBrowser(WinOn):
             self.assertFalse(sw.autostart_enabled())
 
 
+    def test_login_start_in_startup_folder(self):
+        with mock.patch.dict(os.environ, {"APPDATA": str(self.root)}):
+            sw.set_login_start(True)
+            f = sw.login_start_file()
+            self.assertEqual(f.name, "simabworkspace.cmd")
+            self.assertIn('server.py" start', f.read_text())
+            self.assertTrue(sw.login_start_enabled())
+            sw.set_login_start(False)
+            self.assertFalse(sw.login_start_enabled())
+
+
 class FoldersAndEditor(WinOn):
     def app_with_project(self, local):
         app = sw.App.__new__(sw.App)

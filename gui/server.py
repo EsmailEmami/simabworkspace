@@ -58,7 +58,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.87.7"
+VERSION = "1.87.8"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -2075,12 +2075,12 @@ def pc_edit_verdict(tool, mode):
 
 
 def chat_remote_script(rpath: str, claude_cmd: str, args: list, chat: str = "", pc: str = "", prefer: str = "",
-                       budget=0) -> str:
+                       budget=0, installed=False) -> str:
     """chat: the relay key of the chat tab — onpc sends it, so a question about a command goes to
     exactly that chat (not to whatever tab is open). prefer: the computer the chat was opened on — with no
     computer chosen, onpc runs there first and moves to another connected one only while it is off."""
     cmd = claude_cmd or "claude"
-    cj = chats_mcp_config(chat, budget)  # the "chats" tools: this chat can start chats of its own
+    cj = chats_mcp_config(chat, budget, installed)  # the "chats" tools: this chat can start chats of its own
     # a project built on the user's own computers: Claude is told to use onpc (see PC_HINT)
     inner = (CLAUDE_FIND + (CLAUDE_MISSING if cmd == "claude" else "")
              + (f"SIMAB_CHAT={chat}; export SIMAB_CHAT; " if RELAY_KEY_RE.fullmatch(chat or "") else "")
@@ -2446,15 +2446,61 @@ while True:
 '''
 
 
-def chat_relay_command(mode: str, key: str, offset: int = 0, script: str = "", conv: str = "") -> str:
+def chat_relay_command(mode: str, key: str, offset: int = 0, script: str = "", conv: str = "", installed=False) -> str:
     """The remote command for the relay; without python3 on the server Claude runs directly (as before).
-    conv: the conversation being resumed — a Claude already working on it is used instead of a new one."""
+    conv: the conversation being resumed — a Claude already working on it is used instead of a new one.
+    installed: read the relay from the copy install_helpers put on the server (a short ssh line)."""
     conv = conv if conv and UUID_RE.fullmatch(conv) else ""
     args = " ".join(shlex.quote(str(a)) for a in ([mode, key, offset]
                                                     + ([script] + ([conv] if conv else []) if mode == "start" else [])))
     fallback = f"exec sh -c {shlex.quote(script)}" if mode == "start" else "exit 0"
+    if installed:
+        f = '"$HOME/' + HELPERS_DIR + "/" + helper_name("relay", CHAT_RELAY_PY) + '"'
+        return (f'if command -v python3 >/dev/null 2>&1 && SW_RELAY=$(cat {f} 2>/dev/null) && [ -n "$SW_RELAY" ]; then '
+                f'export SW_RELAY; exec python3 -c "$SW_RELAY" {args}; else {fallback}; fi')
     return (f"if command -v python3 >/dev/null 2>&1; then SW_RELAY={shlex.quote(CHAT_RELAY_PY)}; export SW_RELAY; exec python3 -c \"$SW_RELAY\" {args}; "
             f"else {fallback}; fi")
+
+
+# The relay and the "chats" MCP server are big programs; inline they make the chat's ssh line ~64 KB and
+# Windows refuses anything over 32767 chars ("[WinError 206] The filename or extension is too long").
+# So they are copied to the server once (per server and version, name = content hash) and run from there.
+HELPERS_DIR = ".cache/simabworkspace/bin"
+_HELPERS_DONE = {}          # (ssh target, hashes) → True installed / False could not (then inline, as before)
+HELPERS_INSTALL_PY = r'''
+import sys, os, json
+d = os.path.expanduser("~/.cache/simabworkspace/bin")
+os.makedirs(d, exist_ok=True)
+for k, v in json.load(sys.stdin).items():
+    p = os.path.join(d, os.path.basename(k))
+    if not os.path.isfile(p):
+        open(p + ".tmp", "w").write(v)
+        os.replace(p + ".tmp", p)
+print("ok")
+'''
+
+
+def helper_name(kind: str, src: str) -> str:
+    return f"{kind}-{hashlib.sha1(src.encode()).hexdigest()[:12]}.py"
+
+
+def chat_helpers() -> dict:
+    return {helper_name("relay", CHAT_RELAY_PY): CHAT_RELAY_PY, helper_name("chats", CHATS_MCP_PY): CHATS_MCP_PY}
+
+
+def install_helpers(conf, multiplex=True, run=None) -> bool:
+    """Copy the relay + "chats" MCP programs to the server (once per process); False = use them inline."""
+    files = chat_helpers()
+    key = (conf.target, tuple(sorted(files)))
+    if key not in _HELPERS_DONE:
+        try:
+            r = (run or subprocess.run)(ssh_base(conf, multiplex=multiplex) + ["-T", "-o", "BatchMode=yes", conf.target,
+                                        posix_sh("exec python3 -c " + shlex.quote(HELPERS_INSTALL_PY))],
+                                        input=json.dumps(files).encode(), capture_output=True, timeout=30)
+            _HELPERS_DONE[key] = r.returncode == 0 and b"ok" in (r.stdout or b"")
+        except (OSError, subprocess.SubprocessError):
+            _HELPERS_DONE[key] = False
+    return _HELPERS_DONE[key]
 
 
 RELAY_KEY_RE = re.compile(r"[0-9a-f]{16}")
@@ -2910,16 +2956,18 @@ print(json.dumps({k: c.get(k) or "" for k in ("prompt", "title", "parent", "mode
 '''
 
 
-def chats_mcp_config(chat: str, budget=0) -> str:
+def chats_mcp_config(chat: str, budget=0, installed=False) -> str:
     """--mcp-config JSON of the "chats" MCP server for the chat with relay key `chat` ("" = none);
-    budget: USD a whole tree of chats may spend (0 = no limit)."""
+    budget: USD a whole tree of chats may spend (0 = no limit); installed: run the copy install_helpers
+    put on the server instead of the program inline (Windows: the inline one makes ssh's line too long)."""
     if not RELAY_KEY_RE.fullmatch(chat or ""):
         return ""
     env = {"SIMAB_CHAT": chat}
     if isinstance(budget, (int, float)) and not isinstance(budget, bool) and budget > 0:
         env["SIMAB_BUDGET"] = str(budget)
-    return json.dumps({"mcpServers": {"chats": {"type": "stdio", "command": "python3", "args": ["-c", CHATS_MCP_PY],
-                                                "env": env}}})
+    run = (["sh", "-c", 'exec python3 "$HOME/' + HELPERS_DIR + '/' + helper_name("chats", CHATS_MCP_PY) + '"']
+           if installed else ["python3", "-c", CHATS_MCP_PY])
+    return json.dumps({"mcpServers": {"chats": {"type": "stdio", "command": run[0], "args": run[1:], "env": env}}})
 # how a chat tab got its name: "ai" = Claude named the conversation, "custom" = renamed by the user
 CHAT_NAMED = ("ai", "custom")
 TITLE_TRIES = 3          # ask Claude for a title on at most this many messages (like the VS Code extension)
@@ -4901,10 +4949,11 @@ def build_chat(spec: dict, conf: ServerConf, store: Store, projects: list, prefe
     def make_argv(mode_, model_, resume_, effort_="", relay=None, pc=""):
         """relay: (start|attach|kill, key, offset) — Claude kept running on the server (see CHAT_RELAY_PY).
         pc: the computer chosen in this chat (onpc runs its commands there)."""
+        inst = IS_WIN and (not relay or relay[0] == "start") and install_helpers(c, multiplex)   # Windows: short ssh line
         script = chat_remote_script(rpath, claude_cmd, chat_args(mode_, model_, resume_, effort_), relay[1] if relay else "", pc, prefer,
-                                    store.settings.get("treeBudget", 0) if store else 0)
+                                    store.settings.get("treeBudget", 0) if store else 0, inst)
         if relay:
-            script = chat_relay_command(relay[0], relay[1], relay[2], script, relay[3] if len(relay) > 3 else "")
+            script = chat_relay_command(relay[0], relay[1], relay[2], script, relay[3] if len(relay) > 3 else "", inst)
         ext = ["-o", "ConnectTimeout=15"] if relay else []      # a dead line fails fast and is tried again
         return ssh_base(c, multiplex=multiplex and not relay) + ext + ["-T", c.target, script]
 

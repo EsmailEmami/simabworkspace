@@ -355,5 +355,55 @@ class BuildChatRelay(unittest.TestCase):
             self.assertNotEqual(b3["relay"], "../../etc")
 
 
+class InstalledHelpers(unittest.TestCase):
+    """Windows: the relay + "chats" MCP are copied to the server, so ssh's line stays under 32767 chars
+    (inline it was ~64 KB: "[WinError 206] The filename or extension is too long")."""
+
+    def test_short_line_and_runs_from_installed_copy(self):
+        with tempfile.TemporaryDirectory() as home:
+            env = dict(os.environ, HOME=home)
+            import subprocess
+            r = subprocess.run([sys.executable, "-c", sw.HELPERS_INSTALL_PY], input=json.dumps(sw.chat_helpers()).encode(),
+                               capture_output=True, env=env, timeout=20)
+            self.assertIn(b"ok", r.stdout)
+            for k, v in sw.chat_helpers().items():
+                self.assertEqual(Path(home, sw.HELPERS_DIR, k).read_text(), v)
+            script = sw.chat_remote_script("~/p", "claude", ["-p"], "a" * 16, "", "", 5, True)
+            cmd = sw.chat_relay_command("start", "a" * 16, 0, script, "", True)
+            self.assertLess(len(cmd), 8000)
+            self.assertNotIn("def ", cmd)
+            inline = sw.chat_relay_command("start", "a" * 16, 0, sw.chat_remote_script("~/p", "claude", ["-p"], "a" * 16), "")
+            self.assertGreater(len(inline), 32767)          # why this exists
+            # the installed relay is read back by sh 
+            fake = Path(home, "fakebin")                  # a python3 that shows the program it was given
+            fake.mkdir()
+            (fake / "python3").write_text('#!/bin/sh\nprintf %s "$2" | head -c 50; exit 5\n')
+            (fake / "python3").chmod(0o755)
+            r = subprocess.run(["sh", "-c", cmd], capture_output=True, timeout=20,
+                               env=dict(env, PATH=f"{fake}:/usr/bin:/bin"))
+            self.assertEqual(r.returncode, 5)
+            self.assertEqual(r.stdout.decode(), sw.CHAT_RELAY_PY[:50])
+            # the MCP config points at the installed copy
+            mc = json.loads(sw.chats_mcp_config("a" * 16, 0, True))["mcpServers"]["chats"]
+            self.assertEqual(mc["command"], "sh")
+            self.assertIn(sw.helper_name("chats", sw.CHATS_MCP_PY), mc["args"][1])
+
+    def test_install_once_and_falls_back(self):
+        sw._HELPERS_DONE.clear()
+        conf = mock.Mock(target="u@h")
+        calls = []
+
+        def run(argv, **kw):
+            calls.append(argv)
+            return mock.Mock(returncode=0, stdout=b"ok\n")
+        with mock.patch.object(sw, "ssh_base", return_value=["ssh"]):
+            self.assertTrue(sw.install_helpers(conf, run=run))
+            self.assertTrue(sw.install_helpers(conf, run=run))
+            self.assertEqual(len(calls), 1)
+            bad = mock.Mock(target="x@y")
+            self.assertFalse(sw.install_helpers(bad, run=lambda a, **k: (_ for _ in ()).throw(OSError("no ssh"))))
+        sw._HELPERS_DONE.clear()
+
+
 if __name__ == "__main__":
     unittest.main()

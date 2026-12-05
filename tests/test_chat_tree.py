@@ -215,6 +215,19 @@ class ChatsMcp(unittest.TestCase):
         self.assertEqual(t["nodes"][2]["readAt"], 0, "its report is not read yet")
         self.assertIsInstance(t["nodes"][2]["quiet"], int)
 
+    def test_planned_steps_show_until_started(self):
+        tree = lambda: json.loads(subprocess.run([sys.executable, "-c", sw.CHATS_MCP_PY, "--tree", PARENT], capture_output=True,
+                                                 timeout=10, env={"HOME": self.home}).stdout)["nodes"]
+        (txt, err), = self.call(PARENT, ("start_chat", {"prompt": "step one", "title": "step 1", "then": ["step 2", " ", "step 3"]}))
+        self.assertFalse(err, txt)
+        self.assertEqual([(n["title"], n["state"], n.get("after")) for n in tree()[1:]],
+                         [("step 1", "opening", None), ("step 2", "planned", "step 1"), ("step 3", "planned", "step 2")])
+        self.child(PARENT, "step 2")
+        self.assertEqual([(n["title"], n["state"]) for n in tree()[1:]][-1], ("step 3", "planned"),
+                         "a started step leaves the plan, the rest stays")
+        self.assertIn("how many chats you start", self.guide)
+        self.assertIn('"then"', self.guide)
+
     def test_wake_once_when_its_chats_finished_unread(self):
         run = lambda: json.loads(subprocess.run([sys.executable, "-c", sw.CHATS_MCP_PY, "--wake", PARENT], capture_output=True,
                                                 timeout=10, env={"HOME": self.home}).stdout)

@@ -952,6 +952,23 @@
   function fmtDur(ms) { var s = Math.floor(ms / 1000); return s < 60 ? s + 's' : Math.floor(s / 60) + 'm ' + (s % 60) + 's'; }
   function fmtTok(n) { return n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n); }
 
+  // the status line in words: what a chats tool does, by name (else "running Tool hint")
+  function toolPhase(tab, b) {
+    var m = /^mcp__chats__(\w+)$/.exec(String(b.name || '')), input = b.input || {};
+    if (!m) return 'running ' + pcTool(b.name) + toolHint(tab, input);
+    if (m[1] === 'wait_chats') return waitPhase(tab);
+    if (m[1] === 'start_chat') return 'starting a chat' + (input.title ? ': ' + input.title : '');
+    if (m[1] === 'chat_answer') return 'reading a chat\'s report';
+    if (m[1] === 'send_chat') return 'sending to a chat';
+    if (m[1] === 'stop_chat') return 'stopping a chat';
+    return 'checking its chats';
+  }
+  function waitPhase(tab) {
+    var w = (tab.kidNodes || []).filter(function (n) { return kidState(n).group === 'working' || kidState(n).group === 'need'; });
+    if (!w.length) return 'waiting for its chats';
+    return 'waiting for ' + w.length + (w.length === 1 ? ' chat: ' : ' chats: ') + w.map(function (n) { return n.title || 'chat'; }).join(', ');
+  }
+
   function toolHint(tab, input) {
     input = input || {};
     var v = input.command || (input.file_path && relPath(tab, input.file_path)) || input.pattern || input.url || input.query || input.description || '';
@@ -1010,7 +1027,12 @@
       } else if (ev.type === 'message_stop') { this.tokBase = (this.tokBase || 0) + (this.msgTok || 0); this.msgTok = 0; }
     } else if (t === 'assistant' && !e.parent_tool_use_id) {
       var tools = ((e.message || {}).content || []).filter(function (b) { return b.type === 'tool_use'; });
-      if (tools.length) { var b = tools[tools.length - 1]; this.setPhase('work', 'running ' + pcTool(b.name) + toolHint(this, b.input)); }
+      if (tools.length) {
+        var b = tools[tools.length - 1];
+        this.waitKids = b.name === 'mcp__chats__wait_chats';
+        if (this.waitKids && !this.replaying) this.showKids();
+        this.setPhase('work', toolPhase(this, b));
+      }
     } else if (t === 'user' && !e.parent_tool_use_id) {
       var c = (e.message || {}).content;
       if (Array.isArray(c) && c.some(function (x) { return x.type === 'tool_result'; })) this.setPhase('work', 'thinking…');
@@ -2341,6 +2363,7 @@
     return api('GET', 'sessions/' + this.id + '/tree').then(function (t) {
       if (self.closed) return t;
       var live = self.renderKids(t);
+      if (self.waitKids && self.phaseKind === 'work') self.setPhase('work', waitPhase(self));
       self.kidsLive = live;
       self.el.classList.toggle('busy', self.busy || live);
       if (!live) self.wakeForKids(t);
@@ -2372,21 +2395,22 @@
     var self = this, me = (this.info.spec || {}).relay;
     var mine = ((t && t.nodes) || []).find(function (n) { return n.key === me; }), depth = mine ? mine.depth : 0;
     var nodes = ((t && t.nodes) || []).filter(function (n) { return n.key !== me; });
-    nodes.forEach(function (n) { if (n.depth === depth + 1) self.nest(self.openTreeTab(n.key)); });   // my chats live inside me, not as tabs
+    nodes.forEach(function (n) { if (n.depth === depth + 1 && n.state !== 'planned') self.nest(self.openTreeTab(n.key)); });   // my chats live inside me, not as tabs
     this.kidsEl.classList.toggle('hidden', !nodes.length);
+    this.kidNodes = nodes;
     if (!nodes.length) { this.kidsEl.replaceChildren(); return false; }
-    var cnt = { working: 0, need: 0, idle: 0, done: 0 };
+    var cnt = { working: 0, need: 0, idle: 0, done: 0, next: 0 };
     nodes.forEach(function (n) { cnt[kidState(n).group]++; });
     var live = cnt.working + cnt.need;
     var head = h('div', { class: 'ag-head', title: 'Show / hide the list', onclick: function () {
       self.kidsFold = !self.kidsFold; self.kidsEl.classList.toggle('fold', !!self.kidsFold);
-    } }, (self.kidsFold ? '▸ ' : '▾ ') + nodes.length + (nodes.length === 1 ? ' chat' : ' chats') + ' · ' +
-      ['working', 'need', 'idle', 'done'].filter(function (g) { return cnt[g]; }).map(function (g) { return cnt[g] + ' ' + KID_GROUP[g]; }).join(' · ') + ' · $' +
+    } }, (self.kidsFold ? '▸ ' : '▾ ') + (cnt.next ? (nodes.length - cnt.next) + ' of ' : '') + nodes.length + (nodes.length === 1 ? ' chat' : ' chats') + (cnt.next ? ' started' : '') + ' · ' +
+      ['working', 'need', 'idle', 'done', 'next'].filter(function (g) { return cnt[g]; }).map(function (g) { return cnt[g] + ' ' + KID_GROUP[g]; }).join(' · ') + ' · $' +
       Number(t.cost || 0).toFixed(2) + (t.budget > 0 ? ' of $' + Number(t.budget).toFixed(2) : ''));
     this.kidsEl.classList.toggle('fold', !!this.kidsFold);
     this.kidsEl.replaceChildren.apply(this.kidsEl, [head].concat(nodes.map(function (n) {
       var ks = kidState(n);
-      return h('div', { class: 'ag kid ' + ks.group, title: ks.tip, onclick: function () { self.showTreeChat(n); } },
+      return h('div', { class: 'ag kid ' + ks.group, title: ks.tip, onclick: ks.group === 'next' ? null : function () { self.showTreeChat(n); } },
         h('span', { class: 'kid-ind' }, new Array(Math.max(0, n.depth || 0)).join('  ') + (n.depth > 1 ? '↳ ' : '')),
         ks.spin ? h('i', { class: 'spin' }) : h('span', { class: 'kid-mark' }, ks.mark),
         h('b', { dir: 'auto' }, n.title || 'chat'), h('span', { class: 'kid-st' }, ks.label),
@@ -2398,12 +2422,13 @@
   };
 
   // what a chat of the tree is doing, in words: label (coloured by group), detail, tooltip
-  var KID_GROUP = { working: 'working', need: 'need you', idle: 'not started', done: 'done' };
+  var KID_GROUP = { working: 'working', need: 'need you', idle: 'not started', done: 'done', next: 'planned' };
   function kidState(n) {
     var st = String(n.state || ''), k = st.split(' ')[0], now = Date.now() / 1000;
     var short = function (sec) { return fmtDur(Math.max(0, sec) * 1000).replace(/ \d+s$/, ''); };
     var quiet = n.quiet > 0 ? 'last output ' + short(n.quiet) + ' ago' : '';
     var started = n.at > 0 ? 'started ' + short(now - n.at) + ' ago' : '';
+    if (k === 'planned') return { group: 'next', mark: '○', label: 'planned', more: n.after ? 'starts after “' + n.after + '”' : 'starts later', tip: 'Claude will start it when the step before it is done' };
     if (k === 'opening') return { group: 'working', spin: true, label: 'starting', more: started, tip: 'Its tab is opening and its prompt is being sent' };
     if (k === 'working') return { group: 'working', spin: true, label: 'working', more: [quiet, started].filter(Boolean).join(' · '), tip: 'Claude is working on it — click to watch' };
     if (k === 'waiting') return { group: 'need', mark: '!', label: 'needs you', more: 'a permission or a question', tip: 'It waits for your answer in its tab — click to open it' };

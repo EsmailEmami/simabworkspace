@@ -675,6 +675,7 @@ select.inl-sel { font-size: 12px; padding: 1px 4px; border: 1px solid var(--line
 .kid.need .kid-st, .kid.need .kid-mark { color: var(--err); font-weight: 600; }
 .kid.idle .kid-st, .kid.idle .kid-mark { color: var(--warn); }
 .kid.done .kid-st, .kid.done .kid-mark { color: var(--ok); }
+.kid.next { opacity: .6; cursor: default; }
 .kids.fold .ag { display: none; }
 .kid-ind { white-space: pre; font: 11px var(--mono); color: var(--faint); flex: none; }
 .kid-mark { font: 11px var(--mono); color: var(--accent); flex: none; width: 10px; text-align: center; }

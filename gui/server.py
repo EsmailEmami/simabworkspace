@@ -2720,9 +2720,10 @@ def start_chat(a):
     effort = str(a.get("effort") or "")
     if model not in MODELS + ("",) or effort not in EFFORTS + ("",):
         return "model is one of %s, effort one of %s" % (", ".join(MODELS), ", ".join(EFFORTS)), True
+    then = [str(x).strip()[:60] for x in (a.get("then") or []) if str(x).strip()][:MAX_KIDS] if isinstance(a.get("then"), list) else []
     os.makedirs(TREE, mode=0o700, exist_ok=True)
     save({"key": k, "parent": ME, "title": title, "prompt": p, "depth": depth, "at": time.time(),
-          "cwd": os.getcwd(), "model": model, "effort": effort})
+          "cwd": os.getcwd(), "model": model, "effort": effort, "then": then})
     _cards[0] = None
     return ("Chat %s started (\"%s\"); it opens as a new tab and works on its own. Check it with "
             "list_chats / wait_chats / chat_answer. [sw-spawn:%s]" % (k, title, k)), False
@@ -2808,8 +2809,17 @@ def tree_json(k):
         nodes.append({"key": x, "title": c.get("title") or "", "depth": depth, "state": s["state"],
                       "cost": round(s["cost"], 4), "model": c.get("model") or "",
                       "at": c.get("at") or 0, "readAt": c.get("readAt") or 0, "quiet": round(s.get("quiet") or 0)})
-        for d in kids(x):
+        ks = kids(x)
+        for d in ks:
             walk(d["key"], depth + 1)
+        if ks:                            # the latest plan ("then") of these chats, minus the steps started
+            have = {(d.get("title") or "").strip() for d in ks}
+            plan = ([d.get("then") for d in ks if d.get("then")] or [[]])[-1]
+            todo = [t for t in plan if t not in have]
+            for i, t in enumerate(todo):
+                nodes.append({"key": "plan:%s:%d" % (x, i), "title": t, "depth": depth + 1, "state": "planned",
+                              "after": (todo[i - 1] if i else ks[-1].get("title")) or "", "cost": 0, "model": "",
+                              "at": 0, "readAt": 0, "quiet": 0})
     walk(top, 0)
     return {"root": top, "nodes": nodes, "budget": BUDGET, "cost": round(sum(n["cost"] for n in nodes), 4)}
 if sys.argv[1:2] == ["--tree"]:           # --tree KEY [BUDGET]
@@ -2844,12 +2854,15 @@ GUIDE = (
     "being asked and without asking: when a request holds two or more sizable tasks that do not depend on each "
     "other (different features, folders, repos, bugs) — or one big task whose parts are independent — start "
     "one chat per part with a complete, stand-alone prompt (goal, files, rules, how to check), the cheapest "
-    "model that can do it, and its own files; tell the user in one line what you started; then wait_chats, "
+    "model that can do it, and its own files; tell the user in one line how many chats you start and why "
+    "(e.g. \"3 steps, one after another because each needs the last\"); then wait_chats, "
     "read the reports (chat_answer) and give the user one short combined answer. Do not end your turn to wait: "
     "after a wait_chats timeout call it again until they are done (if your turn ends anyway, the app messages "
     "you when they finish). Do the work here instead when "
     "it is small (a few files or steps), when the parts depend on each other or touch the same files, or when "
     "the user wants to follow it here; never split just to split. While chats run, do not redo their work. "
+    "When the parts must run one after another, start only the first and list the later ones in its \"then\" "
+    "(their titles), so the user sees the whole plan; start each next one with its own title when the last is done. "
     "Never hand the user a prompt to paste or tell them to open a new chat / run /clear (even when a project "
     "rule or your plan says the next part belongs in a fresh chat): start that chat yourself with start_chat "
     "and say so in one line. When the user asks for \"the prompt\" for a next task or a new chat, that means: "
@@ -2872,6 +2885,8 @@ TOOLS = [
      "Each started chat ends its answer with a short report, which is what chat_answer gives back. A chat "
      "whose report you read is closed after a quiet while: start a new one for more work later." % MAX_DEPTH,
      "inputSchema": {"type": "object", "properties": {"prompt": S, "title": S,
+                     "then": {"type": "array", "items": S, "description": "titles of the steps you will start after "
+                              "this one, in order (only when they must wait for it); shown to the user as planned"},
                      "model": {"type": "string", "enum": list(MODELS)}, "effort": {"type": "string", "enum": list(EFFORTS)}},
                      "required": ["prompt"]}},
     {"name": "list_chats", "fn": list_chats, "description":

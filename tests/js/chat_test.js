@@ -1326,6 +1326,35 @@ const tests = {
     }
   },
 
+  async 'chat tree: planned steps are listed (not clickable) and the status line names the chats it waits for'() {
+    const wait = () => new Promise((r) => setTimeout(r, 0));
+    const { tab } = newTab();
+    tab.info.spec.relay = 'aaaaaaaaaaaaaaaa';
+    const api0 = global.apiImpl, open0 = global.SW.openSession;
+    const opened = [];
+    global.apiImpl = () => Promise.resolve({ cost: 1, budget: 0, nodes: [
+      { key: 'aaaaaaaaaaaaaaaa', title: '', depth: 0, state: '', cost: 0.5 },
+      { key: 'bbbbbbbbbbbbbbbb', title: 'Step 1', depth: 1, state: 'working', cost: 0.5, model: 'opus' },
+      { key: 'plan:aaaaaaaaaaaaaaaa:0', title: 'Step 2', depth: 1, state: 'planned', after: 'Step 1', cost: 0 },
+      { key: 'plan:aaaaaaaaaaaaaaaa:1', title: 'Step 3', depth: 1, state: 'planned', after: 'Step 2', cost: 0 }] });
+    global.SW.openSession = (spec) => { opened.push(spec); return Promise.resolve(null); };
+    try {
+      tab.onEvent({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'w1', name: 'mcp__chats__wait_chats', input: { ids: [] } }] } });
+      await tab.refreshKids(); await wait();
+      assert.match(tab.kidsEl.textContent, /1 of 3 chats started · 1 working · 2 planned/);
+      const rows = tab.kidsEl.querySelectorAll('.kid');
+      assert.ok(rows[1].classList.contains('next') && /planned.*starts after “Step 1”/.test(rows[1].textContent));
+      rows[1].click();
+      assert.strictEqual(opened.length, 0, 'a planned step has nothing to open');
+      assert.strictEqual(tab.phaseText, 'waiting for 1 chat: Step 1');
+      tab.onEvent({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 's1', name: 'mcp__chats__start_chat', input: { title: 'Step 2', prompt: 'x' } }] } });
+      assert.strictEqual(tab.phaseText, 'starting a chat: Step 2');
+    } finally {
+      clearTimeout(tab.kidsTimer); tab.closed = true;
+      global.apiImpl = api0; global.SW.openSession = open0;
+    }
+  },
+
   async 'chat tree: chats that finished after my turn ended are read: one message, once, only when idle'() {
     const wait = () => new Promise((r) => setTimeout(r, 0));
     const { tab } = newTab();

@@ -59,7 +59,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.88.0"
+VERSION = "1.88.1"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -2971,6 +2971,16 @@ except (OSError, ValueError):
 print(json.dumps({k: c.get(k) or "" for k in ("prompt", "title", "parent", "model", "effort")}))
 '''
 
+# the chat that started chat <key> (from its tree card), "" for a top chat
+CHATS_PARENT_PY = r'''
+import os, sys, json
+try:
+    c = json.load(open(os.path.join(os.path.expanduser("~/.cache/simabworkspace/tree"), sys.argv[1] + ".json")))
+except (OSError, ValueError):
+    c = {}
+print(json.dumps({"parent": c.get("parent") or "" if isinstance(c, dict) else ""}))
+'''
+
 
 def chats_mcp_config(chat: str, budget=0, installed=False) -> str:
     """--mcp-config JSON of the "chats" MCP server for the chat with relay key `chat` ("" = none);
@@ -4154,6 +4164,10 @@ class ChatSession:
         self.on_notify = None         # callback(session, "done" | "ask", detail) — phone notifications
         self._linked_at = 0.0         # when the relay last (re)attached: what follows at once is replayed
         self._cost_seen = 0.0
+        # a request to Claude's API that never answers (seen 2026-12-08): Claude waits for ever
+        self._req_at = 0.0            # when Claude said "requesting" and nothing came after it yet
+        self._stall_retries = 0       # asked again in a row without an answer
+        self._stall_resend = 0.0      # interrupted because of a stall: send "continue" once it stopped
         # the relay on the server (Claude survives a dropped connection); "" = run Claude directly
         self.relay_key = built.get("relay") or ""
         if self.relay_key:
@@ -4221,6 +4235,32 @@ class ChatSession:
         threading.Thread(target=self._watch_link, args=(proc,), daemon=True).start()
         self._request({"subtype": "initialize", "hooks": None})
 
+    REQ_STALL = 90          # s after "requesting" without a byte of answer → the request hangs
+    STALL_TRIES = 3
+    CONTINUE_TEXT = "Continue where you stopped (your last request got no answer, so it was sent again)."
+
+    def _check_stall(self):
+        """Claude's API sometimes takes a request and never answers; Claude then waits for ever
+        ("requesting…", quiet). Interrupt it and send "continue" — what the user did by hand."""
+        now = time.time()
+        if self._stall_resend and now - self._stall_resend > 15:      # no result after the interrupt
+            self._resend_after_stall()
+            return
+        if not (self._req_at and self.busy and now - self._req_at > self.REQ_STALL):
+            return
+        self._req_at = 0.0
+        if self._stall_retries >= self.STALL_TRIES:
+            self._log({"type": "_error", "text": "Claude's server gave no answer several times — Interrupt and try again later"})
+            return
+        self._stall_retries += 1
+        self._stall_resend = now
+        self._log({"type": "_error", "text": "No answer from Claude's server for 90 s — asking again"})
+        self._request({"subtype": "interrupt"})
+
+    def _resend_after_stall(self):
+        self._stall_resend = 0.0
+        self.handle({"t": "send", "content": self.CONTINUE_TEXT})
+
     LINK_DEAD = 20          # s without a byte (the relay beats every 5 s) → the link is dead
 
     def _watch_link(self, proc):
@@ -4229,6 +4269,7 @@ class ChatSession:
         usual reconnect attaches again to the Claude still working on the server."""
         while proc.poll() is None and self.proc is proc and not self.closed:
             time.sleep(2)
+            self._check_stall()
             if self._hb and self.relay_on and time.time() - self._rx_at > self.LINK_DEAD:
                 try:
                     proc.kill()
@@ -4390,6 +4431,12 @@ class ChatSession:
                 self.remember_pc(self.spec.get("project"), sid, self.spec["pc"])
             if self.on_change:
                 self.on_change(self)
+        if t == "system" and ev.get("subtype") == "status":
+            self._req_at = time.time() if ev.get("status") == "requesting" else 0.0
+        elif t in ("stream_event", "assistant", "result", "control_request"):
+            self._req_at = 0.0
+            if t != "result":
+                self._stall_retries = 0
         if t == "stream_event":
             self._broadcast({"t": "e", "e": ev})          # live typing only, not kept
             return
@@ -4441,6 +4488,8 @@ class ChatSession:
                 self._cost_seen = tc
                 if self.on_cost and d > 0:
                     self.on_cost(self.spec.get("project") or "", d)
+            if self._stall_resend:
+                self._resend_after_stall()
         elif t == "rate_limit_event":
             if self.on_usage:
                 self.on_usage(ev.get("rate_limit_info"))
@@ -4982,7 +5031,9 @@ def build_chat(spec: dict, conf: ServerConf, store: Store, projects: list, prefe
             "spec": {"kind": "chat", "project": pname, "where": "server", "cmdId": "", "claudeMode": "new",
                      "slot": 0, **({"resume": resume} if resume else {}),
                      **({"named": spec["named"]} if spec.get("named") in CHAT_NAMED else {}),
-                     **({"pc": pc} if pc else {}), **({"prefer": prefer} if prefer else {})}}
+                     **({"pc": pc} if pc else {}), **({"prefer": prefer} if prefer else {}),
+                     **({"parentRelay": spec["parentRelay"]} if isinstance(spec.get("parentRelay"), str)
+                        and RELAY_KEY_RE.fullmatch(spec["parentRelay"]) else {})}}
 
 
 
@@ -14827,6 +14878,21 @@ class App:
         if wait:
             th.join()
 
+    def _find_parent(self, s):
+        """A chat started by a chat before its spec had parentRelay: read the parent from its tree card,
+        so every device opens it inside its parent."""
+        if not isinstance(s, ChatSession) or not s.relay_key or s.spec.get("parentRelay") or not s.built.get("conf"):
+            return
+        try:
+            r = remote_python(s.built["conf"], CHATS_PARENT_PY, [s.relay_key],
+                              multiplex=bool(self.store.settings.get("sshMultiplex")))
+        except Exception as e:                    # no tree card / server away: stays a tab of its own
+            log_line(f"chat parent {s.relay_key}: {e}")
+            return
+        p = r.get("parent") if isinstance(r, dict) else None
+        if isinstance(p, str) and RELAY_KEY_RE.fullmatch(p) and p != s.relay_key:
+            s.spec["parentRelay"] = p
+
     def _restore_one(self, t: dict):
         sid, sp = t.get("id"), t.get("spec") or {}
         if not (isinstance(sid, str) and re.fullmatch(r"[0-9a-f]{12}", sid)) or sid in self.sessions:
@@ -14838,10 +14904,11 @@ class App:
                 body["watch"] = True
             elif sp.get("relay"):
                 body["relay"] = sp["relay"]
-            for k in ("mode", "model", "effort", "named", "agent", "agentName", "dev"):
+            for k in ("mode", "model", "effort", "named", "agent", "agentName", "dev", "parentRelay"):
                 if sp.get(k):
                     body[k] = sp[k]
         info = self._create_session(body, sid=sid, ready=True)
+        self._find_parent(self.sessions.get(info["id"]))
         wid = t.get("win") or ""
         if wid and WIN_RE.fullmatch(wid):
             s = self.sessions.get(info["id"])
@@ -15315,6 +15382,8 @@ class App:
     def _spawn_settings(self, built: dict, card: dict):
         """A chat started by another chat: the model / effort its parent chose (cheaper ones for simple work),
         the parent's permission mode (no new questions for what the user already allowed there; plan → default)."""
+        if isinstance(built.get("spec"), dict) and isinstance(card.get("parent"), str) and re.fullmatch(r"[0-9a-f]{16}", card["parent"]):
+            built["spec"]["parentRelay"] = card["parent"]    # every device opens it inside its parent, not as a tab
         if card.get("model") in ("haiku", "sonnet", "opus"):
             built["model"] = card["model"]
         if card.get("effort") in CHAT_EFFORTS:

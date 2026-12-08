@@ -268,7 +268,8 @@ global.fetch = (url, opts) => {
   else if (url === '/api/sessions' && method === 'POST') {
     res = { id: 's' + (++seq), title: body.kind + ' ' + (body.project || 'home'), alive: true, exitCode: null, url: '',
       spec: Object.assign({ kind: body.kind, project: body.project || '', where: body.where || 'local', cmdId: body.cmdId || '' }, body.resume ? { resume: body.resume } : {},
-        body.agent ? { agent: body.agent, agentName: body.agentName } : {}) };
+        body.agent ? { agent: body.agent, agentName: body.agentName } : {},
+        body.relay ? { relay: body.relay } : {}, body.parentRelay ? { parentRelay: body.parentRelay } : {}) };
   }
   if (url === '/api/projects' && global.holdProjects) {     // a slow refresh: answers when the test says so
     const snap = JSON.parse(JSON.stringify(res));
@@ -2027,7 +2028,7 @@ const tests = {
     assert.ok(calls.some((c) => c.method === 'DELETE' && c.url === '/api/sessions/' + chat.id), 'closed');
   },
 
-  async 'chat tree: a started chat lives inside its parent (no tab of its own), Minimize goes back, closing the parent frees it'() {
+  async 'chat tree: a started chat lives inside its parent (no tab of its own), Minimize goes back, closing the parent closes it too'() {
     const SW = global.SW;
     await SW.openSession({ kind: 'chat', project: 'cheshmeh' }); await settle();
     const parent = SW.S.active;
@@ -2043,9 +2044,23 @@ const tests = {
     assert.strictEqual(SW.S.active, parent, 'Minimize shows the parent again');
     assert.ok(child.pane.classList.contains('hidden-pane'));
     SW.closeTab(parent, true); await settle();
-    assert.ok(!child.el.classList.contains('nested-tab') && !child.nestParent, 'parent closed: the child gets its own tab back');
-    assert.ok(!child.pane.querySelector('.nest-bar'));
-    SW.closeTab(child, true); await settle();
+    assert.ok(SW.S.tabs.indexOf(child) < 0, 'parent closed: its chat is closed with it, no tab pops up');
+    assert.ok(calls.some((c) => c.method === 'DELETE' && c.url === '/api/sessions/' + child.id + '?keep=1'), 'the child keeps working on the server');
+  },
+
+  async 'chat tree: a chat with parentRelay opens inside its parent on any device, whichever tab comes first'() {
+    const SW = global.SW;
+    await SW.openSession({ kind: 'chat', project: 'cheshmeh', relay: 'aaaaaaaaaaaaaaaa' }); await settle();
+    const parent = SW.S.active;
+    await SW.openSession({ kind: 'chat', project: 'cheshmeh', relay: 'bbbbbbbbbbbbbbbb', parentRelay: 'aaaaaaaaaaaaaaaa' }, { background: true }); await settle();
+    const kid = SW.S.tabs.find((t) => t.info.spec.relay === 'bbbbbbbbbbbbbbbb');
+    assert.strictEqual(kid.nestParent, parent, 'the child is nested, no tab of its own');
+    await SW.openSession({ kind: 'chat', project: 'cheshmeh', relay: 'dddddddddddddddd', parentRelay: 'cccccccccccccccc' }, { background: true }); await settle();
+    const kid2 = SW.S.tabs.find((t) => t.info.spec.relay === 'dddddddddddddddd');
+    assert.ok(!kid2.nestParent, 'parent not open yet: own tab');
+    await SW.openSession({ kind: 'chat', project: 'cheshmeh', relay: 'cccccccccccccccc' }); await settle();
+    assert.strictEqual(kid2.nestParent && kid2.nestParent.info.spec.relay, 'cccccccccccccccc', 'parent came later: the child goes inside it');
+    [kid, kid2, kid2.nestParent, parent].forEach((t) => SW.closeTab(t, true)); await settle();
   },
 
   async 'tab drag: a gap opens where the tab lands, the tab moves there on drop'() {

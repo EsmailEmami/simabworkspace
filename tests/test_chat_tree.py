@@ -285,6 +285,32 @@ class SpawnSettings(unittest.TestCase):
         app._spawn_settings(b, {"parent": PARENT, "model": "bad", "effort": ""})
         self.assertEqual(b, {"model": "opus", "effort": "high", "mode": "default"}, "plan is not inherited")
         self.assertIn("## Report", sw.CHATS_REPORT)
+        b = {"spec": {"kind": "chat"}}
+        app._spawn_settings(b, {"parent": PARENT})
+        self.assertEqual(b["spec"]["parentRelay"], PARENT, "every device nests it inside its parent")
+
+    def test_old_started_chat_finds_its_parent_from_the_tree_card(self):
+        app = sw.App.__new__(sw.App)
+        app.store = mock.Mock(settings={})
+        s = mock.Mock(spec=sw.ChatSession)
+        s.relay_key, s.spec, s.built = "fedcba9876543210", {"kind": "chat"}, {"conf": object()}
+        with mock.patch.object(sw, "remote_python", return_value={"parent": PARENT}) as rp:
+            app._find_parent(s)
+        self.assertEqual(s.spec["parentRelay"], PARENT)
+        self.assertEqual(rp.call_args[0][1:3], (sw.CHATS_PARENT_PY, ["fedcba9876543210"]))
+        with mock.patch.object(sw, "remote_python") as rp:
+            app._find_parent(s)                       # already known: no ssh
+        rp.assert_not_called()
+        s.spec = {"kind": "chat"}
+        with mock.patch.object(sw, "remote_python", return_value={"parent": ""}):
+            app._find_parent(s)                       # a top chat
+        self.assertNotIn("parentRelay", s.spec)
+        with tempfile.TemporaryDirectory() as t, mock.patch.dict(os.environ, {"HOME": t}):
+            d = Path(t) / ".cache/simabworkspace/tree"
+            d.mkdir(parents=True)
+            (d / "fedcba9876543210.json").write_text(json.dumps({"parent": PARENT}))
+            out = subprocess.run([sys.executable, "-c", sw.CHATS_PARENT_PY, "fedcba9876543210"], capture_output=True, text=True, env=dict(os.environ, HOME=t))
+            self.assertEqual(json.loads(out.stdout), {"parent": PARENT})
 
     def test_reopening_a_chat_does_not_claim_a_started_chat(self):
         # a resumed chat went through the start_chat claim with no key: "cannot access local variable 'k'"

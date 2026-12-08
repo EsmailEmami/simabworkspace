@@ -1940,6 +1940,7 @@
     S.tabs.push(tab);
     g.tabsEl.append(tab.el);
     g.panesEl.append(tab.pane);
+    nestByRelay(tab);
     if (!background || !g.active) activate(tab);
     else if (g.active !== tab) tab.pane.classList.add('hidden-pane');
     $('#empty').classList.add('hidden');
@@ -1949,6 +1950,17 @@
 
   // A chat started by another chat lives inside its parent: no tab of its own, shown in the parent's place
   // (the parent's chat list opens it, its Minimize goes back). parent null: a normal tab again.
+  // a chat another chat started (spec.parentRelay) goes inside its parent on every device — also when
+  // the parent's tab comes after its chats (another device, restart)
+  function nestByRelay(tab) {
+    var sp = tab.info && tab.info.spec || {};
+    if (sp.kind !== 'chat') return;
+    var isKid = function (t) { return t !== tab && t.isChat && !t.gone && t.info.spec; };
+    var par = sp.parentRelay && S.tabs.find(function (t) { return isKid(t) && t.info.spec.relay === sp.parentRelay; });
+    if (par) nestTab(tab, par);
+    if (sp.relay) S.tabs.forEach(function (t) { if (isKid(t) && t.info.spec.parentRelay === sp.relay && !t.nestParent) nestTab(t, tab); });
+  }
+
   function nestTab(child, parent) {
     if (!child || child === parent || child.nestParent === (parent || undefined)) return;
     if (parent) child.nestParent = parent; else delete child.nestParent;
@@ -1971,7 +1983,11 @@
       var gi = g.tabs.indexOf(tab);
       g.tabs.splice(gi, 1);
       tab.dispose();
-      S.tabs.forEach(function (t) { if (t.nestParent === tab) nestTab(t, null); });   // its chats get their own tabs back
+      // its chats: closed with it (they keep working on the server; its chat list opens them again);
+      // moved to another window: they get their own tabs back here
+      S.tabs.filter(function (t) { return t.nestParent === tab; }).forEach(function (t) {
+        if (kill) removeTab(t, 'keep'); else nestTab(t, null);
+      });
       if (kill && !tab.gone) api('DELETE', 'sessions/' + tab.id + (kill === 'keep' ? '?keep=1' : '')).catch(function () {});
       if (g.active === tab) {
         g.active = null;

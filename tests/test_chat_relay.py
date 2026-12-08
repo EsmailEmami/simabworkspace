@@ -353,6 +353,10 @@ class BuildChatRelay(unittest.TestCase):
             self.assertIn("mcp__chats", b4["make_argv"]("default", "", "", "medium", relay=("start", b["relay"], 0))[-1])
             b3 = sw.build_chat({"kind": "chat", "project": "p", "relay": "../../etc"}, conf, store, projects)
             self.assertNotEqual(b3["relay"], "../../etc")
+            b5 = sw.build_chat({"kind": "chat", "project": "p", "relay": b["relay"], "parentRelay": "0123456789abcdef"}, conf, store, projects)
+            self.assertEqual(b5["spec"]["parentRelay"], "0123456789abcdef", "kept after a restart")
+            b6 = sw.build_chat({"kind": "chat", "project": "p", "parentRelay": "x; rm"}, conf, store, projects)
+            self.assertNotIn("parentRelay", b6["spec"])
 
 
 class InstalledHelpers(unittest.TestCase):

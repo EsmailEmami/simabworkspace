@@ -73,6 +73,7 @@ const containers = [
   { id: 'c3', name: 'cheshmeh-worker-1', image: 'api:dev', state: 'exited', health: '', exitCode: 1, startedAt: '', finishedAt: new Date(Date.now() - 300e3).toISOString(),
     restarts: 4, compose: 'cheshmeh', service: 'worker', workdir: '/home/esi/cheshmeh/docker/local', configFiles: '', ports: [], proj: 'cheshmeh' }];
 let tunnels = [{ project: 'cheshmeh', id: 't1', name: 'db', localPort: 5432, remoteHost: '127.0.0.1', remotePort: 5432, on: true, http: false, state: 'up', error: '' }];
+let adminUsage = { admin: false };
 const usage = { limits: { windows: { five_hour: { used: 0.38, resetsAt: now + 3600 }, seven_day: { used: 0.12, resetsAt: now + 3 * 86400 } }, status: 'allowed', updated: now },
   today: 1.5, week: 7.25, days: [{ day: '2026-11-14', projects: { cheshmeh: 1.2, shop: 0.3 }, total: 1.5 }] };
 // the task list on the "server": the same operations as TASKS_PY
@@ -174,6 +175,7 @@ global.fetch = (url, opts) => {
   else if (url.startsWith('/api/tunnels/cheshmeh/')) { tunnels = tunnels.map((t) => Object.assign({}, t, { on: body.on, state: body.on ? 'connecting' : 'off' })); res = { tunnels }; }
   else if (url === '/api/tunnels/cheshmeh') { tunnels = body.tunnels.map((t) => Object.assign({ project: 'cheshmeh', state: 'connecting', error: '' }, t, { id: t.id || 'n' + t.remotePort })); res = { tunnels }; }
   else if (url === '/api/usage') res = usage;
+  else if (url === '/api/admin-usage') res = adminUsage;
   else if (url.startsWith('/api/git/cheshmeh/diff')) res = { diff: '@@ -1 +1 @@\n-a\n+b' };
   else if (url === '/api/git/cheshmeh/discard') res = { status: gitStatus };
   else if (url.startsWith('/api/git/cheshmeh/commit')) res = { output: 'ok', status: Object.assign({}, gitStatus, { files: [gitStatus.files[1]], ahead: 1 }) };
@@ -742,6 +744,33 @@ const tests = {
     await new Promise((r) => setTimeout(r, 700));
     await settle();
     assert.ok(q('.toast').some((t) => /85% of the 5-hour limit/.test(t.textContent)));
+  },
+
+  async 'Claude usage: admins see every user, the heavy one marked'() {
+    document.body.querySelector('#btn-usage').click();
+    for (let i = 0; i < 6; i++) await settle();
+    assert.ok(!/Use per user/.test(q('.modal').pop().textContent), 'not an admin: nothing');
+    q('.icon-btn', q('.modal').pop())[0].click();
+    adminUsage = { admin: true, installed: true, generated: Date.now() / 1000, total: { today: 9, week: 40, month: 60 }, users: [
+      { user: 'ali', high: true, online: [{ from: '10.0.0.5' }], running: [{ path: '~/shop', n: 1 }], today: { usd: 8 }, week: { usd: 35 }, month: { usd: 50 },
+        projects: [{ path: '~/shop', usd: 45 }, { path: '~/blog', usd: 5 }] },
+      { user: 'sara', high: false, online: [], running: [], today: { usd: 1 }, week: { usd: 5 }, month: { usd: 10 }, projects: [{ path: '~/api', usd: 10 }] }] };
+    document.body.querySelector('#btn-usage').click();
+    for (let i = 0; i < 6; i++) await settle();
+    const btn = q('.btn', q('.modal').pop()).find((b) => b.textContent === 'Use per user…');
+    btn.click();
+    const modal = q('.modal').pop();
+    const rows = q('.auser', modal);
+    assert.strictEqual(rows.length, 2);
+    assert.ok(rows[0].classList.contains('high'));
+    assert.match(rows[0].textContent, /heavy use.*online · 10\.0\.0\.5/);
+    assert.match(rows[0].textContent, /working now~\/shop/);
+    assert.match(rows[0].textContent, /~\/shop \$45\.00 · ~\/blog \$5\.00/);
+    assert.match(rows[1].textContent, /offline/);
+    assert.match(modal.textContent, /7 days \$40\.00/);
+    q('.icon-btn', modal)[0].click();
+    assert.strictEqual(q('.modal').length, 0);
+    adminUsage = { admin: false };
   },
 
   async 'history lists what you did and can continue a chat'() {

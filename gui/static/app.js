@@ -5999,7 +5999,40 @@
         h('span', { class: 'muted' }, ps.map(function (n) { return n + ' ' + money(d.projects[n]); }).join(' · ')))));
     });
     if (!(u.days || []).length) rows.push(h('div', { class: 'muted' }, 'Nothing yet.'));
+    var adm = h('div');                               // admins only: everyone's use on the server
+    rows.push(adm);
     var md = openModal({ title: 'Claude usage', body: rows, foot: [h('button', { class: 'btn', onclick: function () { md.close(); } }, 'Close')] });
+    api('GET', 'admin-usage').then(function (r) {
+      if (!r || !r.admin) return;
+      adm.append(h('div', { class: 'sec' }, 'Everyone on the server'),
+        h('button', { class: 'btn', onclick: function () { md.close(); adminUsageDialog(r); } }, 'Use per user…'));
+    }).catch(function () {});
+  }
+
+  function adminUsageDialog(r) {
+    var rows = [], now = Date.now() / 1000;
+    if (!r.installed) {
+      rows.push(h('div', { class: 'muted' }, 'Not set up on the server yet. Once, as root:'));
+      rows.push(h('div', { class: 'mono' }, 'sudo python3 gui/admin_usage.py install --admins ' + (r.me || 'you')));
+    } else {
+      var t = r.total || {}, m = Math.round((now - (r.generated || now)) / 60);
+      rows.push(h('div', { class: 'muted', style: 'font-size:11.5px;margin-bottom:8px' },
+        'At API prices · all users: today ' + money(t.today || 0) + ' · 7 days ' + money(t.week || 0) + ' · 30 days ' + money(t.month || 0) +
+        ' · updated ' + (m < 1 ? 'now' : m + ' min ago')));
+      (r.users || []).forEach(function (u) {
+        var on = (u.online || []).map(function (o) { return o.from || o.tty; }).filter(Boolean);
+        rows.push(h('div', { class: 'auser' + (u.high ? ' high' : '') },
+          h('div', { class: 'uhead' }, h('b', null, u.user), u.high ? h('span', { class: 'tag err' }, 'heavy use') : null,
+            h('span', { class: 'muted' }, on.length ? 'online · ' + on.join(', ') : (u.running || []).length ? 'Claude running' : 'offline')),
+          h('div', { class: 'kv' }, h('span', { class: 'k' }, 'cost'), h('span', { class: 'v' }, 'today ' + money(u.today.usd) + ' · 7 days ' + money(u.week.usd) + ' · 30 days ' + money(u.month.usd))),
+          (u.running || []).length ? h('div', { class: 'kv' }, h('span', { class: 'k' }, 'working now'), h('span', { class: 'v mono' }, u.running.map(function (x) { return x.path; }).join(' · '))) : null,
+          h('div', { class: 'kv' }, h('span', { class: 'k' }, 'projects'), h('span', { class: 'v' }, (u.projects || []).slice(0, 6).map(function (p) {
+            return p.path + ' ' + money(p.usd);
+          }).join(' · ') || '—'))));
+      });
+      if (!(r.users || []).length) rows.push(h('div', { class: 'muted' }, 'No Claude use on the server yet.'));
+    }
+    var md = openModal({ title: 'Claude use per user', body: rows, foot: [h('button', { class: 'btn', onclick: function () { md.close(); } }, 'Close')] });
   }
 
   // ------------------------------------------------------------------ palette

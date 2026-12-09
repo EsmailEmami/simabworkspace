@@ -59,7 +59,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.88.1"
+VERSION = "1.89.0"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -9589,6 +9589,7 @@ def pc_decide(c: dict, project: str, cmd: str, hour: dict, now: float):
     return "ask", ""
 
 
+PC_LINK_GRACE = 25       # a slow line: the link may take this long before the server sees its socket
 PC_RETRY_MAX = 10        # the computer's link comes back within 10 s of the line (Local only lives on it)
 
 
@@ -9602,6 +9603,21 @@ def pc_link_argv(conf: ServerConf, sock: str, port: int) -> list:
     return [fast.get(x, x) for x in ssh_base(conf, multiplex=False, batch=True, forwards=True)] + [
         "-N", "-T", "-o", "StreamLocalBindUnlink=yes", "-o", "Compression=yes",     # weak lines: text shrinks 3-5x
         "-R", f"{sock}:127.0.0.1:{port}", conf.target]
+
+
+def pc_drain(p) -> collections.deque:
+    """Reads the link's stderr all the time: a full pipe would freeze ssh (and the link with it).
+    → its last lines, for the error shown when it ends."""
+    tail = collections.deque(maxlen=20)
+    def run():
+        try:
+            for line in iter(p.stderr.readline, b""):
+                tail.append(line.decode("utf-8", "replace").rstrip())
+        except (OSError, ValueError, AttributeError):
+            pass
+    if getattr(p, "stderr", None):
+        threading.Thread(target=run, daemon=True).start()
+    return tail
 
 
 def pc_shell_argv(cmd: str) -> list:
@@ -9781,6 +9797,7 @@ class PcHub:
             try:
                 sock = self._setup()
                 self.proc = p = self.popen(pc_link_argv(self.app.conf, sock, self.app.port))
+                tail = pc_drain(p)
             except (ApiError, OSError) as e:
                 self.state, self.error = "error", (getattr(e, "message", "") or str(e))[:200] + f" — retrying in {pause}s"
                 if self.wake.wait(pause):
@@ -9790,6 +9807,9 @@ class PcHub:
             while self.wanted and p.poll() is None:
                 if self.state != "connected" and time.time() - started > 2.5:
                     why = self._verify()
+                    if why and time.time() - started < PC_LINK_GRACE and p.poll() is None:
+                        self.wake.wait(1.5)         # a slow line: ssh may still be logging in / opening -R
+                        continue
                     if why:                         # ssh is up but our socket is not there
                         self.state, self.error = "error", why[:200] + f" — retrying in {pause}s"
                         try:
@@ -9811,12 +9831,8 @@ class PcHub:
                 continue
             if not self.wanted:
                 return
-            err = ""
-            try:
-                err = (p.stderr.read() or b"").decode("utf-8", "replace").strip() if p.stderr else ""
-            except (OSError, ValueError):
-                pass
-            last = [x for x in err.splitlines() if x.strip() and "Warning: Permanently added" not in x]
+            time.sleep(0.2)                         # the drain thread takes ssh's last words
+            last = [x for x in list(tail) if x.strip() and "Warning: Permanently added" not in x]
             self.state = "error"
             self.error = (last[-1] if last else "the connection closed")[:200] + f" — retrying in {pause}s"
             if self.wake.wait(pause):
@@ -11859,6 +11875,29 @@ class Usage:
                 "week": round(sum(sum(days.get(d, {}).values()) for d in week), 4),
                 "days": [{"day": d, "projects": days.get(d, {}), "total": round(sum(days.get(d, {}).values()), 4)}
                          for d in sorted(days, reverse=True)[:30]]}
+
+
+# ---- every user's Claude use, for the server's admins (gui/admin_usage.py collects it as root)
+ADMIN_USAGE_PY = r'''
+import json, getpass, grp, os
+def sudoer(me):
+    try:
+        g = {x.gr_gid for x in grp.getgrall() if me in x.gr_mem or x.gr_gid == os.getgid()}
+        return any(grp.getgrnam(n).gr_gid in g for n in ("sudo", "wheel", "admin") if n in {x.gr_name for x in grp.getgrall()})
+    except (KeyError, OSError):
+        return False
+try:
+    r = json.load(open("/var/lib/simab-admin/usage.json"))
+except PermissionError:
+    r = None
+except (OSError, ValueError):
+    r = {}
+me = getpass.getuser()
+if r is None or (r and me not in (r.get("admins") or [])) or (not r and not sudoer(me)):
+    print(json.dumps({"admin": False}))
+else:
+    print(json.dumps({"admin": True, "installed": bool(r), "me": me, **r}))
+'''
 
 
 # ----------------------------------------------------------------------------- setup from the window
@@ -15083,6 +15122,13 @@ class App:
         title = {"logs": "logs", "shell": "shell", "rebuild": "rebuild"}[action] + " · " + (c.get("service") or c["name"])
         return {"inner": docker_tab_inner(c, action), "title": title, "container": c["name"], "action": action}
 
+    def admin_usage(self) -> dict:
+        """Claude use of every user on the server; {admin: False} for anyone not in its admin list."""
+        if not self.conf.configured:
+            return {"admin": False}
+        return remote_python(self.conf, ADMIN_USAGE_PY, [], multiplex=bool(self.store.settings.get("sshMultiplex")),
+                             timeout=20) or {"admin": False}
+
     def docker_summary(self, since: int = 0) -> dict:
         with self.lock:
             per = {}
@@ -18232,6 +18278,8 @@ class Handler(BaseHTTPRequestHandler):
             return {"tunnels": app.toggle_tunnel(parts[1], parts[2], self._body().get("on") is True)}
         if route == ("GET", "usage"):
             return app.usage.summary()
+        if route == ("GET", "admin-usage"):
+            return app.admin_usage()
         if route == ("GET", "connection"):
             return app.connection()
         if route == ("POST", "connection"):

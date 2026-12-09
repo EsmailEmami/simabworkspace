@@ -732,6 +732,11 @@ select.inl-sel { font-size: 12px; padding: 1px 4px; border: 1px solid var(--line
 .ubig { margin-bottom: 12px; }
 .ubig .uhead { display: flex; justify-content: space-between; font-size: 12.5px; margin-bottom: 5px; }
 .ubig .ub { height: 6px; border-radius: 3px; }
+.auser { padding: 8px 0; border-bottom: 1px solid var(--line, rgba(127,127,127,.2)); }
+.auser .uhead { display: flex; gap: 8px; align-items: baseline; font-size: 13px; margin-bottom: 4px; }
+.auser .uhead .muted { margin-left: auto; font-size: 11.5px; }
+.auser .tag { font-size: 10.5px; padding: 0 6px; border-radius: 8px; background: var(--err); color: #fff; }
+.auser.high b { color: var(--err); }
 .tavail { display: flex; flex-wrap: wrap; gap: 6px; font-size: 12px; }
 .tavail .pchip { height: 24px; }
 .tavail .pchip b { font-weight: 600; color: var(--text); margin-right: 2px; }

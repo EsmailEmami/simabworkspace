@@ -67,6 +67,7 @@
 #    1.87.7  2026-12-04  a chat whose started chats finish after its turn ended is asked to read their reports (once)
 #    1.87.8  2026-12-05  Windows: a Claude chat opens again ("[WinError 206] filename too long": the relay + chats tools are copied to the server, not sent on the ssh line)
 #    1.87.9  2026-12-05  Chat tree: the tab keeps blinking while its chats work; planned steps listed; status line names the chats it waits for
+#    1.89.0  2026-12-09  Admins see every server user's Claude use (projects, cost, who uses the most); Computers link no longer stuck on "connecting" on a slow line
 #    1.88.1  2026-12-08  Hung Claude request asked again by itself after 90 s; chats started by a chat stay inside it on every device and close with it
 #    1.88.0  2026-12-05  Start at login: Settings → Sync starts the app in the background (no window) when you sign in; `gui start`
 #    1.85.1  2026-12-03  Commands the chats run on your computer (go build, npm …) run at a low priority: the desktop no longer freezes
@@ -459,7 +460,7 @@
 
 set -u -o pipefail
 
-VERSION="1.88.1"
+VERSION="1.89.0"
 APP="simabworkspace"
 LABEL="simabworkspace=managed"
 

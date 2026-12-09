@@ -1,4 +1,5 @@
 """Builds on the user's own computer: onpc on the server → ssh -R socket → the app → a shell here."""
+import io
 import json
 import shutil
 import os
@@ -655,6 +656,40 @@ class EndToEnd(unittest.TestCase):
 
 
 class Link(unittest.TestCase):
+    def test_slow_line_is_not_killed_while_ssh_still_opens_the_socket(self):
+        """The user's case: ssh by hand worked, the app stayed on connecting — the first check came
+        before a slow ssh opened its -R, the link was killed and started again, over and over."""
+        with tempfile.TemporaryDirectory() as t, mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": t}):
+            app = sw.App(sw.Store(Path(t) / "gui.json"), sw.ServerConf("esi", "h"))
+            app.port = 15999
+            checks, argvs = [], []
+
+            def remote(conf, code, args, **kw):
+                if code == sw.PC_ADMIN_PY:
+                    checks.append(1)
+                    return {"devices": [{"id": hub.cfg()["id"], "online": len(checks) >= 3}]}
+                return {"home": "/home/esi", "dir": "/d", "real": {}}
+
+            class P:
+                stderr = None
+                def poll(self):
+                    return None
+                def terminate(self):
+                    raise AssertionError("a link still opening was killed")
+            hub = sw.PcHub(app, popen=lambda a: argvs.append(a) or P(), remote=remote)
+            with mock.patch.object(app, "projects", return_value=[]), mock.patch.object(hub, "mount"):
+                hub.update({"on": True, "name": "pc"})
+                self.assertTrue(wait_for(lambda: hub.state == "connected", 12))
+                self.assertEqual(len(argvs), 1, "one ssh, not started again")
+                hub.wanted = False
+
+    def test_drain_keeps_the_last_lines(self):
+        class P:
+            stderr = io.BytesIO(b"".join(b"line %d\n" % i for i in range(5000)) + b"Connection closed\n")
+        tail = sw.pc_drain(P())
+        self.assertTrue(wait_for(lambda: tail and tail[-1] == "Connection closed", 3))
+        self.assertLessEqual(len(tail), 20)
+
     def test_setup_then_ssh_r_and_api(self):
         with tempfile.TemporaryDirectory() as t, mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": t}):
             store = sw.Store(Path(t) / "gui.json")
@@ -687,8 +722,9 @@ class Link(unittest.TestCase):
                 reach["ok"] = False
                 n = len(argvs)
                 hub.update({"on": False})
-                hub.update({"on": True})
-                self.assertTrue(wait_for(lambda: hub.state == "error", 6))
+                with mock.patch.object(sw, "PC_LINK_GRACE", 0):
+                    hub.update({"on": True})
+                    self.assertTrue(wait_for(lambda: hub.state == "error", 6))
                 self.assertIn("cannot reach this computer", hub.error)
                 reach["ok"] = True
                 self.assertTrue(wait_for(lambda: hub.state == "connected" and len(argvs) > n + 1, 12), "reconnects")

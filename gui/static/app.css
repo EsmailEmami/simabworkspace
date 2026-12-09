@@ -732,11 +732,37 @@ select.inl-sel { font-size: 12px; padding: 1px 4px; border: 1px solid var(--line
 .ubig { margin-bottom: 12px; }
 .ubig .uhead { display: flex; justify-content: space-between; font-size: 12.5px; margin-bottom: 5px; }
 .ubig .ub { height: 6px; border-radius: 3px; }
-.auser { padding: 8px 0; border-bottom: 1px solid var(--line, rgba(127,127,127,.2)); }
-.auser .uhead { display: flex; gap: 8px; align-items: baseline; font-size: 13px; margin-bottom: 4px; }
-.auser .uhead .muted { margin-left: auto; font-size: 11.5px; }
-.auser .tag { font-size: 10.5px; padding: 0 6px; border-radius: 8px; background: var(--err); color: #fff; }
-.auser.high b { color: var(--err); }
+.adash { display: flex; flex-direction: column; gap: 10px; overflow: auto; min-height: 0; }
+.afilt { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.afilt .chip { border: 1px solid var(--line, rgba(127,127,127,.3)); background: none; color: inherit; border-radius: 12px; padding: 3px 10px; font-size: 12px; cursor: pointer; }
+.afilt .chip.on { background: var(--accent); border-color: var(--accent); color: #111; }
+.afilt .inp { width: auto; padding: 3px 6px; font-size: 12px; }
+.acrumb { font-size: 12.5px; }
+.acrumb a { color: var(--accent); text-decoration: none; }
+.astats { display: flex; flex-wrap: wrap; gap: 8px; }
+.astat { display: flex; flex-direction: column; padding: 6px 12px; border: 1px solid var(--line, rgba(127,127,127,.2)); border-radius: 8px; min-width: 84px; }
+.astat b { font-size: 16px; } .astat span { font-size: 11px; }
+.achart { display: flex; gap: 6px; height: 150px; }
+.aybar { display: flex; flex-direction: column; justify-content: space-between; font-size: 10.5px; color: var(--faint); padding-bottom: 16px; text-align: right; min-width: 40px; }
+.acols { flex: 1; display: flex; align-items: stretch; gap: 2px; border-bottom: 1px solid var(--line, rgba(127,127,127,.25)); }
+.acol { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; position: relative; min-width: 0; padding-bottom: 16px; }
+.acol i { display: block; background: var(--accent); border-radius: 4px 4px 0 0; }
+.acol:hover i { filter: brightness(1.25); }
+.acol .axl { position: absolute; bottom: 0; left: 0; font-size: 10px; color: var(--faint); white-space: nowrap; }
+.arank { display: flex; flex-direction: column; gap: 2px; }
+.arow { display: grid; grid-template-columns: minmax(120px, 1.2fr) 2fr 70px minmax(120px, 1.4fr); gap: 10px; align-items: center; background: none; border: 0; color: inherit; text-align: left; padding: 5px 6px; border-radius: 6px; cursor: pointer; font-size: 12.5px; }
+.arow:hover { background: rgba(127,127,127,.12); }
+.arow .an { display: flex; gap: 6px; align-items: center; overflow-wrap: anywhere; }
+.arow .ab { height: 8px; background: rgba(127,127,127,.15); border-radius: 4px; overflow: hidden; }
+.arow .ab i { display: block; height: 100%; background: var(--accent); border-radius: 4px; }
+.arow .av { text-align: right; font-variant-numeric: tabular-nums; }
+.arow .am { font-size: 11px; overflow-wrap: anywhere; }
+.arow .tag { font-size: 10.5px; padding: 0 6px; border-radius: 8px; background: var(--err); color: #fff; }
+.arow.high b { color: var(--err); }
+.atable { border-collapse: collapse; font-size: 12px; }
+.atable th { text-align: left; color: var(--faint); font-weight: 500; padding: 2px 14px 2px 0; }
+.atable td { padding: 2px 14px 2px 0; font-variant-numeric: tabular-nums; }
+@media (max-width: 640px) { .arow { grid-template-columns: 1fr 70px; } .arow .ab, .arow .am { grid-column: 1 / -1; } }
 .tavail { display: flex; flex-wrap: wrap; gap: 6px; font-size: 12px; }
 .tavail .pchip { height: 24px; }
 .tavail .pchip b { font-weight: 600; color: var(--text); margin-right: 2px; }

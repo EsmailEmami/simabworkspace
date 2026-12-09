@@ -6010,31 +6010,137 @@
   }
 
   var ADMIN_USAGE_URL = 'https://raw.githubusercontent.com/EsmailEmami/simabworkspace/main/gui/admin_usage.py';
+  // admins: every user's Claude use — a range, a daily chart, users ranked; a user → their projects; a project → its days
+  function adminDays(from, to) {               // 'YYYY-MM-DD' list, from..to
+    var out = [], d = new Date(from + 'T12:00:00'), end = new Date(to + 'T12:00:00');
+    for (var n = 0; d <= end && n < 400; n++) { out.push(isoDay(d)); d.setDate(d.getDate() + 1); }
+    return out;
+  }
+  function isoDay(d) { return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
+  function fmtTok(n) { return n >= 1e9 ? (n / 1e9).toFixed(1) + 'B' : n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(0) + 'k' : String(n); }
+
+  // one user's (or one project's) numbers per day in the range: {day: [usd, tokens, output, replies]}
+  function adminSum(user, days, only) {
+    var per = {}, set = {};
+    days.forEach(function (d) { set[d] = 1; per[d] = [0, 0, 0, 0]; });
+    Object.keys(user.series || {}).forEach(function (p) {
+      if (only && p !== only) return;
+      var s = user.series[p];
+      Object.keys(s).forEach(function (d) { if (set[d]) for (var k = 0; k < 4; k++) per[d][k] += s[d][k]; });
+    });
+    return per;
+  }
+  function adminTotal(per) {
+    var t = [0, 0, 0, 0, 0];
+    Object.keys(per).forEach(function (d) { for (var k = 0; k < 4; k++) t[k] += per[d][k]; if (per[d][3]) t[4]++; });
+    return { usd: t[0], tokens: t[1], output: t[2], replies: t[3], active: t[4] };
+  }
+
+  // daily bars, one hue; hover a day for its numbers
+  function adminBars(days, per, label) {
+    var max = Math.max.apply(null, days.map(function (d) { return per[d][0]; }).concat([0.0001]));
+    var every = Math.max(1, Math.ceil(days.length / 8));
+    return h('div', { class: 'achart', 'aria-label': label },
+      h('div', { class: 'aybar' }, h('span', null, money(max)), h('span', null, '$0')),
+      h('div', { class: 'acols' }, days.map(function (d, i) {
+        var v = per[d];
+        return h('div', { class: 'acol', title: d + ' · ' + money(v[0]) + ' · ' + fmtTok(v[1]) + ' tokens · ' + v[3] + ' replies' },
+          h('i', { style: 'height:' + (v[0] > 0 ? Math.max(2, v[0] / max * 100) : 0) + '%' }),
+          h('span', { class: 'axl' }, i % every === 0 ? d.slice(5) : ''));
+      })));
+  }
+
   function adminUsageDialog(r) {
-    var rows = [], now = Date.now() / 1000;
     if (!r.installed) {
-      rows.push(h('div', { class: 'muted' }, 'Not set up on the server yet (or set up by an older version). Run once on the server:'));
-      rows.push(h('div', { class: 'mono', style: 'user-select:all;word-break:break-all' }, 'curl -fsSLo /tmp/admin_usage.py ' + ADMIN_USAGE_URL +
-        ' && sudo python3 /tmp/admin_usage.py install --admins ' + (r.me || 'you')));
-    } else {
-      var t = r.total || {}, m = Math.round((now - (r.generated || now)) / 60);
-      rows.push(h('div', { class: 'muted', style: 'font-size:11.5px;margin-bottom:8px' },
-        'At API prices · all users: today ' + money(t.today || 0) + ' · 7 days ' + money(t.week || 0) + ' · 30 days ' + money(t.month || 0) +
-        ' · updated ' + (m < 1 ? 'now' : m + ' min ago')));
-      (r.users || []).forEach(function (u) {
-        var on = (u.online || []).map(function (o) { return o.from || o.tty; }).filter(Boolean);
-        rows.push(h('div', { class: 'auser' + (u.high ? ' high' : '') },
-          h('div', { class: 'uhead' }, h('b', null, u.user), u.high ? h('span', { class: 'tag err' }, 'heavy use') : null,
-            h('span', { class: 'muted' }, on.length ? 'online · ' + on.join(', ') : (u.running || []).length ? 'Claude running' : 'offline')),
-          h('div', { class: 'kv' }, h('span', { class: 'k' }, 'cost'), h('span', { class: 'v' }, 'today ' + money(u.today.usd) + ' · 7 days ' + money(u.week.usd) + ' · 30 days ' + money(u.month.usd))),
-          (u.running || []).length ? h('div', { class: 'kv' }, h('span', { class: 'k' }, 'working now'), h('span', { class: 'v mono' }, u.running.map(function (x) { return x.path; }).join(' · '))) : null,
-          h('div', { class: 'kv' }, h('span', { class: 'k' }, 'projects'), h('span', { class: 'v' }, (u.projects || []).slice(0, 6).map(function (p) {
-            return p.path + ' ' + money(p.usd);
-          }).join(' · ') || '—'))));
-      });
-      if (!(r.users || []).length) rows.push(h('div', { class: 'muted' }, 'No Claude use on the server yet.'));
+      var rows = [h('div', { class: 'muted' }, 'Not set up on the server yet (or set up by an older version). Run once on the server:'),
+        h('div', { class: 'mono', style: 'user-select:all;word-break:break-all' }, 'curl -fsSLo /tmp/admin_usage.py ' + ADMIN_USAGE_URL +
+          ' && sudo python3 /tmp/admin_usage.py install --admins ' + (r.me || 'you'))];
+      var m0 = openModal({ title: 'Claude use per user', body: rows, foot: [h('button', { class: 'btn', onclick: function () { m0.close(); } }, 'Close')] });
+      return;
     }
-    var md = openModal({ title: 'Claude use per user', body: rows, foot: [h('button', { class: 'btn', onclick: function () { md.close(); } }, 'Close')] });
+    var today = isoDay(new Date()), st = { range: 7, from: '', to: today, user: null, project: null };
+    var body = h('div', { class: 'adash' });
+    function rangeDays() {
+      if (st.range) { var f = new Date(); f.setDate(f.getDate() - st.range + 1); return adminDays(isoDay(f), today); }
+      return st.from && st.to && st.from <= st.to ? adminDays(st.from, st.to) : [today];
+    }
+    function where(u) {
+      var ips = {};
+      (u.online || []).forEach(function (o) { var f = (o.from || '').trim(); if (f && !/^tmux\(/.test(f) && !/^:/.test(f)) ips[f] = 1; });
+      var n = (u.online || []).length, l = Object.keys(ips);
+      return n ? 'online · ' + plural(n, 'session') + (l.length ? ' from ' + l.join(', ') : '') : (u.running || []).length ? 'Claude running' : 'offline';
+    }
+    function filters() {
+      var chips = [[1, 'Today'], [7, '7 days'], [30, '30 days'], [60, '60 days']].map(function (x) {
+        return h('button', { class: 'chip' + (st.range === x[0] ? ' on' : ''), onclick: function () { st.range = x[0]; draw(); } }, x[1]);
+      });
+      var from = h('input', { type: 'date', class: 'inp', value: st.from || rangeDays()[0], max: today });
+      var to = h('input', { type: 'date', class: 'inp', value: st.to || today, max: today });
+      function custom() { st.range = 0; st.from = from.value; st.to = to.value; draw(); }
+      from.addEventListener('change', custom); to.addEventListener('change', custom);
+      return h('div', { class: 'afilt' }, chips, h('span', { class: 'muted' }, 'from'), from, h('span', { class: 'muted' }, 'to'), to);
+    }
+    function crumbs() {
+      return h('div', { class: 'acrumb' },
+        h('a', { href: '#', onclick: function (e) { e.preventDefault(); st.user = st.project = null; draw(); } }, 'All users'),
+        st.user ? [' › ', h('a', { href: '#', onclick: function (e) { e.preventDefault(); st.project = null; draw(); } }, st.user.user)] : null,
+        st.project ? [' › ', h('span', { class: 'mono' }, st.project)] : null);
+    }
+    function stats(t, extra) {
+      return h('div', { class: 'astats' },
+        [['cost', money(t.usd)], ['tokens', fmtTok(t.tokens)], ['output', fmtTok(t.output)], ['replies', String(t.replies)], ['active days', String(t.active)]].concat(extra || [])
+          .map(function (x) { return h('div', { class: 'astat' }, h('b', null, x[1]), h('span', { class: 'muted' }, x[0])); }));
+    }
+    // ranked rows with a bar for the share: users or projects
+    function ranked(items, onpick) {
+      var max = Math.max.apply(null, items.map(function (x) { return x.t.usd; }).concat([0.0001]));
+      return h('div', { class: 'arank' }, items.map(function (x) {
+        return h('button', { class: 'arow' + (x.high ? ' high' : ''), onclick: function () { onpick(x); } },
+          h('span', { class: 'an' }, h('b', null, x.name), x.high ? h('span', { class: 'tag' }, 'heavy use') : null),
+          h('span', { class: 'ab' }, h('i', { style: 'width:' + (x.t.usd / max * 100) + '%' })),
+          h('span', { class: 'av' }, money(x.t.usd)),
+          h('span', { class: 'am muted' }, x.note || ''));
+      }));
+    }
+    function draw() {
+      var days = rangeDays(), users = r.users || [], kids = [filters(), crumbs()];
+      if (!st.user) {
+        var all = {};
+        days.forEach(function (d) { all[d] = [0, 0, 0, 0]; });
+        var items = users.map(function (u) {
+          var per = adminSum(u, days);
+          days.forEach(function (d) { for (var k = 0; k < 4; k++) all[d][k] += per[d][k]; });
+          return { name: u.user, u: u, high: u.high, t: adminTotal(per), note: where(u) };
+        }).sort(function (a, b) { return b.t.usd - a.t.usd; });
+        var tot = adminTotal(all), active = items.filter(function (x) { return x.t.usd > 0; }).length;
+        kids.push(stats(tot, [['users', String(active)]]), h('div', { class: 'sec' }, 'Cost per day — all users'), adminBars(days, all, 'cost per day'),
+          h('div', { class: 'sec' }, 'Users — click one for their projects'), ranked(items, function (x) { st.user = x.u; draw(); }));
+      } else if (!st.project) {
+        var u = st.user, per = adminSum(u, days);
+        var projs = Object.keys(u.series || {}).map(function (p) {
+          var t = adminTotal(adminSum(u, days, p));
+          return { name: p, t: t, note: t.replies ? plural(t.replies, 'reply') : '' };
+        }).filter(function (x) { return x.t.usd > 0; }).sort(function (a, b) { return b.t.usd - a.t.usd; });
+        kids.push(h('div', { class: 'muted' }, where(u) + ((u.running || []).length ? ' · working now: ' + u.running.map(function (x) { return x.path; }).join(', ') : '')),
+          stats(adminTotal(per)), h('div', { class: 'sec' }, 'Cost per day — ' + u.user), adminBars(days, per, 'cost per day'),
+          h('div', { class: 'sec' }, 'Projects — click one for its report'),
+          projs.length ? ranked(projs, function (x) { st.project = x.name; draw(); }) : h('div', { class: 'muted' }, 'No use in this range.'));
+      } else {
+        var pp = adminSum(st.user, days, st.project), last = '';
+        Object.keys((st.user.series || {})[st.project] || {}).forEach(function (d) { if (d > last) last = d; });
+        kids.push(stats(adminTotal(pp), [['last used', last || '—']]), h('div', { class: 'sec' }, 'Cost per day — ' + st.project), adminBars(days, pp, 'cost per day'),
+          h('table', { class: 'atable' }, h('tr', null, ['day', 'cost', 'tokens', 'output', 'replies'].map(function (x) { return h('th', null, x); })),
+            days.slice().reverse().filter(function (d) { return pp[d][3]; }).map(function (d) {
+              var v = pp[d];
+              return h('tr', null, h('td', { class: 'mono' }, d), h('td', null, money(v[0])), h('td', null, fmtTok(v[1])), h('td', null, fmtTok(v[2])), h('td', null, String(v[3])));
+            })));
+      }
+      var m = Math.round((Date.now() / 1000 - (r.generated || 0)) / 60);
+      kids.push(h('div', { class: 'muted', style: 'font-size:11.5px;margin-top:8px' }, 'At Claude API prices (a subscription does not pay it). Updated ' + (m < 1 ? 'now' : m + ' min ago') + '; every 10 minutes. Heavy use = this week at least twice the others’ average.'));
+      body.replaceChildren.apply(body, kids);
+    }
+    draw();
+    var md = openModal({ title: 'Claude use per user', size: 'wide', body: body, foot: [h('button', { class: 'btn', onclick: function () { md.close(); } }, 'Close')] });
   }
 
   // ------------------------------------------------------------------ palette

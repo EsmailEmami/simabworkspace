@@ -87,6 +87,8 @@ class Summary(unittest.TestCase):
         self.assertEqual(a["today"], {"usd": 30.0, "tokens": 10})
         self.assertEqual([p["path"] for p in b["projects"]], ["~/q"])   # older than 30 days left out
         self.assertEqual(b["running"], [{"path": "~/q", "n": 1}])
+        self.assertEqual(b["series"]["~/gone"][old], [99.0, 0, 0, 1])          # the chart keeps all 60 days
+        self.assertEqual(a["series"]["~/p"][day], [30.0, 10, 2, 5])
         self.assertEqual(r["total"]["week"], 37.0)
         text = au.report_text(r, now)
         self.assertIn("a !", text)

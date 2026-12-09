@@ -751,23 +751,42 @@ const tests = {
     for (let i = 0; i < 6; i++) await settle();
     assert.ok(!/Use per user/.test(q('.modal').pop().textContent), 'not an admin: nothing');
     q('.icon-btn', q('.modal').pop())[0].click();
-    adminUsage = { admin: true, installed: true, generated: Date.now() / 1000, total: { today: 9, week: 40, month: 60 }, users: [
-      { user: 'ali', high: true, online: [{ from: '10.0.0.5' }], running: [{ path: '~/shop', n: 1 }], today: { usd: 8 }, week: { usd: 35 }, month: { usd: 50 },
-        projects: [{ path: '~/shop', usd: 45 }, { path: '~/blog', usd: 5 }] },
-      { user: 'sara', high: false, online: [], running: [], today: { usd: 1 }, week: { usd: 5 }, month: { usd: 10 }, projects: [{ path: '~/api', usd: 10 }] }] };
+    const day = (n) => { const d = new Date(); d.setDate(d.getDate() - n); return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); };
+    adminUsage = { admin: true, installed: true, generated: Date.now() / 1000, users: [
+      { user: 'sara', high: false, online: [], running: [], series: { '~/api': { [day(0)]: [1, 100, 10, 2], [day(20)]: [40, 9000, 900, 30] } } },
+      { user: 'ali', high: true, online: [{ from: '10.0.0.5' }, { from: 'tmux(1842954).%1' }], running: [{ path: '~/shop', n: 1 }],
+        series: { '~/shop': { [day(0)]: [8, 2000, 300, 10], [day(1)]: [27, 5000, 800, 20] }, '~/blog': { [day(2)]: [5, 1000, 100, 3] } } }] };
     document.body.querySelector('#btn-usage').click();
     for (let i = 0; i < 6; i++) await settle();
     const btn = q('.btn', q('.modal').pop()).find((b) => b.textContent === 'Use per user…');
     btn.click();
     const modal = q('.modal').pop();
-    const rows = q('.auser', modal);
-    assert.strictEqual(rows.length, 2);
+    // last 7 days: ali first ($40), sara $1; 2 sessions, the tmux line is not an address
+    let rows = q('.arow', modal);
+    assert.deepStrictEqual(rows.map((r) => q('b', r)[0].textContent), ['ali', 'sara']);
     assert.ok(rows[0].classList.contains('high'));
-    assert.match(rows[0].textContent, /heavy use.*online · 10\.0\.0\.5/);
-    assert.match(rows[0].textContent, /working now~\/shop/);
-    assert.match(rows[0].textContent, /~\/shop \$45\.00 · ~\/blog \$5\.00/);
-    assert.match(rows[1].textContent, /offline/);
-    assert.match(modal.textContent, /7 days \$40\.00/);
+    assert.match(rows[0].textContent, /heavy use.*\$40\.00.*online · 2 sessions from 10\.0\.0\.5$/);
+    assert.strictEqual(q('.acol', modal).length, 7);
+    assert.match(q('.astats', modal)[0].textContent, /^\$41\.00cost/);
+    // 30 days: sara's old day counts, she is first
+    q('.chip', modal).find((c) => c.textContent === '30 days').click();
+    rows = q('.arow', modal);
+    assert.deepStrictEqual(rows.map((r) => q('b', r)[0].textContent), ['sara', 'ali']);
+    assert.strictEqual(q('.acol', modal).length, 30);
+    // a user → their projects → one project's days
+    rows[1].click();
+    assert.match(q('.acrumb', modal)[0].textContent, /All users › ali/);
+    assert.match(modal.textContent, /working now: ~\/shop/);
+    const projs = q('.arow', modal);
+    assert.deepStrictEqual(projs.map((r) => q('b', r)[0].textContent), ['~/shop', '~/blog']);
+    projs[0].click();
+    assert.match(q('.acrumb', modal)[0].textContent, /ali › ~\/shop/);
+    const trs = q('tr', modal);
+    assert.strictEqual(trs.length, 3);
+    assert.match(trs[1].textContent, /\$8\.00/);
+    assert.match(q('.astats', modal)[0].textContent, /\$35\.00cost.*30replies.*2active days/);
+    q('a', q('.acrumb', modal)[0])[0].click();
+    assert.strictEqual(q('.arow', modal).length, 2);
     q('.icon-btn', modal)[0].click();
     assert.strictEqual(q('.modal').length, 0);
     // set up by an older version: the one line to run, with a full path

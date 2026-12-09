@@ -190,10 +190,11 @@ def summarize(users: list, now: float) -> dict:
     rows = []
     for u in users:
         tot = {"today": [0.0, 0], "week": [0.0, 0], "month": [0.0, 0]}
-        projs, days = {}, {}
+        projs, days, series = {}, {}, {}
         for k, b in u["buckets"].items():
             day, proj = k.split("|", 1)
             tok = b[1] + b[2] + b[3] + b[4]
+            series.setdefault(proj, {})[day] = [round(b[0], 4), tok, b[2], b[5]]   # usd, tokens, output, replies
             for name, span in (("today", {today}), ("week", week), ("month", month)):
                 if day in span:
                     tot[name][0] += b[0]
@@ -217,7 +218,7 @@ def summarize(users: list, now: float) -> dict:
                      **{k: {"usd": round(v[0], 4), "tokens": v[1]} for k, v in tot.items()},
                      "last": max([p["last"] for p in projs.values()] or [""]),
                      "projects": sorted(projs.values(), key=lambda p: -p["usd"]),
-                     "days": {d: round(v, 4) for d, v in sorted(days.items())}})
+                     "days": {d: round(v, 4) for d, v in sorted(days.items())}, "series": series})
     for r in rows:                                    # heavy: ≥ 2x the average of the others this week, and ≥ $5
         others = [x["week"]["usd"] for x in rows if x is not r and x["week"]["usd"] > 0]
         avg = sum(others) / len(others) if others else 0

@@ -59,7 +59,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.90.0"
+VERSION = "1.91.0"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -348,6 +348,10 @@ DEFAULT_SETTINGS = {
     "chatModel": "opus",         # Opus 5.5 (the latest Opus)
     "chatEffort": "medium",      # thinking effort: low, medium, high, xhigh, max
     "treeBudget": 10,            # USD one tree of chats (chats that start chats) may spend; 0 = no limit
+    "chatsMaxKids": 10,          # chats one chat may start (all its life)
+    "autoCompactMin": 50,        # a chat quiet this many minutes is compacted while Claude's 1 h cache still holds it; 0 = off
+    "autoCompactK": 60,          #   …only when its context is at least this many thousand tokens
+    "autoCompactWorkK": 100,     # working without a break: compact as soon as an answer ends with this many thousand tokens; 0 = off
     "keepComposer": False,       # chat: never hide the message box when away from the tab
     "copyOnSelect": True,
     "bellNotify": True,
@@ -374,6 +378,7 @@ SETTING_CHOICES = {
 }
 SETTING_RANGES = {"fontSize": (9, 32), "scrollback": (1000, 100000), "port": (0, 65535), "guardDropPct": (1, 100),
                   "guardDropFiles": (0, 10 ** 7), "treeBudget": (0, 10000),
+                  "chatsMaxKids": (1, 200), "autoCompactMin": (0, 55), "autoCompactK": (10, 1000), "autoCompactWorkK": (0, 1000),
                   "guardPausedMin": (0, 10080)}
 WHERE = ("local", "server")
 WIN_RE = re.compile(r"[a-z0-9]{4,16}")
@@ -2076,12 +2081,12 @@ def pc_edit_verdict(tool, mode):
 
 
 def chat_remote_script(rpath: str, claude_cmd: str, args: list, chat: str = "", pc: str = "", prefer: str = "",
-                       budget=0, installed=False) -> str:
+                       budget=0, installed=False, kids=0) -> str:
     """chat: the relay key of the chat tab — onpc sends it, so a question about a command goes to
     exactly that chat (not to whatever tab is open). prefer: the computer the chat was opened on — with no
     computer chosen, onpc runs there first and moves to another connected one only while it is off."""
     cmd = claude_cmd or "claude"
-    cj = chats_mcp_config(chat, budget, installed)  # the "chats" tools: this chat can start chats of its own
+    cj = chats_mcp_config(chat, budget, installed, kids)  # the "chats" tools: this chat can start chats of its own
     # a project built on the user's own computers: Claude is told to use onpc (see PC_HINT)
     inner = (CLAUDE_FIND + (CLAUDE_MISSING if cmd == "claude" else "")
              + (f"SIMAB_CHAT={chat}; export SIMAB_CHAT; " if RELAY_KEY_RE.fullmatch(chat or "") else "")
@@ -2526,7 +2531,7 @@ except ValueError:
     BUDGET = 0.0
 HOME = os.path.expanduser("~/.cache/simabworkspace")
 CH, TREE = os.path.join(HOME, "chats"), os.path.join(HOME, "tree")
-MAX_DEPTH, MAX_KIDS = @@DEPTH@@, @@KIDS@@
+MAX_DEPTH, MAX_KIDS = @@DEPTH@@, int(os.environ.get("SIMAB_KIDS") or 0) or @@KIDS@@
 MODELS, EFFORTS = ("haiku", "sonnet", "opus"), @@EFFORTS@@
 CLOSE_AFTER = @@CLOSE@@      # a finished chat whose report was read, quiet this long: its Claude is closed
 EDITS = ("Edit", "Write", "MultiEdit", "NotebookEdit", "mcp__pc__Edit", "mcp__pc__Write")
@@ -2862,6 +2867,9 @@ GUIDE = (
     "you when they finish). Do the work here instead when "
     "it is small (a few files or steps), when the parts depend on each other or touch the same files, or when "
     "the user wants to follow it here; never split just to split. While chats run, do not redo their work. "
+    "Once you started chats you are their coordinator and every token you read stays in your (the "
+    "user's) context for all later calls: send a follow-up on the same part to the chat that did it "
+    "(send_chat; it already has the files in mind) instead of reading, grepping or fixing it here. "
     "When the parts must run one after another, start only the first and list the later ones in its \"then\" "
     "(their titles), so the user sees the whole plan; start each next one with its own title when the last is done. "
     "Never hand the user a prompt to paste or tell them to open a new chat / run /clear (even when a project "
@@ -2982,7 +2990,7 @@ print(json.dumps({"parent": c.get("parent") or "" if isinstance(c, dict) else ""
 '''
 
 
-def chats_mcp_config(chat: str, budget=0, installed=False) -> str:
+def chats_mcp_config(chat: str, budget=0, installed=False, kids=0) -> str:
     """--mcp-config JSON of the "chats" MCP server for the chat with relay key `chat` ("" = none);
     budget: USD a whole tree of chats may spend (0 = no limit); installed: run the copy install_helpers
     put on the server instead of the program inline (Windows: the inline one makes ssh's line too long)."""
@@ -2991,6 +2999,8 @@ def chats_mcp_config(chat: str, budget=0, installed=False) -> str:
     env = {"SIMAB_CHAT": chat}
     if isinstance(budget, (int, float)) and not isinstance(budget, bool) and budget > 0:
         env["SIMAB_BUDGET"] = str(budget)
+    if isinstance(kids, int) and not isinstance(kids, bool) and kids > 0:
+        env["SIMAB_KIDS"] = str(kids)        # Settings → chatsMaxKids (default CHATS_MAX_KIDS)
     run = (["sh", "-c", 'exec python3 "$HOME/' + HELPERS_DIR + '/' + helper_name("chats", CHATS_MCP_PY) + '"']
            if installed else ["python3", "-c", CHATS_MCP_PY])
     return json.dumps({"mcpServers": {"chats": {"type": "stdio", "command": run[0], "args": run[1:], "env": env}}})
@@ -4168,6 +4178,11 @@ class ChatSession:
         self._req_at = 0.0            # when Claude said "requesting" and nothing came after it yet
         self._stall_retries = 0       # asked again in a row without an answer
         self._stall_resend = 0.0      # interrupted because of a stall: send "continue" once it stopped
+        # auto-compact a big quiet chat before Claude's 1 h prompt cache expires (else the next message re-sends it all)
+        self.auto_compact = lambda: (0, 0, 0)   # Settings: (idle minutes, idle k tokens, working k tokens); 0 = off
+        self._ctx = 0                 # context of the last answer (tokens)
+        self._done_at = 0.0           # when the last answer finished
+        self._compacted = False       # compacted since the user's last message
         # the relay on the server (Claude survives a dropped connection); "" = run Claude directly
         self.relay_key = built.get("relay") or ""
         if self.relay_key:
@@ -4257,6 +4272,28 @@ class ChatSession:
         self._log({"type": "_error", "text": "No answer from Claude's server for 90 s — asking again"})
         self._request({"subtype": "interrupt"})
 
+    COMPACT_TEXT = ("/compact Keep: the task in progress and what the user asked last, files touched (file:line), "
+                    "decisions and why, open items and next steps, running chats (keys). Drop: tool outputs, file "
+                    "contents, searches, finished side topics.")
+
+    def _check_idle_compact(self, now=None):
+        """Compact a big chat while Claude's 1 h cache still holds it (cheap): right after an answer when the
+        context passed the working limit (the user works without breaks), or after N quiet minutes (N < 60)."""
+        mins, k, work_k = (tuple(self.auto_compact() or ()) + (0, 0, 0))[:3]
+        now = now or time.time()
+        if self.agent or self.busy or self.pending or self._compacted or not self._done_at:
+            return False
+        quiet = now - self._done_at
+        if quiet >= 3600 or quiet < 2:
+            return False
+        working = bool(work_k) and self._ctx >= work_k * 1000
+        if not working and not (mins and quiet >= mins * 60 and self._ctx >= k * 1000):
+            return False
+        self._compacted = True
+        self._log({"type": "_autocompact", "min": int(quiet // 60), "k": self._ctx // 1000, "working": working})
+        self.handle({"t": "send", "content": self.COMPACT_TEXT, "auto": True})
+        return True
+
     def _resend_after_stall(self):
         self._stall_resend = 0.0
         self.handle({"t": "send", "content": self.CONTINUE_TEXT})
@@ -4270,6 +4307,7 @@ class ChatSession:
         while proc.poll() is None and self.proc is proc and not self.closed:
             time.sleep(2)
             self._check_stall()
+            self._check_idle_compact()
             if self._hb and self.relay_on and time.time() - self._rx_at > self.LINK_DEAD:
                 try:
                     proc.kill()
@@ -4437,6 +4475,14 @@ class ChatSession:
             self._req_at = 0.0
             if t != "result":
                 self._stall_retries = 0
+        if t == "assistant" and not ev.get("parent_tool_use_id"):
+            u = (ev.get("message") or {}).get("usage") if isinstance(ev.get("message"), dict) else None
+            if isinstance(u, dict):
+                self._ctx = sum(u.get(x) or 0 for x in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+        elif t == "result":
+            self._done_at = time.time()
+        elif t == "system" and ev.get("subtype") == "compact_boundary":
+            self._ctx = 0
         if t == "stream_event":
             self._broadcast({"t": "e", "e": ev})          # live typing only, not kept
             return
@@ -4541,6 +4587,8 @@ class ChatSession:
                 content = [{"type": "text", "text": content}]
             if not isinstance(content, list) or not content:
                 return
+            if not m.get("auto"):
+                self._compacted = False
             if not self.alive or self.proc.poll() is not None:
                 self._connect("start")          # the relay attaches if Claude still runs on the server
             self.busy = True
@@ -5016,7 +5064,8 @@ def build_chat(spec: dict, conf: ServerConf, store: Store, projects: list, prefe
         pc: the computer chosen in this chat (onpc runs its commands there)."""
         inst = IS_WIN and (not relay or relay[0] == "start") and install_helpers(c, multiplex)   # Windows: short ssh line
         script = chat_remote_script(rpath, claude_cmd, chat_args(mode_, model_, resume_, effort_), relay[1] if relay else "", pc, prefer,
-                                    store.settings.get("treeBudget", 0) if store else 0, inst)
+                                    store.settings.get("treeBudget", 0) if store else 0, inst,
+                                    store.settings.get("chatsMaxKids", 0) if store else 0)
         if relay:
             script = chat_relay_command(relay[0], relay[1], relay[2], script, relay[3] if len(relay) > 3 else "", inst)
         ext = ["-o", "ConnectTimeout=15"] if relay else []      # a dead line fails fast and is tried again
@@ -8702,7 +8751,7 @@ MCP_TOOLS = [
          "required": ["pattern"]}},
     {"name": "Read", "description": (
         "Read a file of this project (absolute path). It is read on the user's computer, where the files are: "
-        "one round trip. Lines come numbered (\"     1\\tcode\"); up to 2000 lines from offset (1-based) — use "
+        "one round trip. Lines come numbered (\"     1\\tcode\"); up to 2000 lines or 40 KB from offset (1-based) — use "
         "offset/limit for big files. Images (png, jpg, gif, webp) come as images. Files inside node_modules "
         "and other heavy folders can be read too."),
      "inputSchema": {"type": "object", "properties": {
@@ -11115,6 +11164,7 @@ def sftp_hidden(parts) -> bool:
 # sends one request; only the answer crosses the internet) — like VS Code Remote: the work runs
 # where the files are. ripgrep when the computer has it, else git ls-files / a walk + Python re.
 PCFS_MAX = 200_000                     # characters of one answer (a weak line must not choke on it)
+PCFS_READ_MAX = 40_000                 # characters of one Read (~10k tokens): it stays in the chat's context for every later call
 
 
 def glob_regex(pat: str) -> "re.Pattern":
@@ -11332,7 +11382,7 @@ def pc_read(local_root: str, server_root: str, a: dict) -> dict:
     size = os.path.getsize(fp)
     if size > 256_000 and not (a.get("offset") or a.get("limit")):
         raise ValueError(f"{sp} is {size // 1000} KB — read it in parts with offset and limit, or Grep it")
-    out, n = [], 0
+    out, n, chars, more = [], 0, 0, ""
     with open(fp, "rb") as f:
         head = f.read(8000)
         if b"\0" in head:
@@ -11345,11 +11395,16 @@ def pc_read(local_root: str, server_root: str, a: dict) -> dict:
             if n >= off + lim:
                 break
             line = raw.decode("utf-8", "replace").rstrip("\r\n")
-            out.append(f"{n:>6}\t{line[:2000]}" + ("… (line cut)" if len(line) > 2000 else ""))
+            row = f"{n:>6}\t{line[:2000]}" + ("… (line cut)" if len(line) > 2000 else "")
+            if out and chars + len(row) > PCFS_READ_MAX:
+                more = f"\n… (cut at 40 KB: read on with offset={n}, or Grep for what you need)"
+                break
+            out.append(row)
+            chars += len(row) + 1
     if not out:
         return {"text": "<system-reminder>Warning: the file exists but the contents are empty.</system-reminder>"
                 if size == 0 else f"<system-reminder>Warning: the file has only {n} lines; offset {off} is past the end.</system-reminder>"}
-    return {"text": _cut("\n".join(out))}
+    return {"text": _cut("\n".join(out)) + more}
 
 
 def _text_of(fp, sp) -> str:
@@ -13271,6 +13326,7 @@ class App:
             c.remember_pc = self.store.set_chat_pc
             c.on_usage = self.usage.limits
             c.on_cost = self.usage.cost
+            c.auto_compact = lambda: tuple(self.store.settings.get(x, 0) for x in ("autoCompactMin", "autoCompactK", "autoCompactWorkK"))
             c.on_notify = self.push_notify
             c.start()
             if card and isinstance(card.get("prompt"), str) and card["prompt"].strip():

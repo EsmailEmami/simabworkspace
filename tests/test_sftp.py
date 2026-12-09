@@ -233,6 +233,15 @@ class PcReadEditWrite(unittest.TestCase):
                          "     2\ttwo")
         self.assertIn("export", sw.pc_read(self.d, self.SR, {"file_path": self.SR + "/node_modules/x/i.d.ts"})["text"])
 
+    def test_read_cut_at_40kb_says_where_to_go_on(self):
+        Path(self.d, "big.txt").write_text("\n".join("x" * 100 for _ in range(1500)))
+        t = sw.pc_read(self.d, self.SR, {"file_path": self.SR + "/big.txt"})["text"]
+        self.assertLess(len(t), sw.PCFS_READ_MAX + 200)
+        n = int(t.rsplit("offset=", 1)[1].split(",")[0])
+        self.assertTrue(t.split("\n")[-2].startswith("%6d\t" % (n - 1)), "goes on right after the last line shown")
+        t2 = sw.pc_read(self.d, self.SR, {"file_path": self.SR + "/big.txt", "offset": n})["text"]
+        self.assertTrue(t2.startswith("%6d\t" % n))
+
     def test_read_image_binary_outside(self):
         r = sw.pc_read(self.d, self.SR, {"file_path": self.SR + "/p.png"})
         self.assertEqual(r["mime"], "image/png")

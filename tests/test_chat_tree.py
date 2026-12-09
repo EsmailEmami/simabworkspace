@@ -259,6 +259,22 @@ class ChatsMcp(unittest.TestCase):
         self.assertEqual(run()["prompt"], "", "a second device sends nothing")
 
 
+    def test_limit_comes_from_settings_env(self):
+        self.call(PARENT, ("start_chat", {"prompt": "a"}), env={"SIMAB_KIDS": "1"})
+        (txt, err), = self.call(PARENT, ("start_chat", {"prompt": "b"}), env={"SIMAB_KIDS": "1"})
+        self.assertTrue(err)
+        self.assertIn("started 1 chats (the limit)", txt)
+        (txt, err), = self.call(PARENT, ("start_chat", {"prompt": "b"}), env={"SIMAB_KIDS": "5"})
+        self.assertFalse(err, txt)
+
+    def test_setting_reaches_mcp_config(self):
+        env = json.loads(sw.chats_mcp_config(PARENT, 0, False, 25))["mcpServers"]["chats"]["env"]
+        self.assertEqual(env["SIMAB_KIDS"], "25")
+        self.assertNotIn("SIMAB_KIDS", json.loads(sw.chats_mcp_config(PARENT))["mcpServers"]["chats"]["env"])
+        self.assertIn("SIMAB_KIDS", sw.chat_remote_script("~/p", "claude", [], PARENT, kids=25))
+        self.assertEqual(sw.DEFAULT_SETTINGS["chatsMaxKids"], sw.CHATS_MAX_KIDS)
+
+
 class ChatCommand(unittest.TestCase):
     def test_every_chat_with_a_key_gets_the_chats_tools(self):
         s = sw.chat_remote_script("~/p", "claude", [], PARENT)

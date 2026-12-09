@@ -1105,6 +1105,7 @@
       case '_error': this.system(e.text, 'err'); break;
       case '_bridge_note': this.system(e.text, e.err ? 'err' : ''); break;
       case '_restart': this.system('— restarted —', 'mark'); break;
+      case '_autocompact': this.system(e.working ? '— ' + e.k + 'k tokens: compacting now, while it is cheap —' : '— quiet ' + e.min + ' min with ' + e.k + 'k tokens: compacting before the cache expires —', 'mark'); break;
       case '_reattached': this.system(e.busy ? '— Claude kept working on the server; following it again —' : '— reconnected to the same Claude —', 'mark'); break;
       case '_reconnect':
         if (this.replaying) break;

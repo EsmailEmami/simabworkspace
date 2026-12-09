@@ -59,7 +59,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.89.0"
+VERSION = "1.89.1"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -11886,17 +11886,21 @@ def sudoer(me):
         return any(grp.getgrnam(n).gr_gid in g for n in ("sudo", "wheel", "admin") if n in {x.gr_name for x in grp.getgrall()})
     except (KeyError, OSError):
         return False
-try:
-    r = json.load(open("/var/lib/simab-admin/usage.json"))
-except PermissionError:
-    r = None
-except (OSError, ValueError):
-    r = {}
+def load(p):
+    try:
+        d = json.load(open(p))
+        return d if isinstance(d, dict) else None
+    except (OSError, ValueError):
+        return None
 me = getpass.getuser()
-if r is None or (r and me not in (r.get("admins") or [])) or (not r and not sudoer(me)):
-    print(json.dumps({"admin": False}))
+conf = load("/etc/simab-admin.json")
+r = load("/var/lib/simab-admin/" + me + ".json") if conf and me in (conf.get("admins") or []) else None
+if r:
+    print(json.dumps({"admin": True, "installed": True, "me": me, **r}))
+elif (conf and me in (conf.get("admins") or [])) or (not conf and sudoer(me)):
+    print(json.dumps({"admin": True, "installed": False, "me": me}))   # the setup line: install (again)
 else:
-    print(json.dumps({"admin": True, "installed": bool(r), "me": me, **r}))
+    print(json.dumps({"admin": False}))
 '''
 
 

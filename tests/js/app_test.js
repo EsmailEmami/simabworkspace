@@ -770,6 +770,13 @@ const tests = {
     assert.match(modal.textContent, /7 days \$40\.00/);
     q('.icon-btn', modal)[0].click();
     assert.strictEqual(q('.modal').length, 0);
+    // set up by an older version: the one line to run, with a full path
+    adminUsage = { admin: true, installed: false, me: 'esi' };
+    document.body.querySelector('#btn-usage').click();
+    for (let i = 0; i < 6; i++) await settle();
+    q('.btn', q('.modal').pop()).find((b) => b.textContent === 'Use per user…').click();
+    assert.match(q('.modal').pop().textContent, /curl -fsSLo \/tmp\/admin_usage\.py https:\/\/raw\.githubusercontent\.com\/.*&& sudo python3 \/tmp\/admin_usage\.py install --admins esi/);
+    q('.icon-btn', q('.modal').pop())[0].click();
     adminUsage = { admin: false };
   },
 

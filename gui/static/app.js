@@ -6009,11 +6009,13 @@
     }).catch(function () {});
   }
 
+  var ADMIN_USAGE_URL = 'https://raw.githubusercontent.com/EsmailEmami/simabworkspace/main/gui/admin_usage.py';
   function adminUsageDialog(r) {
     var rows = [], now = Date.now() / 1000;
     if (!r.installed) {
-      rows.push(h('div', { class: 'muted' }, 'Not set up on the server yet. Once, as root:'));
-      rows.push(h('div', { class: 'mono' }, 'sudo python3 gui/admin_usage.py install --admins ' + (r.me || 'you')));
+      rows.push(h('div', { class: 'muted' }, 'Not set up on the server yet (or set up by an older version). Run once on the server:'));
+      rows.push(h('div', { class: 'mono', style: 'user-select:all;word-break:break-all' }, 'curl -fsSLo /tmp/admin_usage.py ' + ADMIN_USAGE_URL +
+        ' && sudo python3 /tmp/admin_usage.py install --admins ' + (r.me || 'you')));
     } else {
       var t = r.total || {}, m = Math.round((now - (r.generated || now)) / 60);
       rows.push(h('div', { class: 'muted', style: 'font-size:11.5px;margin-bottom:8px' },

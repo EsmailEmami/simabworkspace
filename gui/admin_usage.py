@@ -3,7 +3,8 @@
 
 Runs as root (a systemd timer, every 10 min): reads each user's Claude Code transcripts
 (~/.claude/projects/**/*.jsonl), who is signed in over SSH and which Claude runs where, and
-writes one summary that only the admins can read (group simab-admins, mode 0640).
+writes the summary once per admin, owned by that admin (/var/lib/simab-admin/<admin>.json,
+mode 0400) — works at once, no new sign-in or group needed.
 
   sudo python3 admin_usage.py install --admins alice,bob   # once
   python3 admin_usage.py report                                  # as an admin
@@ -12,13 +13,12 @@ writes one summary that only the admins can read (group simab-admins, mode 0640)
 Cost = what the same tokens would cost on the Claude API (subscriptions do not pay it;
 it shows who uses the most). Standard library only.
 """
-import argparse, datetime, grp, json, os, pwd, re, shutil, subprocess, sys, time
+import argparse, datetime, json, os, pwd, re, shutil, subprocess, sys, time
 
 OUT_DIR = "/var/lib/simab-admin"
-OUT = OUT_DIR + "/usage.json"
 CACHE = OUT_DIR + "/cache.json"
 CONF = "/etc/simab-admin.json"
-GROUP = "simab-admins"
+OLD_GROUP = "simab-admins"                       # 1.89.0 used a group; removed on install
 LIB = "/usr/local/lib/simabworkspace/admin_usage.py"
 UNIT = "simab-admin-usage"
 KEEP_DAYS = 60
@@ -235,13 +235,20 @@ def load_json(path, default):
         return default
 
 
-def write_private(path: str, data: dict, gid: int):
+def out_path(user: str) -> str:
+    return f"{OUT_DIR}/{user}.json"
+
+
+def write_for(user: str, data: dict, out_dir: str = None):
+    """The report as a file only `user` (and root) can read."""
+    p = pwd.getpwnam(user)
+    path = os.path.join(out_dir or OUT_DIR, user + ".json")
     tmp = path + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
         json.dump(data, f, separators=(",", ":"))
-    os.chown(tmp, 0, gid)
-    os.chmod(tmp, 0o640)
+    os.chown(tmp, p.pw_uid, p.pw_gid)
+    os.chmod(tmp, 0o400)
     os.replace(tmp, path)
 
 
@@ -249,18 +256,24 @@ def collect():
     if os.geteuid() != 0:
         sys.exit("collect needs root (sudo): it reads every user's ~/.claude")
     now = time.time()
-    gid = grp.getgrnam(GROUP).gr_gid
     admins = load_json(CONF, {}).get("admins") or []
     os.makedirs(OUT_DIR, exist_ok=True)
-    os.chown(OUT_DIR, 0, gid)
-    os.chmod(OUT_DIR, 0o750)
+    os.chown(OUT_DIR, 0, 0)
+    os.chmod(OUT_DIR, 0o711)                          # nobody can list it; each admin opens only their file
     cache = load_json(CACHE, {})
     online, running = who_online(), claude_running()
     users = [{"user": p.pw_name, "home": p.pw_dir, "buckets": scan_user(p.pw_dir, cache, now),
               "online": online.get(p.pw_name, []), "running": running.get(p.pw_uid, {})} for p in server_users()]
     report = summarize(users, now)
     report["admins"] = admins
-    write_private(OUT, report, gid)
+    for n in os.listdir(OUT_DIR):                     # admins no longer in the list lose their copy
+        if n.endswith(".json") and n != "cache.json" and n[:-5] not in admins:
+            os.remove(os.path.join(OUT_DIR, n))
+    for a in admins:
+        try:
+            write_for(a, report)
+        except KeyError:                              # user removed from the server
+            pass
     cache = {k: {"size": v["size"], "mtime": v["mtime"], "b": v["b"]} for k, v in cache.items() if v.get("used")}
     fd = os.open(CACHE + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
@@ -273,14 +286,8 @@ def install(admins: list):
         sys.exit("run it with sudo")
     for a in admins:
         pwd.getpwnam(a)                               # KeyError: no such user
-    subprocess.run(["groupadd", "-f", GROUP], check=True)
-    gr = grp.getgrnam(GROUP)
-    for a in admins:
-        subprocess.run(["gpasswd", "-a", a, GROUP], check=True, capture_output=True)
-    for m in gr.gr_mem:                               # the list in the command is the whole list
-        if m not in admins:
-            subprocess.run(["gpasswd", "-d", m, GROUP], check=True, capture_output=True)
-    with open(CONF, "w") as f:
+    subprocess.run(["groupdel", OLD_GROUP], capture_output=True)   # gone if 1.89.0 made it
+    with open(CONF, "w") as f:                        # the list in the command is the whole list
         json.dump({"admins": admins}, f)
     os.chmod(CONF, 0o644)
     os.makedirs(os.path.dirname(LIB), exist_ok=True)
@@ -295,7 +302,7 @@ def install(admins: list):
     subprocess.run(["systemctl", "daemon-reload"], check=True)
     subprocess.run(["systemctl", "enable", "--now", UNIT + ".timer"], check=True)
     collect()
-    print(f"Installed. Admins: {', '.join(admins)} (group {GROUP}; a new SSH sign-in picks it up).")
+    print(f"Installed. Admins: {', '.join(admins)}. Updated every 10 minutes.")
 
 
 def money(x):
@@ -337,11 +344,12 @@ def main(argv=None):
     elif a.cmd == "install":
         install([x.strip() for x in a.admins.split(",") if x.strip()])
     else:
+        me = pwd.getpwuid(os.getuid()).pw_name
+        if me not in (load_json(CONF, {}).get("admins") or []) and os.path.exists(CONF):
+            sys.exit("only the admins can see it")
         try:
-            with open(OUT) as f:
+            with open(out_path(me)) as f:
                 r = json.load(f)
-        except PermissionError:
-            sys.exit(f"only admins (group {GROUP}) can read it")
         except (OSError, ValueError):
             sys.exit("not installed yet: sudo python3 admin_usage.py install --admins alice,bob")
         print(json.dumps(r, indent=1) if a.json else report_text(r))

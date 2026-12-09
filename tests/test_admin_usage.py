@@ -109,28 +109,40 @@ class Summary(unittest.TestCase):
 
 
 class ServerSide(unittest.TestCase):
-    def run_reader(self, content):
+    def run_reader(self, conf, data, sudo=False):
+        """conf: /etc/simab-admin.json (None = not installed); data: this user's file (None = none)."""
         with tempfile.TemporaryDirectory() as d:
-            p = Path(d, "usage.json")
-            if content is not None:
-                p.write_text(json.dumps(content))
-            code = server.ADMIN_USAGE_PY.replace("/var/lib/simab-admin/usage.json", str(p))
+            if conf is not None:
+                Path(d, "conf.json").write_text(json.dumps(conf))
+            if data is not None:
+                Path(d, getpass.getuser() + ".json").write_text(json.dumps(data))
+            code = server.ADMIN_USAGE_PY.replace("/etc/simab-admin.json", d + "/conf.json").replace("/var/lib/simab-admin/", d + "/")
+            code = code.replace("def sudoer(me):", "def sudoer(me):\n    return %r\ndef _old(me):" % sudo)
             return json.loads(subprocess.run([sys.executable, "-c", code], capture_output=True, text=True).stdout)
 
     def test_only_listed_admins_see_it(self):
         me = getpass.getuser()
-        r = self.run_reader({"admins": [me], "users": [{"user": "x"}], "generated": 1})
+        r = self.run_reader({"admins": [me]}, {"users": [{"user": "x"}], "generated": 1})
         self.assertTrue(r["admin"] and r["installed"])
         self.assertEqual(r["users"], [{"user": "x"}])
-        self.assertEqual(self.run_reader({"admins": ["someone-else"], "users": []}), {"admin": False})
+        self.assertEqual(self.run_reader({"admins": ["someone-else"]}, {"users": []}, sudo=True), {"admin": False})
+
+    def test_admin_without_a_file_yet_gets_the_setup_line(self):
+        r = self.run_reader({"admins": [getpass.getuser()]}, None)
+        self.assertEqual((r["admin"], r["installed"]), (True, False))
 
     def test_not_installed_yet_only_sudoers_see_the_setup(self):
-        for sudo, want in ((True, {"admin": True, "installed": False}), (False, {"admin": False})):
-            with tempfile.TemporaryDirectory() as d:
-                code = server.ADMIN_USAGE_PY.replace("/var/lib/simab-admin/usage.json", d + "/none.json")
-                code = code.replace("def sudoer(me):", "def sudoer(me):\n    return %r\ndef _old(me):" % sudo)
-                r = json.loads(subprocess.run([sys.executable, "-c", code], capture_output=True, text=True).stdout)
-            self.assertEqual({k: r[k] for k in want}, want)
+        self.assertEqual(self.run_reader(None, None, sudo=True)["installed"], False)
+        self.assertEqual(self.run_reader(None, None, sudo=False), {"admin": False})
+
+    def test_each_admin_gets_a_file_only_they_can_read(self):
+        me = getpass.getuser()
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(au.os, "chown") as ch:
+            au.write_for(me, {"users": []}, d)
+            p = Path(d, me + ".json")
+            self.assertEqual(oct(p.stat().st_mode & 0o777), "0o400")
+            self.assertEqual(json.loads(p.read_text()), {"users": []})
+            self.assertEqual(ch.call_args[0][1], os.getuid())
 
     def test_route_asks_the_server(self):
         app = mock.Mock()

@@ -781,6 +781,9 @@ class LinkLog(unittest.TestCase):
         for text, word in cases.items():
             hint, fix = sw.pc_link_hint(text)
             self.assertIn(word.lower(), hint.lower(), text)
+        for text in ("Timeout, server 1.2.3.4 not responding.", "server read failed: Connection reset by 1.2.3.4 port 225",
+                     "cannot reach the server: no answer in 30s"):
+            self.assertIn("hotspot", sw.pc_link_hint(text)[0], text)
         self.assertEqual(sw.pc_link_hint("Host key verification failed.")[1], "hostkey")
         self.assertEqual(sw.pc_link_hint("all fine"), ("", ""))
 
@@ -863,6 +866,28 @@ class LinkLog(unittest.TestCase):
                 app.pc_api("POST", ["link"], {"op": "nope"})
             with self.assertRaises(sw.ApiError):
                 app.pc_api("POST", ["link"], {"op": "fix", "fix": "rm -rf"})
+
+    def test_each_use_of_the_link_is_counted_not_listed(self):
+        with tempfile.TemporaryDirectory() as t, mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": t}):
+            app, hub = self.hub(t, lambda *a, **k: {}, lambda a: None)
+            one = ["client_input_channel_open: ctype forwarded-streamlocal@openssh.com rchan 10",
+                   "client_request_forwarded_streamlocal: request: /home/a/.cache/simabworkspace/pc/x.sock",
+                   "connect_next: start for host 127.0.0.1 ([127.0.0.1]:62721)",
+                   "channel 9: new forwarded-streamlocal@openssh.com [forwarded-streamlocal]",
+                   "confirm forwarded-streamlocal@openssh.com", "channel 9: connected to 127.0.0.1 port 62721",
+                   "channel 9: free: forwarded-streamlocal, nchannels 10"]
+            for _ in range(5):
+                for x in one:
+                    hub.note_ssh("ssh: debug1: " + x)
+            hub.note_ssh("ssh: Timeout, server 1.2.3.4 not responding.")
+            log = [x[9:] for x in hub.log]
+            self.assertEqual(log, ["the server used the link 5× (ok)", "ssh: Timeout, server 1.2.3.4 not responding."])
+            hub.note_ssh("ssh: debug1: channel 3: connected to 127.0.0.1 port 1")
+            hub.public()
+            self.assertEqual(len(hub.log), 2, "a count waits 30 s before it is written")
+            hub.chan_at = 0
+            hub.public()
+            self.assertEqual(hub.log[-1][9:], "the server used the link 1× (ok)")
 
     def test_ui_has_log_and_actions(self):
         js = (Path(sw.__file__).parent / "static" / "computers.js").read_text()

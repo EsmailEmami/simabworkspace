@@ -59,7 +59,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.92.0"
+VERSION = "1.92.1"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -9682,6 +9682,11 @@ def pc_drain(p, on_line=None) -> collections.deque:
 # ssh -v chatter: never the reason shown to the user
 PC_SSH_NOISE = re.compile(r"^(ssh: )?(debug\d|Transferred:|Bytes per second|OpenSSH_|Authenticated to|Warning: Permanently added)")
 
+# one use of the link by the server (ssh -v): counted, not logged line by line
+PC_SSH_CHAN = re.compile(r"^ssh: debug1: (client_input_channel_open|client_request_forwarded_streamlocal|connect_next|"
+                         r"channel \d+: (new|connected|free)|confirm forwarded)")
+PC_SSH_CHAN_OK = re.compile(r"^ssh: debug1: channel \d+: connected")
+
 # what the link log says → what the user can do about it (first match wins); fix = a button in Computers
 PC_HINTS = [
     (r"REMOTE HOST IDENTIFICATION HAS CHANGED|Host key verification failed",
@@ -9696,8 +9701,8 @@ PC_HINTS = [
      "This computer cannot find the server's address (DNS). Check the server address in Settings, a VPN or this network's DNS.", ""),
     (r"Connection refused",
      "The server answered but nothing listens on its SSH port. Check the port in Settings → Server.", ""),
-    (r"timed out|No route to host|Network is unreachable|Connection reset|Broken pipe|kex_exchange_identification|Connection closed by",
-     "The line to the server breaks: this network, a VPN or a firewall blocks or drops the SSH port. Try another network or turn the VPN off/on, then Retry.", ""),
+    (r"timed out|not responding|read failed|cannot reach the server|No route to host|Network is unreachable|Connection reset|Broken pipe|kex_exchange_identification|Connection closed by",
+     "The line to the server breaks: this network, a VPN or a firewall blocks or drops the SSH port (web pages may still open — SSH is often cut while they are not). If the log shows \"the server used the link\", the link itself works and only the line drops. Try another network (a phone hotspot) or turn the VPN off/on, then Retry.", ""),
     (r"remote port forwarding failed|forwarding failed for listen path|administratively prohibited",
      "SSH logged in but the server refused to open the link. Retry; if it stays, the server admin must allow AllowStreamLocalForwarding in sshd.", ""),
     (r"cannot reach this computer",
@@ -9753,6 +9758,7 @@ class PcHub:
         self.state, self.error, self.since = "off", "", 0.0
         self.last_error = ""           # the last try's error, still shown while it tries again
         self.log = collections.deque(maxlen=400)   # the link's live log (Computers → This computer)
+        self.chan_n, self.chan_at = 0, 0.0   # times the server used the link since the last log line about it
         self.gen = 0                   # each start() a new loop; an old one still in a slow ssh call stops
         self.proc = None
         self.wanted = False
@@ -9810,6 +9816,7 @@ class PcHub:
         c = self.cfg()
         for k in ("secret", "mfa", "mfaStep", "mfaDevs", "mfaNew"):
             c.pop(k, None)
+        self.flush_chan(30)
         err = self.error or self.last_error
         tail = [x[9:] for x in list(self.log)[-80:]]
         hint, fix = pc_link_hint(err)
@@ -9821,6 +9828,20 @@ class PcHub:
 
     def note(self, msg: str):
         self.log.append(time.strftime("%H:%M:%S ") + str(msg)[:500])
+
+    def note_ssh(self, line: str):
+        """ssh -v logs 8 lines for each time the server uses the link (many a second): counted, not listed."""
+        if PC_SSH_CHAN.match(line):
+            if PC_SSH_CHAN_OK.match(line):
+                self.chan_n += 1
+            return
+        self.flush_chan()
+        self.note(line)
+
+    def flush_chan(self, every=0):
+        if self.chan_n and time.time() - self.chan_at >= every:
+            self.note(f"the server used the link {self.chan_n}× (ok)")
+            self.chan_n, self.chan_at = 0, time.time()
 
     def retry(self) -> dict:
         """Retry now: a fresh try instead of waiting out the pause."""
@@ -9960,7 +9981,7 @@ class PcHub:
                 sock = self._setup()
                 self.note(f"setup ok in {time.time() - started:.1f}s; opening the link (ssh -R)")
                 self.proc = p = self.popen(pc_link_argv(self.app.conf, sock, self.app.port))
-                tail = pc_drain(p, self.note)
+                tail = pc_drain(p, self.note_ssh)
             except (ApiError, OSError) as e:
                 if not alive():
                     return

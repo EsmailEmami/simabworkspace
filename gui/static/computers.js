@@ -266,8 +266,37 @@
             save({ on: !on }).then(function () { S.pc = { on: !on }; startPoll(); setTimeout(load, 3500); });
           } }, on ? 'Disconnect' : 'Connect this computer')),
         kind === 'err' ? h('div', { class: 'pc-note err' }, me.error) : null,
+        kind === 'wait' && me.lastError ? h('div', { class: 'pc-note err' }, 'Last try: ' + me.lastError) : null,
+        on && me.hint ? h('div', { class: 'pc-hint' }, h('b', null, 'How to fix: '), me.hint,
+          me.fix === 'hostkey' ? h('button', { class: 'btn sm', onclick: function () { linkOp({ op: 'fix', fix: 'hostkey' }, 'Old server key removed — retrying'); } }, 'Forget old key') : null) : null,
         kind === 'on' ? h('div', { class: 'pc-note' }, 'Claude can run builds of your “My computers” projects here (after you allow them).') : null,
-        kind === 'off' ? h('div', { class: 'pc-note' }, 'Connect to let Claude run builds, tests and installs on this computer instead of the server.') : null]);
+        kind === 'off' ? h('div', { class: 'pc-note' }, 'Connect to let Claude run builds, tests and installs on this computer instead of the server.') : null,
+        on || (me.log || []).length ? renderLog(kind) : null]);
+      if (logPre && logStick) logPre.scrollTop = logPre.scrollHeight;
+    }
+    // the link's live log: what each try did, ssh's own words; Copy log → send it to whoever helps
+    var logOpen = null, logPre = null, logStick = true;
+    function linkOp(body, ok) {
+      api('POST', 'pc/link', body).then(function (x) { me = Object.assign(x, { recent: me && me.recent }); logOpen = true; renderThis(); if (ok) toast(ok, 'ok'); }).catch(fail);
+    }
+    function logText() {
+      return ['Simab Workspace link log', 'computer: ' + me.config.name + ' (' + (OS[me.os] || me.os) + ')', 'state: ' + me.state,
+        me.error || me.lastError ? 'error: ' + (me.error || me.lastError) : '', ''].filter(function (x, i) { return x || i === 4; })
+        .concat(me.log || []).join('\n');
+    }
+    function renderLog(kind) {
+      var open = logOpen === null ? kind !== 'on' : logOpen;
+      logPre = open ? h('pre', { class: 'pc-log mono' }, (me.log || []).join('\n') || 'Nothing yet') : null;
+      if (logPre) logPre.addEventListener('scroll', function () { logStick = logPre.scrollTop + logPre.clientHeight >= logPre.scrollHeight - 8; });
+      return h('div', { class: 'pc-logbox' },
+        h('div', { class: 'pc-logbar' },
+          h('button', { class: 'btn sm', onclick: function () { logOpen = !open; renderThis(); } }, open ? 'Hide log' : 'Show log'),
+          kind !== 'off' ? h('button', { class: 'btn sm', title: 'Try again now instead of waiting', onclick: function () { linkOp({ op: 'retry' }, 'Trying again'); } }, 'Retry now') : null,
+          h('button', { class: 'btn sm', title: 'Checks the address, the SSH port, the login and the link, step by step', onclick: function () { linkOp({ op: 'test' }); } }, 'Test connection'),
+          h('button', { class: 'btn sm', title: 'Copy the log to send it to whoever helps you', onclick: function () {
+            (navigator.clipboard ? navigator.clipboard.writeText(logText()) : Promise.reject()).then(function () { toast('Log copied — send it to us', 'ok'); }, function () { toast('Select the log and copy it', 'warn'); });
+          } }, 'Copy log')),
+        logPre);
     }
 
     function renderDevs() {

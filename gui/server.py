@@ -59,7 +59,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.91.1"
+VERSION = "1.92.0"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -9657,23 +9657,62 @@ def pc_link_argv(conf: ServerConf, sock: str, port: int) -> list:
     # replaced in place: for ssh the FIRST value of an option wins, a later -o would be ignored
     fast = {"ServerAliveInterval=15": "ServerAliveInterval=5", "ServerAliveCountMax=4": "ServerAliveCountMax=3"}
     return [fast.get(x, x) for x in ssh_base(conf, multiplex=False, batch=True, forwards=True)] + [
-        "-N", "-T", "-o", "StreamLocalBindUnlink=yes", "-o", "Compression=yes",     # weak lines: text shrinks 3-5x
+        "-N", "-T", "-v", "-o", "StreamLocalBindUnlink=yes", "-o", "Compression=yes",     # weak lines: text shrinks 3-5x
         "-R", f"{sock}:127.0.0.1:{port}", conf.target]
 
 
-def pc_drain(p) -> collections.deque:
+def pc_drain(p, on_line=None) -> collections.deque:
     """Reads the link's stderr all the time: a full pipe would freeze ssh (and the link with it).
-    → its last lines, for the error shown when it ends."""
+    → its last lines, for the error shown when it ends. `on_line`: each line also goes to the link log."""
     tail = collections.deque(maxlen=20)
     def run():
         try:
             for line in iter(p.stderr.readline, b""):
-                tail.append(line.decode("utf-8", "replace").rstrip())
+                line = line.decode("utf-8", "replace").rstrip()
+                tail.append(line)
+                if on_line and line:
+                    on_line("ssh: " + line)
         except (OSError, ValueError, AttributeError):
             pass
     if getattr(p, "stderr", None):
         threading.Thread(target=run, daemon=True).start()
     return tail
+
+
+# ssh -v chatter: never the reason shown to the user
+PC_SSH_NOISE = re.compile(r"^(ssh: )?(debug\d|Transferred:|Bytes per second|OpenSSH_|Authenticated to|Warning: Permanently added)")
+
+# what the link log says → what the user can do about it (first match wins); fix = a button in Computers
+PC_HINTS = [
+    (r"REMOTE HOST IDENTIFICATION HAS CHANGED|Host key verification failed",
+     "The server's key is not the one this computer saved. If the server was reinstalled or moved, forget the old key and retry.", "hostkey"),
+    (r"Too many authentication failures",
+     "ssh offered too many keys and the server stopped it. Keep only the right key in ssh-agent (ssh-add -D, then ssh-add that key) or set IdentitiesOnly yes for this server in ~/.ssh/config.", ""),
+    (r"passphrase|sign_and_send_pubkey: signing failed|agent refused operation",
+     "Your SSH key has a passphrase and no ssh-agent holds it. On a Mac run in Terminal: ssh-add --apple-use-keychain ~/.ssh/id_ed25519 (your key file), then Retry.", ""),
+    (r"Permission denied \(publickey|Permission denied, please try again|No more authentication methods",
+     "The server did not accept this computer's SSH key. Set the key up again in Settings → Server (or run ssh-copy-id), then Retry.", ""),
+    (r"Could not resolve hostname|nodename nor servname|Name or service not known|Temporary failure in name resolution",
+     "This computer cannot find the server's address (DNS). Check the server address in Settings, a VPN or this network's DNS.", ""),
+    (r"Connection refused",
+     "The server answered but nothing listens on its SSH port. Check the port in Settings → Server.", ""),
+    (r"timed out|No route to host|Network is unreachable|Connection reset|Broken pipe|kex_exchange_identification|Connection closed by",
+     "The line to the server breaks: this network, a VPN or a firewall blocks or drops the SSH port. Try another network or turn the VPN off/on, then Retry.", ""),
+    (r"remote port forwarding failed|forwarding failed for listen path|administratively prohibited",
+     "SSH logged in but the server refused to open the link. Retry; if it stays, the server admin must allow AllowStreamLocalForwarding in sshd.", ""),
+    (r"cannot reach this computer",
+     "SSH logged in but the link did not open. A RemoteForward or ClearAllForwardings line for this server in ~/.ssh/config can cause it: remove it and Retry.", ""),
+    (r"command not found|bad answer from the server|no answer",
+     "The server did not answer the setup. Retry; if it stays, send the log to the server admin.", ""),
+]
+
+
+def pc_link_hint(text: str) -> tuple:
+    """→ (what to do, fix id) for the link's last error + log; ("", "") when nothing known matches."""
+    for rx, hint, fix in PC_HINTS:
+        if re.search(rx, text or "", re.I):
+            return hint, fix
+    return "", ""
 
 
 def pc_shell_argv(cmd: str) -> list:
@@ -9712,6 +9751,9 @@ class PcHub:
         self.remote = remote or remote_python
         self.lock = threading.RLock()
         self.state, self.error, self.since = "off", "", 0.0
+        self.last_error = ""           # the last try's error, still shown while it tries again
+        self.log = collections.deque(maxlen=400)   # the link's live log (Computers → This computer)
+        self.gen = 0                   # each start() a new loop; an old one still in a slow ssh call stops
         self.proc = None
         self.wanted = False
         self.wake = threading.Event()
@@ -9768,8 +9810,66 @@ class PcHub:
         c = self.cfg()
         for k in ("secret", "mfa", "mfaStep", "mfaDevs", "mfaNew"):
             c.pop(k, None)
+        err = self.error or self.last_error
+        tail = [x[9:] for x in list(self.log)[-80:]]
+        hint, fix = pc_link_hint(err)
+        if not hint and self.state != "connected":
+            hint, fix = pc_link_hint("\n".join(tail))
         return {"config": c, "state": self.state, "error": self.error, "since": self.since, "os": pc_os(),
-                "mounts": dict(self.mounts)}
+                "mounts": dict(self.mounts), "lastError": "" if self.state == "connected" else self.last_error,
+                "log": list(self.log), "hint": "" if self.state == "connected" else hint, "fix": fix}
+
+    def note(self, msg: str):
+        self.log.append(time.strftime("%H:%M:%S ") + str(msg)[:500])
+
+    def retry(self) -> dict:
+        """Retry now: a fresh try instead of waiting out the pause."""
+        if not self.cfg()["on"]:
+            raise ApiError(409, "this computer is not connected — Connect first")
+        self.note("retry asked")
+        self.stop()
+        self.start()
+        return self.public()
+
+    def test(self) -> dict:
+        """Step by step into the log: address, the SSH port, ssh login, the link on the server."""
+        conf = self.app.conf
+        def run():
+            self.note(f"test: {conf.target} port {conf.port or 22}")
+            try:
+                ips = sorted({a[4][0] for a in socket.getaddrinfo(conf.host, None)})
+                self.note("test: address ok → " + ", ".join(ips[:3]))
+            except OSError as e:
+                self.note(f"test: cannot find the address: {e}")
+                return
+            ms = pc_rtt(conf.host, conf.port)
+            self.note(f"test: SSH port answers in {ms:.0f} ms" if ms is not None else "test: the SSH port does not answer (firewall / VPN / wrong port)")
+            if ms is None:
+                return
+            t0 = time.time()
+            try:
+                r = self.remote(conf, PC_ADMIN_PY, ["list"], multiplex=False, timeout=30, stdin=b"{}")
+            except ApiError as e:
+                self.note(f"test: ssh login failed after {time.time() - t0:.1f}s: {e.message}")
+                return
+            self.note(f"test: ssh login ok in {time.time() - t0:.1f}s")
+            me = self.cfg()["id"]
+            d = next((x for x in (r or {}).get("devices") or [] if x.get("id") == me), None)
+            self.note("test: the server reaches this computer — link ok" if d and d.get("online") else
+                      "test: the server does NOT reach this computer yet" + ("" if d else " (not set up there)"))
+        threading.Thread(target=run, daemon=True).start()
+        return self.public()
+
+    def fix(self, what: str) -> dict:
+        if what != "hostkey":
+            raise ApiError(400, "unknown fix")
+        conf, exe = self.app.conf, which("ssh-keygen")
+        if not exe:
+            raise ApiError(500, "ssh-keygen was not found on this computer")
+        for name in {conf.host, f"[{conf.host}]:{conf.port}"} if conf.port and int(conf.port) != 22 else {conf.host}:
+            r = subprocess.run([exe, "-R", name], capture_output=True, text=True, timeout=20)
+            self.note(f"fix: forgot the old key of {name}" if r.returncode == 0 else f"fix: ssh-keygen -R {name}: {(r.stderr or '').strip()[:200]}")
+        return self.retry()
 
     def update(self, patch: dict) -> dict:
         if not isinstance(patch, dict):
@@ -9817,8 +9917,9 @@ class PcHub:
             return
         self.wanted = True
         self.wake.clear()
+        self.gen += 1
         self.state, self.error = "connecting", ""
-        threading.Thread(target=self._loop, daemon=True).start()
+        threading.Thread(target=self._loop, args=(self.gen,), daemon=True).start()
 
     def stop(self):
         self.wanted = False
@@ -9844,53 +9945,69 @@ class PcHub:
         self.home, self.real = r.get("home") or "", r.get("real") or {}
         return r["dir"].rstrip("/") + "/" + c["id"] + ".sock"
 
-    def _loop(self):
+    def _loop(self, gen=None):
+        gen = self.gen if gen is None else gen
+        alive = lambda: self.wanted and gen == self.gen
         self.wake.clear()
         pause = 2
-        while self.wanted:
-            self.state = "connecting"
+        while alive():
+            if self.error:
+                self.last_error = self.error
+            self.state, self.error = "connecting", ""
             started = time.time()
             try:
+                self.note(f"setting up on the server {self.app.conf.target}…")
                 sock = self._setup()
+                self.note(f"setup ok in {time.time() - started:.1f}s; opening the link (ssh -R)")
                 self.proc = p = self.popen(pc_link_argv(self.app.conf, sock, self.app.port))
-                tail = pc_drain(p)
+                tail = pc_drain(p, self.note)
             except (ApiError, OSError) as e:
+                if not alive():
+                    return
                 self.state, self.error = "error", (getattr(e, "message", "") or str(e))[:200] + f" — retrying in {pause}s"
+                self.note("error: " + self.error)
                 if self.wake.wait(pause):
                     return
                 pause = min(pause * 2, PC_RETRY_MAX)
                 continue
-            while self.wanted and p.poll() is None:
+            while alive() and p.poll() is None:
                 if self.state != "connected" and time.time() - started > 2.5:
                     why = self._verify()
                     if why and time.time() - started < PC_LINK_GRACE and p.poll() is None:
+                        self.note(f"waiting for the server to see the link ({time.time() - started:.0f}s): {why[:160]}")
                         self.wake.wait(1.5)         # a slow line: ssh may still be logging in / opening -R
                         continue
+                    if not alive():
+                        break
                     if why:                         # ssh is up but our socket is not there
                         self.state, self.error = "error", why[:200] + f" — retrying in {pause}s"
+                        self.note("error: " + self.error)
                         try:
                             p.terminate()
                         except OSError:
                             pass
                         break
                     self.state, self.error, self.since = "connected", "", time.time()
+                    self.last_error = ""
+                    self.note(f"connected in {time.time() - started:.1f}s")
                     pause = 2
                     threading.Thread(target=self.mount, daemon=True).start()
                     if not (self._net_thread and self._net_thread.is_alive()):
                         self._net_thread = threading.Thread(target=self._net_loop, daemon=True)
                         self._net_thread.start()
                 self.wake.wait(0.5)
-            if self.state == "error" and self.wanted:
+            if self.state == "error" and alive():
                 if self.wake.wait(pause):
                     return
                 pause = min(pause * 2, PC_RETRY_MAX)
                 continue
-            if not self.wanted:
+            if not alive():
                 return
             time.sleep(0.2)                         # the drain thread takes ssh's last words
-            last = [x for x in list(tail) if x.strip() and "Warning: Permanently added" not in x]
+            last = [x for x in list(tail) if x.strip() and not PC_SSH_NOISE.match(x)]
             self.state = "error"
             self.error = (last[-1] if last else "the connection closed")[:200] + f" — retrying in {pause}s"
+            self.note("error: " + self.error)
             if self.wake.wait(pause):
                 return
             pause = min(pause * 2, PC_RETRY_MAX)
@@ -15336,6 +15453,15 @@ class App:
             return self.pc.public()
         if key == ("POST", ""):
             return self.pc.update(body)
+        if key == ("POST", "link"):                    # This computer: Retry now / Test / a fix the log points to
+            op = body.get("op")
+            if op == "retry":
+                return self.pc.retry()
+            if op == "test":
+                return self.pc.test()
+            if op == "fix":
+                return self.pc.fix(str(body.get("fix") or ""))
+            raise ApiError(400, "unknown link action")
         if key == ("GET", "asks"):
             return self.pc.pending()
         if key == ("POST", "guest") and not self.web:         # this computer's user answers a visitor of a shared link

@@ -70,6 +70,7 @@
 #    1.90.0  2026-12-09  Admin usage dashboard: pick a range, cost per day chart, click a user for their projects and a project for its report
 #    1.91.0  2026-12-09  Fewer tokens: chats compact by themselves (big after an answer, or quiet 50 min), chats per chat in Settings, file reads cut at 40 KB, parent chats hand follow-ups to their chats
 #    1.91.1  2026-12-09  Claude sessions: the parent chat is marked, its started chats sit under it; running chats stay in the earlier-chats list
+#    1.92.0  2026-12-09  Computers → This computer: live link log (ssh -v), "How to fix" hint, Retry now / Test connection / Copy log
 #    1.89.1  2026-12-09  Admin usage works at once after install: one file per admin instead of a group; setup line with full paths
 #    1.89.0  2026-12-09  Admins see every server user's Claude use (projects, cost, who uses the most); Computers link no longer stuck on "connecting" on a slow line
 #    1.88.1  2026-12-08  Hung Claude request asked again by itself after 90 s; chats started by a chat stay inside it on every device and close with it
@@ -464,7 +465,7 @@
 
 set -u -o pipefail
 
-VERSION="1.91.1"
+VERSION="1.92.0"
 APP="simabworkspace"
 LABEL="simabworkspace=managed"
 

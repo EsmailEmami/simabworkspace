@@ -756,6 +756,120 @@ class Link(unittest.TestCase):
             self.assertFalse(app.state()["pc"]["on"])
 
 
+class LinkLog(unittest.TestCase):
+    """Computers → This computer: a live log of the link, what to do about its error, Retry / Test / Copy."""
+
+    def hub(self, t, remote, popen):
+        app = sw.App(sw.Store(Path(t) / "gui.json"), sw.ServerConf("esi", "h"))
+        app.port = 15999
+        hub = sw.PcHub(app, popen=popen, remote=remote)
+        app.pc = hub
+        return app, hub
+
+    def test_hints(self):
+        cases = {
+            "esi@h: Permission denied (publickey).": "key",
+            "Enter passphrase for key '/Users/a/.ssh/id_ed25519':": "passphrase",
+            "debug1: read_passphrase: can't open /dev/tty": "passphrase",
+            "ssh: connect to host h port 22: Operation timed out": "firewall",
+            "ssh: Could not resolve hostname h: nodename nor servname provided, or not known": "DNS",
+            "ssh: connect to host h port 22: Connection refused": "port",
+            "Host key verification failed.": "forget",
+            "Error: remote port forwarding failed for listen path /x.sock": "AllowStreamLocalForwarding",
+            "the server cannot reach this computer through the link (its socket was not opened)": "RemoteForward",
+        }
+        for text, word in cases.items():
+            hint, fix = sw.pc_link_hint(text)
+            self.assertIn(word.lower(), hint.lower(), text)
+        self.assertEqual(sw.pc_link_hint("Host key verification failed.")[1], "hostkey")
+        self.assertEqual(sw.pc_link_hint("all fine"), ("", ""))
+
+    def test_argv_verbose_and_noise_is_not_the_error(self):
+        self.assertIn("-v", sw.pc_link_argv(sw.ServerConf("esi", "h", 22), "/s.sock", 1))
+        for x in ("debug1: Exit status 255", "Transferred: sent 2848, received 2556 bytes, in 0.3 seconds",
+                  "Bytes per second: sent 1.0, received 2.0", "OpenSSH_9.6p1, LibreSSL 3.3.6", "ssh: debug1: x"):
+            self.assertTrue(sw.PC_SSH_NOISE.match(x), x)
+        self.assertFalse(sw.PC_SSH_NOISE.match("esi@h: Permission denied (publickey)."))
+
+    def test_failed_link_logs_ssh_and_keeps_last_error(self):
+        with tempfile.TemporaryDirectory() as t, mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": t}):
+            def remote(conf, code, args, **kw):
+                if code == sw.PC_ADMIN_PY:
+                    return {"devices": []}
+                return {"home": "/home/esi", "dir": "/d", "real": {}}
+
+            class P:
+                def __init__(self):
+                    self.stderr = io.BytesIO(b"OpenSSH_9.6p1\ndebug1: Reading configuration data\n"
+                                             b"esi@h: Permission denied (publickey).\n"
+                                             b"debug1: Exit status 255\nTransferred: sent 1, received 2 bytes\n")
+                def poll(self):
+                    return 255
+                def terminate(self):
+                    pass
+            app, hub = self.hub(t, remote, lambda a: P())
+            with mock.patch.object(app, "projects", return_value=[]), mock.patch.object(sw, "PC_RETRY_MAX", 0.2):
+                hub.update({"on": True})
+                self.assertTrue(wait_for(lambda: "Permission denied" in (hub.error or hub.last_error), 6))
+                self.assertTrue(wait_for(lambda: hub.state == "connecting" and hub.last_error, 6), "the last error stays while it tries again")
+                pub = hub.public()
+                hub.stop()
+            self.assertNotIn("Transferred", hub.last_error, "ssh -v chatter is not the reason")
+            self.assertIn("Permission denied (publickey)", pub["lastError"])
+            self.assertIn("SSH key", pub["hint"])
+            log = "\n".join(pub["log"])
+            self.assertIn("setting up on the server esi@h", log)
+            self.assertIn("ssh: esi@h: Permission denied (publickey).", log)
+            self.assertIn("error: ", log)
+            self.assertRegex(pub["log"][0], r"^\d\d:\d\d:\d\d ")
+            self.assertNotIn("secret", json.dumps(pub["log"]).lower())
+
+    def test_retry_starts_one_new_loop_and_test_logs_steps(self):
+        with tempfile.TemporaryDirectory() as t, mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": t}):
+            argvs = []
+
+            def remote(conf, code, args, **kw):
+                if code == sw.PC_ADMIN_PY:
+                    return {"devices": [{"id": hub.cfg()["id"], "online": True}]}
+                return {"home": "/home/esi", "dir": "/d", "real": {}}
+
+            class P:
+                stderr = None
+                def poll(self):
+                    return None
+                def terminate(self):
+                    pass
+            app, hub = self.hub(t, remote, lambda a: argvs.append(a) or P())
+            with self.assertRaises(sw.ApiError):
+                app.pc_api("POST", ["link"], {"op": "retry"})            # not on: Connect first
+            with mock.patch.object(app, "projects", return_value=[]), mock.patch.object(hub, "mount"):
+                hub.update({"on": True})
+                self.assertTrue(wait_for(lambda: hub.state == "connected", 8))
+                self.assertEqual(hub.public()["hint"], "")
+                app.pc_api("POST", ["link"], {"op": "retry"})
+                self.assertTrue(wait_for(lambda: hub.state == "connected" and len(argvs) == 2, 8))
+                gen = hub.gen
+                time.sleep(0.5)
+                self.assertEqual((len(argvs), hub.gen), (2, gen), "the old loop does not start its own ssh again")
+                with mock.patch.object(sw, "pc_rtt", return_value=42.0), \
+                        mock.patch.object(sw.socket, "getaddrinfo", return_value=[(0, 0, 0, "", ("1.2.3.4", 0))]):
+                    app.pc_api("POST", ["link"], {"op": "test"})
+                    self.assertTrue(wait_for(lambda: any("link ok" in x for x in hub.log), 6))
+                hub.stop()
+            log = "\n".join(hub.log)
+            for step in ("retry asked", "address ok → 1.2.3.4", "SSH port answers in 42 ms", "ssh login ok", "connected in"):
+                self.assertIn(step, log)
+            with self.assertRaises(sw.ApiError):
+                app.pc_api("POST", ["link"], {"op": "nope"})
+            with self.assertRaises(sw.ApiError):
+                app.pc_api("POST", ["link"], {"op": "fix", "fix": "rm -rf"})
+
+    def test_ui_has_log_and_actions(self):
+        js = (Path(sw.__file__).parent / "static" / "computers.js").read_text()
+        for x in ("'pc/link'", "Copy log", "Retry now", "Test connection", "How to fix: ", "Last try: ", "Forget old key"):
+            self.assertIn(x, js)
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -47,6 +47,15 @@ function newTab() {
 const byClass = (el, c) => el.querySelectorAll('.' + c);
 
 const tests = {
+  'running sessions: parent first, its chats under it'() {
+    const L = [
+      { sessionId: 'c1', relay: 'k1', parent: 'p' }, { sessionId: 'lone', relay: '', parent: '' },
+      { sessionId: 'g', relay: 'k3', parent: 'k1' }, { sessionId: 'c2', relay: 'k2', parent: 'p' },
+      { sessionId: 'P', relay: 'p', parent: 'gone' }, { sessionId: 'loopA', relay: 'a', parent: 'b' }, { sessionId: 'loopB', relay: 'b', parent: 'a' }];
+    const t = global.SWChat.runTree(L);
+    assert.deepStrictEqual(t.map(r => r.x.sessionId + ':' + r.depth + ':' + r.kids),
+      ['P:0:2', 'c1:1:1', 'g:2:0', 'c2:1:0', 'lone:0:0', 'loopA:0:1', 'loopB:1:1']);
+  },
   'API error: shown once (no duplicate synthetic answer), with a plain reason and a Retry that resends the last message'() {
     const { tab, feed, ws } = newTab();
     const sent = [];

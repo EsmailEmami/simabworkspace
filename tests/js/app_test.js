@@ -2277,8 +2277,8 @@ const tests = {
     assert.match(row.textContent, /Fix the payment page/);
     assert.match(row.textContent, /VS Code · working/);
     assert.deepStrictEqual(q('button', row).map((b) => b.textContent), ['Watch', 'Continue here', 'Stop']);
-    // earlier conversations do not list the running one again
-    assert.deepStrictEqual(q('.sess-main', modal).map((e) => e.querySelector('.st').textContent), ['Old work']);
+    // earlier conversations still list the running one (a closed parent chat is found here), marked running
+    assert.deepStrictEqual(q('.sess-main', modal).map((e) => e.querySelector('.st').textContent), ['runningFix the payment page', 'Old work']);
     // opening the running conversation any other way asks first
     const before = calls.filter((c) => c.url === '/api/sessions').length;
     await SW.openSession({ kind: 'chat', project: 'cheshmeh', resume: CONV_VS, title: 'Claude · Fix the payment page' }); await settle();
@@ -2346,7 +2346,7 @@ const tests = {
     assert.strictEqual(q('.run-row', modal).length, 2);
     // earlier conversations of every project, newest first, with the project's name
     assert.ok(calls.some((c) => c.url === '/api/claude-sessions/cheshmeh') && calls.some((c) => c.url === '/api/claude-sessions/'));
-    assert.match(q('.sess-main', modal)[0].textContent, /Old work.*cheshmeh/);
+    assert.match(q('.sess-main', modal)[1].textContent, /Old work.*cheshmeh/);
     // Stop in another project from here
     q('button', q('.run-row', modal)[1]).find((b) => b.textContent === 'Stop').click(); await settle();
     q('.btn.danger', q('.modal').pop()).pop().click(); await settle();

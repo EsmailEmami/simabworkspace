@@ -2317,7 +2317,7 @@
       return c ? sessionTitle(c) : '';
     }
     function act(label, cls, fn, title) { return h('button', { class: 'btn sm' + (cls ? ' ' + cls : ''), title: title || null, onclick: fn }, label); }
-    function row(proj, x) {
+    function row(proj, x, depth, kids) {
       var t = titleOf(x.sessionId) || x.name || x.sessionId.slice(0, 8);
       var tab = x.tab && S.tabs.find(function (y) { return y.id === x.tab; });
       var acts = [];
@@ -2336,10 +2336,10 @@
           if (ok) claudeStop(proj, x).then(function () { toast('Stopped', 'ok'); }).catch(fail);
         });
       }));
-      return h('div', { class: 'run-row' },
+      return h('div', { class: 'run-row' + (kids ? ' parent' : ''), style: depth ? 'margin-inline-start:' + Math.min(depth, 4) * 22 + 'px' : null },
         h('i', { class: 'dot ' + (x.status === 'busy' ? 'busy' : 'ok'), title: x.status }),
         h('div', { class: 'run-main' },
-          h('div', { class: 'st', dir: 'auto' }, t),
+          h('div', { class: 'st', dir: 'auto' }, kids ? h('span', { class: 'run-tag', title: 'Started the chats under it' }, 'parent · ' + plural(kids, 'chat')) : null, t),
           h('div', { class: 'sm' }, ownerLabel(x) + ' · ' + (x.status === 'busy' ? 'working' : x.status || 'running') +
             (x.started ? ' · since ' + agoShort(x.started) : '') + (x.updated ? ' · last activity ' + agoShort(x.updated) + ' ago' : ''))),
         h('div', { class: 'run-acts' }, acts));
@@ -2351,7 +2351,7 @@
         var list = runningOf(n);
         if (!list.length) return;
         if (all) rows.push(h('div', { class: 'run-proj', style: '--pc:' + (n ? projectColor(n) : 'var(--line2)') }, pname(n), h('span', { class: 'muted' }, ' · ' + list.length)));
-        list.forEach(function (x) { rows.push(row(n, x)); });
+        window.SWChat.runTree(list).forEach(function (r) { rows.push(row(n, r.x, r.depth, r.kids)); });
       });
       if (!rows.length) rows.push(h('div', { class: 'muted' }, all ? 'No Claude is running on the server right now.' : 'No Claude is running in this project right now.'));
       runBox.replaceChildren.apply(runBox, rows);
@@ -2359,12 +2359,12 @@
     function renderPast() {
       if (!past) return;
       var q = filter.value.trim().toLowerCase();
-      var shown = past.filter(function (c) { return !runningConv(c.proj, c.id) && (!q || (c.title + ' ' + c.first + ' ' + c.last + ' ' + (c.proj || '')).toLowerCase().indexOf(q) >= 0); });
+      var shown = past.filter(function (c) { return (!q || (c.title + ' ' + c.first + ' ' + c.last + ' ' + (c.proj || '')).toLowerCase().indexOf(q) >= 0); });
       if (!shown.length) { pastBox.replaceChildren(h('div', { class: 'muted' }, past.length ? 'No match' : 'No conversations yet')); return; }
       pastBox.replaceChildren.apply(pastBox, shown.slice(0, all ? 60 : 40).map(function (c) {
         return h('div', { class: 'sess' },
           h('button', { class: 'sess-main', onclick: function () { md.close(); openSession(Object.assign({ kind: 'chat', project: c.proj, resume: c.id, title: 'Claude · ' + sessionTitle(c) }, c.where ? { adopt: c.dir } : {})); } },
-            h('div', { class: 'st', dir: 'auto' }, sessionTitle(c)),
+            h('div', { class: 'st', dir: 'auto' }, runningConv(c.proj, c.id) ? h('span', { class: 'run-tag', title: 'Still running — opens the same Claude' }, 'running') : null, sessionTitle(c)),
             h('div', { class: 'sm' }, c.where ? h('span', { class: 'hfrom', title: c.where === 'shared' ? 'Made in the shared server folder (web / before own copies) — opening it here continues a copy'
               : 'Made on the computer ' + c.where + ' (its own server copy) — opening it here continues a copy' }, c.where === 'shared' ? 'shared' : '⚒ ' + c.where) : null,
               (c.where ? ' ' : '') + (all ? pname(c.proj) + ' · ' : '') + window.SWChat.fmtTime(c.mtime) + ' · ' + plural(c.prompts, 'message'))));

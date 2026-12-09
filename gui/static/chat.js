@@ -2568,5 +2568,26 @@
     ((SW.S && SW.S.tabs) || []).forEach(function (t) { if (t.isChat && t.updateAway) t.updateAway(); });
   });
 
-  window.SWChat = { ChatTab: ChatTab, markdown: markdown, fmtTime: fmtTime };
+  // running Claude sessions as a tree: a chat that started others first (with its kids count), each
+  // started chat right under its parent (depth). Parents come before lone chats; order kept otherwise.
+  function runTree(list) {
+    var byRelay = {}, kids = {};
+    list.forEach(function (x) { if (x.relay) byRelay[x.relay] = x; });
+    list.forEach(function (x) { if (x.parent && byRelay[x.parent] && x.parent !== x.relay) (kids[x.parent] = kids[x.parent] || []).push(x); });
+    var out = [], seen = {};
+    function add(x, depth) {
+      if (seen[x.sessionId + ':' + x.relay]) return;
+      seen[x.sessionId + ':' + x.relay] = 1;
+      var k = (x.relay && kids[x.relay]) || [];
+      out.push({ x: x, depth: depth, kids: k.length });
+      k.forEach(function (c) { add(c, depth + 1); });
+    }
+    var roots = list.filter(function (x) { return !(x.parent && byRelay[x.parent] && x.parent !== x.relay); });
+    roots.filter(function (x) { return x.relay && kids[x.relay]; }).forEach(function (x) { add(x, 0); });
+    roots.forEach(function (x) { add(x, 0); });
+    list.forEach(function (x) { add(x, 0); });      // a loop in the cards: still listed
+    return out;
+  }
+
+  window.SWChat = { ChatTab: ChatTab, markdown: markdown, fmtTime: fmtTime, runTree: runTree };
 })();

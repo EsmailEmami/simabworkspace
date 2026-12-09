@@ -59,7 +59,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.91.0"
+VERSION = "1.91.1"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -3157,10 +3157,17 @@ def sessions():
         if not isinstance(info, dict) or not running(info):
             continue
         who, relay = owner(info)
+        parent = ""                                  # relay key of the chat that started it (tree card)
+        if relay:
+            try:
+                with open(os.path.expanduser("~/.cache/simabworkspace/tree/%s.json" % os.path.basename(relay))) as fh:
+                    parent = str(json.load(fh).get("parent") or "")
+            except (OSError, ValueError, AttributeError):
+                pass
         ms = lambda k: (info.get(k) or 0) / 1000.0
         out.append({"pid": info["pid"], "sessionId": str(info.get("sessionId") or ""), "cwd": str(info.get("cwd") or ""),
                     "status": str(info.get("status") or ""), "entrypoint": str(info.get("entrypoint") or ""),
-                    "name": str(info.get("name") or ""), "tmux": str(info.get("tmux") or ""), "owner": who, "relay": relay,
+                    "name": str(info.get("name") or ""), "tmux": str(info.get("tmux") or ""), "owner": who, "relay": relay, "parent": parent,
                     "started": ms("startedAt"), "updated": ms("statusUpdatedAt") or ms("updatedAt")})
     out.sort(key=lambda x: -x["started"])
     return out

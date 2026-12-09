@@ -92,6 +92,15 @@ class RunningOnServer(base.TmpHome):
         self.assertEqual((by[CONV_A]["owner"], by[CONV_A]["relay"], by[CONV_A]["status"]), ("simab", "0123456789abcdef", "busy"))
         self.assertEqual((by[CONV_B]["owner"], by[CONV_B]["tmux"]), ("terminal", "sw-blog-claude:@1.%1"))
 
+    def test_started_chat_knows_its_parent(self):
+        self.scene()
+        tree = self.home / ".cache" / "simabworkspace" / "tree"
+        tree.mkdir(parents=True)
+        (tree / "0123456789abcdef.json").write_text(json.dumps({"key": "0123456789abcdef", "parent": "fedcba9876543210"}))
+        by = {x["sessionId"]: x for x in self.run_script("list")["sessions"]}
+        self.assertEqual(by[CONV_A]["parent"], "fedcba9876543210", "the tree card names the chat that started it")
+        self.assertEqual(by[CONV_B]["parent"], "", "a terminal Claude has no parent")
+
     def test_vscode_is_recognised(self):
         p = self.spawn(["sleep", "60"])
         self.write(p.pid, CONV_C, self.home / "shop", "claude-vscode")

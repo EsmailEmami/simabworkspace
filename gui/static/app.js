@@ -6021,13 +6021,17 @@
   }
 
   function sharedLoginBox(box, r) {
-    if (!r || r.web === false || (!r.admin && !r.on)) return;
+    if (!r || r.web === false) return;
     box.textContent = '';
     box.append(h('div', { class: 'sec' }, 'Shared Claude login'),
       h('div', { class: 'muted', style: 'font-size:11.5px;margin-bottom:6px' }, r.on
         ? 'On — set by ' + r.by + '. Chats of users without their own Claude login use it.'
         : 'Off — every user signs in to Claude on their own.'));
-    if (!r.admin) return;
+    if (!r.admin) {
+      box.append(h('div', { class: 'muted', style: 'font-size:11.5px' },
+        'Only a server admin can set it. Make yourself one with Admin usage → Install (sudo python3 admin_usage.py install --admins <you>), then reopen this window.'));
+      return;
+    }
     var inp = h('input', { class: 'inp', type: 'password', placeholder: 'token from: claude setup-token', autocomplete: 'off' });
     function save(tok) {
       api('POST', 'shared-login', { token: tok }).then(function (d) { sharedLoginBox(box, d); toast(d.on ? 'Shared login saved' : 'Shared login removed', 'ok'); })

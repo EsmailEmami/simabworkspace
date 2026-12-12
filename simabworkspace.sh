@@ -76,6 +76,7 @@
 #    1.93.1  2026-12-12  Shared Claude login box always shows on the web; non-admins see how to become an admin
 #    1.93.2  2026-12-12  Fix: the Shared Claude login box now really appears in the Claude usage window
 #    1.93.3  2026-12-12  Shared Claude login sits at the top of the Claude usage window and shows its error instead of hiding
+#    1.95.0  2026-12-12  Settings → Claude: shared login card with a live dot, which login your chats use, switch Auto/Mine/Shared
 #    1.94.0  2026-12-12  Shared Claude login in the installed app too: an admin saves the token, one sudo line puts it on the server for every user
 #    1.89.1  2026-12-09  Admin usage works at once after install: one file per admin instead of a group; setup line with full paths
 #    1.89.0  2026-12-09  Admins see every server user's Claude use (projects, cost, who uses the most); Computers link no longer stuck on "connecting" on a slow line
@@ -471,7 +472,7 @@
 
 set -u -o pipefail
 
-VERSION="1.94.0"
+VERSION="1.95.0"
 APP="simabworkspace"
 LABEL="simabworkspace=managed"
 

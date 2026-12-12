@@ -4703,6 +4703,7 @@
       shareRows(),
       chk('serverPersist', 'Keep server terminals alive (tmux)', 'Shells survive a dropped connection; reopening attaches to the same one.'),
       h('div', { class: 'sec' }, 'Claude'),
+      sharedLoginCard(),
       h('div', { class: 'row' },
         field('Command', inp('claudeCmd', { class: 'inp mono' })),
         field('Default mode', sel('chatMode', [['default', 'Ask before edits'], ['acceptEdits', 'Auto-accept edits'], ['plan', 'Plan'], ['auto', 'Auto']]))),
@@ -4826,6 +4827,7 @@
         h('div', { class: 'sec' }, 'Share on your domain'),
         shareRows(),
         h('div', { class: 'sec' }, 'Claude'),
+        sharedLoginCard(),
         h('div', { class: 'row' },
           field('Command', inp('claudeCmd', { class: 'inp mono' })),
           field('Default mode', sel('chatMode', [['default', 'Ask before edits'], ['acceptEdits', 'Auto-accept edits'], ['plan', 'Plan'], ['auto', 'Auto']]))),
@@ -5988,8 +5990,6 @@
 
   function usageDialog() {
     var u = S.usage || {}, w = liveWindows(u), rows = [];
-    var shared = h('div');                            // web: one admin's Claude login for users without their own (top: seen without scrolling)
-    rows.push(shared);                                // before openModal: rows added after it never show
     rows.push(h('div', { class: 'sec' }, 'Claude subscription limits'));
     var keys = Object.keys(w);
     if (!keys.length) rows.push(h('div', { class: 'muted' }, 'Not known yet — shown after Claude answers in a chat here.'));
@@ -6017,19 +6017,41 @@
       adm.append(h('div', { class: 'sec' }, 'Everyone on the server'),
         h('button', { class: 'btn', onclick: function () { md.close(); adminUsageDialog(r); } }, 'Use per user…'));
     }).catch(function () {});
-    api('GET', 'shared-login').then(function (r) { sharedLoginBox(shared, r); }).catch(function (e) {
-      shared.append(h('div', { class: 'sec' }, 'Shared Claude login'),
-        h('div', { class: 'add-err' }, 'Could not load: ' + ((e && e.message) || 'no answer from the app')));
+  }
+
+  // Settings → Claude: one admin's Claude login for users without their own; a live dot shows its state
+  function sharedLoginCard() {
+    var box = h('div', { class: 'slogin' }, h('div', { class: 'slogin-head' }, h('span', { class: 'sdot' }), h('b', null, 'Shared Claude login'), h('span', { class: 'muted' }, 'Checking…')));
+    api('GET', 'shared-login').then(function (r) { sharedLoginBox(box, r); }).catch(function (e) {
+      box.textContent = '';
+      box.append(h('div', { class: 'slogin-head' }, h('span', { class: 'sdot err' }), h('b', null, 'Shared Claude login'), h('span', { class: 'add-err' }, 'Could not load: ' + ((e && e.message) || 'no answer from the app'))));
     });
+    return box;
   }
 
   function sharedLoginBox(box, r) {
-    if (!r || r.web === false) return;
+    if (!r || r.web === false) { box.remove(); return; }
     box.textContent = '';
-    box.append(h('div', { class: 'sec' }, 'Shared Claude login'),
-      h('div', { class: 'muted', style: 'font-size:11.5px;margin-bottom:6px' }, r.on
-        ? 'On — set ' + (r.by ? 'by ' + r.by : 'on the server') + '. New chats of users without their own Claude login use it.'
-        : 'Off — every user signs in to Claude on their own.'));
+    var USING = { own: 'Your own Claude login', shared: 'The shared Claude login', none: 'No Claude login' };
+    var using = r.using || '';
+    box.append(h('div', { class: 'slogin-head' }, h('span', { class: 'sdot' + (using === 'none' ? ' err' : using ? ' on' : r.on ? ' on' : '') }),
+        h('b', null, using ? 'Your chats use: ' + USING[using] : 'Shared Claude login'),
+        h('span', { class: 'slogin-st' + (r.on ? ' on' : '') }, r.on ? 'Shared: on' : 'Shared: off')),
+      h('div', { class: 'muted', style: 'font-size:11.5px;margin:4px 0 8px' },
+        (r.own === 'expired' ? 'Your own login has expired (claude auth login renews it). ' : '') + (r.on
+          ? 'Shared login set ' + (r.by ? 'by ' + r.by : 'on the server') + '. Users without their own Claude login use it.'
+          : 'Every user signs in to Claude on their own.')));
+    if (r.on && r.own) {                              // both: pick one (new chats; a running chat keeps its login)
+      var seg = h('div', { class: 'seg slogin-use' });
+      [['auto', 'Auto'], ['own', 'Mine'], ['shared', 'Shared']].forEach(function (o) {
+        seg.append(h('button', { class: 'btn sm' + ((r.pref || 'auto') === o[0] ? ' active' : ''), title: o[0] === 'auto' ? 'Mine while it is valid, else the shared one' : '',
+          onclick: function () {
+            api('POST', 'shared-login', { use: o[0] }).then(function (d) { sharedLoginBox(box, d); toast('New chats use: ' + USING[d.using || 'none'], 'ok'); })
+              .catch(function (e) { toast((e && e.message) || 'Could not switch', 'warn'); });
+          } }, o[1]));
+      });
+      box.append(h('div', { style: 'display:flex;align-items:center;gap:8px;margin-bottom:8px' }, h('span', { class: 'muted', style: 'font-size:11.5px' }, 'Use for new chats:'), seg));
+    }
     if (r.command) {                                  // installed app: one sudo line on the server finishes it
       box.append(h('div', { class: 'muted', style: 'font-size:11.5px' }, 'Run once on the server to finish:'),
         h('div', { class: 'mono', style: 'user-select:all;word-break:break-all;margin:4px 0 8px' }, r.command),

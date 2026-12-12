@@ -1,7 +1,9 @@
 """Shared Claude login on the web version: an admin saves a long-lived token (`claude setup-token`);
 users without their own Claude login get it as CLAUDE_CODE_OAUTH_TOKEN when a chat starts."""
+import json
 import os
 import shlex
+import time
 import sys
 import tempfile
 import unittest
@@ -66,9 +68,33 @@ class RelayGetsToken(unittest.TestCase):
     def test_user_without_login_gets_shared_token(self):
         self.assertEqual(self.answer(TOKEN), "tok=" + TOKEN)
 
+    def creds(self, expires):
+        (self.home / ".claude").mkdir(exist_ok=True)
+        (self.home / ".claude" / ".credentials.json").write_text(
+            json.dumps({"claudeAiOauth": {"accessToken": "a", "expiresAt": int(expires * 1000)}}))
+
+    def choose(self, use):
+        (self.home / ".config" / "simabworkspace").mkdir(parents=True, exist_ok=True)
+        (self.home / ".config" / "simabworkspace" / "claude-login").write_text(use)
+
     def test_own_login_wins(self):
-        (self.home / ".claude").mkdir()
-        (self.home / ".claude" / ".credentials.json").write_text("{}")
+        self.creds(time.time() + 3600)
+        self.assertEqual(self.answer(TOKEN), "tok=")
+
+    def test_auto_with_an_expired_own_login_uses_the_shared_one(self):
+        self.server_file.write_text(TOKEN)
+        self.creds(time.time() - 60)
+        self.assertEqual(self.answer(None), "tok=" + TOKEN)
+
+    def test_user_picks_shared_over_a_live_own_login(self):
+        self.server_file.write_text(TOKEN)
+        self.creds(time.time() + 3600)
+        self.choose("shared")
+        self.assertEqual(self.answer(None), "tok=" + TOKEN)
+
+    def test_user_picks_own_even_without_a_live_one(self):
+        self.server_file.write_text(TOKEN)
+        self.choose("own")
         self.assertEqual(self.answer(TOKEN), "tok=")
 
     def test_installed_app_uses_the_servers_token_file(self):
@@ -77,8 +103,7 @@ class RelayGetsToken(unittest.TestCase):
 
     def test_own_login_wins_over_the_servers_file(self):
         self.server_file.write_text(TOKEN)
-        (self.home / ".claude").mkdir()
-        (self.home / ".claude" / ".credentials.json").write_text("{}")
+        self.creds(time.time() + 3600)
         self.assertEqual(self.answer(None), "tok=")
 
     def test_no_shared_token_no_extra_line(self):
@@ -156,6 +181,40 @@ class SharedLoginSetting(unittest.TestCase):
                     app.shared_login({"token": TOKEN})
                 self.assertEqual(e.exception.status, 403)
 
+    def test_script_reports_own_login_and_keeps_the_choice(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as t:
+            env = {k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")}
+            env["HOME"] = t
+            run = lambda *a: json.loads(subprocess.run([sys.executable, "-c", sw.SERVER_TOKEN_PY, *a], env=env,
+                                                       capture_output=True, check=True).stdout)
+            self.assertEqual((run()["own"], run()["pref"]), ("", "auto"))
+            os.makedirs(os.path.join(t, ".claude"))
+            with open(os.path.join(t, ".claude", ".credentials.json"), "w") as f:
+                json.dump({"claudeAiOauth": {"accessToken": "a", "expiresAt": int((time.time() - 60) * 1000)}}, f)
+            self.assertEqual(run()["own"], "expired")
+            self.assertEqual(run("use", "shared")["pref"], "shared")
+            self.assertEqual(run()["pref"], "shared")
+            self.assertEqual(run("use", "bogus")["pref"], "shared")
+
+    def test_which_login_chats_use(self):
+        with tempfile.TemporaryDirectory() as t:
+            app = sw.App(sw.Store(Path(t) / "simab.db"), sw.ServerConf("esi", "127.0.0.1", "22", ""))
+            u = lambda on, own, pref: app._login_use(False, r={"on": on, "own": own, "pref": pref})["using"]
+            self.assertEqual(u(True, "live", "auto"), "own")
+            self.assertEqual(u(True, "expired", "auto"), "shared")
+            self.assertEqual(u(True, "live", "shared"), "shared")
+            self.assertEqual(u(True, "expired", "own"), "own")
+            self.assertEqual(u(False, "", "shared"), "none")
+            self.assertEqual(u(False, "live", "shared"), "own")
+            seen = []
+            app.admin_usage = lambda: {"admin": False}
+            with mock.patch.object(sw, "remote_python", lambda c, code, args, **k: seen.append(args) or {"on": True, "own": "live", "pref": "shared"}):
+                r = app.shared_login({"use": "shared"})               # any user, not only admins
+                self.assertEqual((seen[-1], r["using"]), (["use", "shared"], "shared"))
+                with self.assertRaises(sw.ApiError):
+                    app.shared_login({"use": "x"})
+
     def test_staging_script_writes_a_private_file(self):
         with tempfile.TemporaryDirectory() as t, mock.patch.dict(os.environ, {"HOME": t}):
             import json
@@ -168,12 +227,13 @@ class SharedLoginSetting(unittest.TestCase):
 
 
 class SharedLoginBoxInDialog(unittest.TestCase):
-    def test_box_is_added_before_the_dialog_opens(self):
-        """rows pushed after openModal never reach the page (1.93.0/1.93.1 bug)"""
+    def test_card_sits_in_settings_claude_tab(self):
+        """both Settings bodies (web + installed app) carry the card right under the Claude tab; Claude usage no longer does"""
         js = open(os.path.join(os.path.dirname(__file__), "..", "gui", "static", "app.js"), encoding="utf-8").read()
-        opened = js.index("openModal({ title: 'Claude usage'")
-        self.assertLess(js.index("rows.push(shared)"), opened)
-        self.assertLess(opened, js.index("api('GET', 'shared-login')"))
+        self.assertEqual(js.count("h('div', { class: 'sec' }, 'Claude'),\n"), 2)
+        self.assertEqual(js.count("'Claude'),\n      sharedLoginCard(),") + js.count("'Claude'),\n        sharedLoginCard(),"), 2)
+        usage = js[js.index("function usageDialog"):js.index("function sharedLoginCard")]
+        self.assertNotIn("shared-login", usage)
 
 
 if __name__ == "__main__":

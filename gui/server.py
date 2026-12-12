@@ -59,7 +59,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.94.0"
+VERSION = "1.95.0"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -2359,18 +2359,35 @@ else:
     touch("seen")
     if conv:
         write("conv", conv)
-    own = os.path.exists(os.path.expanduser("~/.claude/.credentials.json")) or \
-        any(os.environ.get(n) for n in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"))   # their own login wins
-    if not TOKEN and not own:            # the server's shared login (an admin put it there with sudo): installed app + web
+    def live_login():                    # an expired login file must not block the shared one ("reached its time limit")
+        try:
+            with open(os.path.expanduser("~/.claude/.credentials.json")) as f:
+                o = (json.load(f) or {}).get("claudeAiOauth") or {}
+            return bool(o.get("accessToken")) and float(o.get("expiresAt") or 0) / 1000 > time.time()
+        except (OSError, ValueError, TypeError, AttributeError):
+            return False
+    try:                                 # the user's choice (Settings → Claude): auto | own | shared
+        with open(os.path.expanduser("~/.config/simabworkspace/claude-login")) as f:
+            pref = f.read(20).strip()
+    except OSError:
+        pref = "auto"
+    own = live_login() or \
+        any(os.environ.get(n) for n in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"))   # auto: their own login wins
+    if pref == "own":
+        TOKEN = ""
+    if not TOKEN and pref != "own" and (not own or pref == "shared"):   # the server's shared login (sudo put it there)
         try:
             with open(os.environ.get("SIMAB_CLAUDE_TOKEN_FILE") or "/etc/simab-claude-token") as f:
                 TOKEN = f.read(500).strip()
         except OSError:
             TOKEN = ""
+    shared_env = None
+    if TOKEN and (not own or pref == "shared"):
+        shared_env = dict(os.environ, CLAUDE_CODE_OAUTH_TOKEN=TOKEN)
+        shared_env.pop("ANTHROPIC_API_KEY", None)
     dm = subprocess.Popen([sys.executable, "-c", os.environ["SW_RELAY"], "daemon", key, sys.argv[4]],
                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                          start_new_session=True, close_fds=True,
-                          env=dict(os.environ, CLAUDE_CODE_OAUTH_TOKEN=TOKEN) if TOKEN and not own else None)
+                          start_new_session=True, close_fds=True, env=shared_env)
     DM.append(dm)
     with open(P("pid.tmp"), "w") as f:
         f.write(str(dm.pid))
@@ -12111,9 +12128,31 @@ SETUP_TOKEN_RE = re.compile(r"sk-ant-oat\d{2}-[A-Za-z0-9_-]{20,400}")
 SERVER_TOKEN_FILE = "/etc/simab-claude-token"    # the server's shared login: every chat relay reads it (CHAT_RELAY_PY)
 # installed app: is it set; "stage" puts the token (stdin) in the admin's own 0600 file for one sudo install
 SERVER_TOKEN_PY = r'''
-import json, os, sys
-st = os.path.join(os.path.expanduser("~"), ".config", "simabworkspace", "claude-token")
-out = {"on": os.path.exists("/etc/simab-claude-token")}
+import json, os, sys, time
+cfg = os.path.join(os.path.expanduser("~"), ".config", "simabworkspace")
+st = os.path.join(cfg, "claude-token")
+def own():                               # a Claude login of this user that has not expired (as CHAT_RELAY_PY decides)
+    if any(os.environ.get(n) for n in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")):
+        return "live"
+    try:
+        with open(os.path.expanduser("~/.claude/.credentials.json")) as f:
+            o = (json.load(f) or {}).get("claudeAiOauth") or {}
+    except (OSError, ValueError, AttributeError):
+        return ""
+    try:
+        return "live" if o.get("accessToken") and float(o.get("expiresAt") or 0) / 1000 > time.time() else "expired"
+    except (TypeError, ValueError):
+        return "expired"
+if sys.argv[1:2] == ["use"] and sys.argv[2:3] and sys.argv[2] in ("auto", "own", "shared"):
+    os.makedirs(cfg, mode=0o700, exist_ok=True)
+    with open(os.path.join(cfg, "claude-login"), "w") as f:
+        f.write(sys.argv[2])
+try:
+    with open(os.path.join(cfg, "claude-login")) as f:
+        pref = f.read(20).strip()
+except OSError:
+    pref = "auto"
+out = {"on": os.path.exists("/etc/simab-claude-token"), "own": own(), "pref": pref if pref in ("own", "shared") else "auto"}
 if sys.argv[1:] == ["stage"]:
     os.makedirs(os.path.dirname(st), mode=0o700, exist_ok=True)
     fd = os.open(st, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -15421,8 +15460,14 @@ class App:
 
     def shared_login(self, body=None) -> dict:
         """GET (body None) → {on, by, at, admin}; POST {token} — admins only; "" removes it. The token is never returned."""
+        if body is not None and "use" in body:            # any user: which Claude login their chats use
+            if body.get("use") not in ("auto", "own", "shared"):
+                raise ApiError(400, "use: auto, own or shared")
+            body, use = None, body["use"]
+        else:
+            use = None
         if not (self.web and self.claude_shared):
-            return self.server_login(body)
+            return self.server_login(body, use)
         admin = bool((self.admin_usage() or {}).get("admin"))
         if body is not None:
             if not admin:
@@ -15432,9 +15477,30 @@ class App:
             if tok is None or (tok and not SETUP_TOKEN_RE.fullmatch(tok)):
                 raise ApiError(400, "paste the token printed by `claude setup-token` (sk-ant-oat…)")
             self.claude_shared.set(tok, self.conf.user)
-        return dict(self.claude_shared.info(), admin=admin)
+        info = self.claude_shared.info()
+        return dict(info, admin=admin, **self._login_use(info["on"], use))
 
-    def server_login(self, body=None) -> dict:
+    def _login_use(self, shared_on: bool, use=None, r=None) -> dict:
+        """{own: live|expired|"", pref, using: own|shared|none} — the same rule CHAT_RELAY_PY applies when a chat starts."""
+        if r is None or use:
+            try:
+                r = remote_python(self.conf, SERVER_TOKEN_PY, ["use", use] if use else [],
+                                  multiplex=bool(self.store.settings.get("sshMultiplex")), timeout=20) or {}
+            except ApiError:
+                if use:
+                    raise
+                return {}                # just the status: the shared login itself still shows
+        own, pref = r.get("own") or "", r.get("pref") or "auto"
+        shared_on = shared_on or bool(r.get("on"))
+        if pref == "own":
+            using = "own" if own else "none"
+        elif shared_on and (pref == "shared" or own != "live"):
+            using = "shared"
+        else:
+            using = "own" if own else "none"
+        return {"own": own, "pref": pref, "using": using}
+
+    def server_login(self, body=None, use=None) -> dict:
         """Installed app: the shared login lives on the server (SERVER_TOKEN_FILE, root's). Saving stages the
         token in the admin's own 0600 file and returns the one sudo line that moves it there (no password here)."""
         if not self.conf.configured:
@@ -15442,8 +15508,8 @@ class App:
         mx = bool(self.store.settings.get("sshMultiplex"))
         admin = bool((self.admin_usage() or {}).get("admin"))
         if body is None:
-            r = remote_python(self.conf, SERVER_TOKEN_PY, [], multiplex=mx, timeout=20) or {}
-            return {"server": True, "on": bool(r.get("on")), "by": "", "admin": admin}
+            r = remote_python(self.conf, SERVER_TOKEN_PY, ["use", use] if use else [], multiplex=mx, timeout=20) or {}
+            return dict({"server": True, "on": bool(r.get("on")), "by": "", "admin": admin}, **self._login_use(False, r=r))
         if not admin:
             raise ApiError(403, "only an admin of this server can set the shared Claude login")
         tok = body.get("token")

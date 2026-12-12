@@ -177,6 +177,7 @@ global.fetch = (url, opts) => {
   else if (url === '/api/usage') res = usage;
   else if (url === '/api/admin-usage') res = adminUsage;
   else if (url === '/api/shared-login' && global.sharedLoginErr) return Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({ error: global.sharedLoginErr }) });
+  else if (url === '/api/shared-login' && body && body.use) res = { on: true, by: '', admin: true, own: 'live', pref: body.use, using: body.use === 'own' ? 'own' : 'shared' };
   else if (url === '/api/shared-login') res = Object.assign({ on: !!(body && body.token), by: 'esi', at: 1, admin: true }, global.sharedLogin || {});
   else if (url.startsWith('/api/git/cheshmeh/diff')) res = { diff: '@@ -1 +1 @@\n-a\n+b' };
   else if (url === '/api/git/cheshmeh/discard') res = { status: gitStatus };
@@ -801,41 +802,67 @@ const tests = {
     adminUsage = { admin: false };
   },
 
-  async 'usage window: an admin sees the shared Claude login form; others see why not'() {
+  async 'Settings → Claude: shared Claude login card with a live dot; admins get the form, others see why not'() {
+    const open = async () => {
+      document.body.querySelector('#modal-root').replaceChildren();
+      document.body.querySelector('#btn-settings').click();
+      q('button').find((b) => b.textContent.trim() === 'Settings…').click();
+      for (let i = 0; i < 6; i++) await settle();
+      const m = q('.modal').pop();
+      q('.set-tab', m).find((b) => b.textContent === 'Claude').click();
+      return m;
+    };
     document.body.querySelector('#btn-usage').click();
     for (let i = 0; i < 6; i++) await settle();
     let modal = q('.modal').pop();
-    assert.match(modal.textContent, /Shared Claude login/);
-    assert.ok(q('input', modal).some((i) => i.getAttribute('type') === 'password'));
-    assert.ok(q('.btn', modal).some((b) => b.textContent === 'Save'));
+    assert.doesNotMatch(modal.textContent, /Shared Claude login/);   // moved out of Claude usage
+    q('.icon-btn', modal)[0].click();
+    global.sharedLogin = { on: true, by: 'esi' };
+    modal = await open();
+    const card = q('.slogin', modal)[0];
+    assert.ok(card, 'card in the Claude tab');
+    assert.match(card.textContent, /Shared: on.*set by esi/);
+    assert.ok(q('.sdot', card)[0].className.includes('on'));
+    assert.ok(q('.btn', card).some((b) => b.textContent === 'Replace'));
+    assert.ok(!q('.slogin-use', card).length, 'no switch without an own login');
+    q('.icon-btn', modal)[0].click();
+    // own login (expired) + shared: says which one chats use, and switches
+    global.sharedLogin = { on: true, by: 'esi', own: 'expired', pref: 'auto', using: 'shared' };
+    modal = await open();
+    let sc = q('.slogin', modal)[0];
+    assert.match(sc.textContent, /Your chats use: The shared Claude login.*Your own login has expired/);
+    assert.strictEqual(q('.btn', q('.slogin-use', sc)[0]).find((b) => b.className.includes('active')).textContent, 'Auto');
+    q('.btn', q('.slogin-use', sc)[0]).find((b) => b.textContent === 'Mine').click();
+    for (let i = 0; i < 4; i++) await settle();
+    assert.ok(calls.some((c) => c.url === '/api/shared-login' && c.body && c.body.use === 'own'));
+    assert.match(sc.textContent, /Your chats use: Your own Claude login/);
+    assert.strictEqual(q('.btn', q('.slogin-use', sc)[0]).find((b) => b.className.includes('active')).textContent, 'Mine');
     q('.icon-btn', modal)[0].click();
     global.sharedLogin = { admin: false };
-    document.body.querySelector('#btn-usage').click();
-    for (let i = 0; i < 6; i++) await settle();
-    modal = q('.modal').pop();
-    assert.match(modal.textContent, /Only a server admin can set it/);
-    assert.ok(!q('.btn', modal).some((b) => b.textContent === 'Save'));
+    modal = await open();
+    assert.match(q('.slogin', modal)[0].textContent, /Shared: off.*Only a server admin can set it/);
+    assert.ok(!q('.sdot', modal)[0].className.includes('on'));
     q('.icon-btn', modal)[0].click();
     delete global.sharedLogin;
     // installed app: Save gives the one sudo line to run on the server
-    document.body.querySelector('#btn-usage').click();
-    for (let i = 0; i < 6; i++) await settle();
-    modal = q('.modal').pop();
-    q('input', modal).find((i) => i.getAttribute('type') === 'password').value = 'sk-ant-oat01-xyz';
+    modal = await open();
+    let c = q('.slogin', modal)[0];
+    q('input', c).find((i) => i.getAttribute('type') === 'password').value = 'sk-ant-oat01-xyz';
     global.sharedLogin = { server: true, by: '', command: 'sudo install -o root -g root -m 644 /h/t /etc/simab-claude-token && rm -f /h/t' };
-    q('.btn', modal).find((b) => b.textContent === 'Save').click();
+    q('.btn', c).find((b) => b.textContent === 'Save').click();
     for (let i = 0; i < 4; i++) await settle();
-    assert.match(modal.textContent, /Run once on the server to finish:sudo install .*\/etc\/simab-claude-token/);
-    assert.ok(q('.btn', modal).some((b) => b.textContent === 'Copy'));
+    assert.match(c.textContent, /Run once on the server to finish:sudo install .*\/etc\/simab-claude-token/);
+    assert.ok(q('.btn', c).some((b) => b.textContent === 'Copy'));
     q('.icon-btn', modal)[0].click();
     delete global.sharedLogin;
     global.sharedLoginErr = 'boom';                   // an error is shown, never swallowed
-    document.body.querySelector('#btn-usage').click();
-    for (let i = 0; i < 6; i++) await settle();
-    modal = q('.modal').pop();
-    assert.match(modal.textContent, /Shared Claude login.*Could not load: boom/);
+    modal = await open();
+    c = q('.slogin', modal)[0];
+    assert.match(c.textContent, /Shared Claude login.*Could not load: boom/);
+    assert.ok(q('.sdot', c)[0].className.includes('err'));
     q('.icon-btn', modal)[0].click();
     delete global.sharedLoginErr;
+    localStorage.setItem('sw-set-tab', '');
   },
 
   async 'history lists what you did and can continue a chat'() {

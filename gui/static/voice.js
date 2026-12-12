@@ -787,11 +787,113 @@
     return new Attachment(el, hooks, settings);
   }
 
+  // ------------------------------------------------------------------ cloud voice (Settings → Translate)
+  // The active provider's voice model instead of the browser's dictation: the mic is recorded in
+  // pieces of CLOUD_MS (each a whole file), every piece is sent as it ends, the texts join in order.
+  var CLOUD_MS = 5000;
+  function Cloud(env) {
+    env = env || {};
+    this.env = {
+      media: env.media || function () { return root.navigator && root.navigator.mediaDevices; },
+      Recorder: env.Recorder || function () { return root.MediaRecorder; },
+      post: env.post || function (blob, lang) { return root.SW.voicePost(blob, lang); },
+      setTimeout: env.setTimeout || function (f, ms) { return setTimeout(f, ms); },
+      clearTimeout: env.clearTimeout || function (t) { clearTimeout(t); }
+    };
+    this.stream = null;
+  }
+  var CP = Cloud.prototype;
+  CP.isSupported = function () { return !!(this.env.media() && this.env.Recorder()); };
+  Object.defineProperty(CP, 'active', { get: function () { return !!this.stream; } });
+  CP.start = function (opts) {
+    if (this.stream) this._finish(errorOf('aborted'));
+    var self = this, stream = this.stream = new Stream(), gen = ++this.gen;
+    this.lang = /^en/i.test((opts && opts.lang) || '') ? 'en' : 'fa';
+    this.parts = []; this.wanted = true; this.mic = null;
+    if (!this.isSupported()) { this._finish(errorOf('unsupported')); return stream; }
+    this.env.media().getUserMedia({ audio: true }).then(function (mic) {
+      if (gen !== self.gen) { mic.getTracks().forEach(function (t) { t.stop(); }); return; }
+      self.mic = mic;
+      self._piece();
+    }, function () { if (gen === self.gen) self._finish(errorOf('not-allowed')); });
+    return stream;
+  };
+  CP.gen = 0;
+  // one recorder per piece: stopping it gives a whole file the provider can read
+  CP._piece = function () {
+    var self = this, gen = this.gen, R = this.env.Recorder(), chunks = [];
+    var rec = this.rec = new R(this.mic);
+    rec.ondataavailable = function (e) { if (e.data && e.data.size) chunks.push(e.data); };
+    rec.onstop = function () {
+      if (gen !== self.gen) return;
+      var blob = chunks.length ? new Blob(chunks, { type: chunks[0].type || rec.mimeType || 'audio/webm' }) : null;
+      if (blob && blob.size > 1500) self._send(blob);
+      if (self.wanted) self._piece(); else self._maybeEnd();
+    };
+    rec.start();
+    this.cut = this.env.setTimeout(function () { if (gen === self.gen && rec.state !== 'inactive') rec.stop(); }, CLOUD_MS);
+  };
+  CP._send = function (blob) {
+    var self = this, gen = this.gen, part = { text: null };
+    this.parts.push(part);
+    this.env.post(blob, this.lang).then(function (t) { part.text = t || ''; }, function (e) {
+      part.text = '';
+      if (gen === self.gen && self.stream) self.stream.next(self._snapshot({ error: { code: 'network', message: 'Voice: ' + ((e && e.message) || 'failed'), fatal: false } }));
+    }).then(function () { if (gen === self.gen) { self._emit(); self._maybeEnd(); } });
+    this._emit();
+  };
+  CP._snapshot = function (extra) {
+    var fin = '', i = 0;
+    for (; i < this.parts.length && this.parts[i].text !== null; i++) fin = join(fin, this.parts[i].text);
+    var s = { final: fin, interim: i < this.parts.length || this.wanted ? '…' : '' };
+    if (extra && extra.error) s.error = extra.error;
+    if (extra && extra.ended) s.ended = true;
+    return s;
+  };
+  CP._emit = function () { if (this.stream) this.stream.next(this._snapshot()); };
+  CP._maybeEnd = function () {
+    if (this.wanted || (this.rec && this.rec.state !== 'inactive')) return;
+    if (this.parts.some(function (p) { return p.text === null; })) return;
+    this._finish();
+  };
+  CP.stop = function () {
+    if (!this.stream) return;
+    this.wanted = false;
+    this.env.clearTimeout(this.cut);
+    if (this.mic) this.mic.getTracks().forEach(function (t) { t.stop(); });
+    if (this.rec && this.rec.state !== 'inactive') this.rec.stop(); else this._maybeEnd();
+  };
+  CP.abort = function () { if (this.stream) { this.parts = []; this._finish(); } };
+  CP._finish = function (err) {
+    var stream = this.stream;
+    if (!stream) return;
+    this.wanted = false;
+    this.env.clearTimeout(this.cut);
+    if (this.mic) this.mic.getTracks().forEach(function (t) { t.stop(); });
+    if (this.rec && this.rec.state !== 'inactive') { this.gen++; try { this.rec.stop(); } catch (e) { /* gone */ } } else this.gen++;
+    this.stream = null;
+    var s = this._snapshot({ error: err, ended: true });
+    s.interim = '';
+    stream.next(s);
+    stream.complete();
+  };
+
+  // the engine of a recording is picked when it starts: cloud when a voice model is active
+  function Auto(a, b, useB) { this.a = a; this.b = b; this.useB = useB; this.cur = a; }
+  Auto.prototype.isSupported = function () { return (this.useB() ? this.b : this.a).isSupported(); };
+  Auto.prototype.start = function (o) { if (this.cur.active) this.cur.abort(); this.cur = this.useB() ? this.b : this.a; return this.cur.start(o); };
+  Auto.prototype.stop = function () { this.cur.stop(); };
+  Auto.prototype.abort = function () { this.cur.abort(); };
+  Object.defineProperty(Auto.prototype, 'active', { get: function () { return this.cur.active; } });
+
   var sharedSpeech = null;
-  function shared() { return sharedSpeech || (sharedSpeech = new Speech()); }
+  function shared() {
+    return sharedSpeech || (sharedSpeech = new Auto(new Speech(), new Cloud(),
+      function () { return !!(root.SWTranslate && root.SWTranslate.voiceOn()); }));
+  }
 
   root.SWVoice = {
-    Speech: Speech, Attachment: Attachment, isEligible: isEligible, attachAll: attachAll, attach: attach,
+    Speech: Speech, Cloud: Cloud, Auto: Auto, Attachment: Attachment, isEligible: isEligible, attachAll: attachAll, attach: attach,
     speech: shared, join: join, placeFor: placeFor, tokens: tokens, lang: savedLang, toggleLang: toggleLang,
     SKIP_SELECTOR: SKIP_SELECTOR, MESSAGES: MESSAGES, techWords: techWords, STALL_MS: STALL_MS
   };

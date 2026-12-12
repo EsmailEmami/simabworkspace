@@ -56,6 +56,31 @@ const tests = {
     assert.deepStrictEqual(t.map(r => r.x.sessionId + ':' + r.depth + ':' + r.kids),
       ['P:0:2', 'c1:1:1', 'g:2:0', 'c2:1:0', 'lone:0:0', 'loopA:0:1', 'loopB:1:1']);
   },
+  async 'EN chat: a Persian prompt goes to Claude in English; a failed translation keeps the text'() {
+    const { tab, feed, ws } = newTab();
+    const sent = [];
+    ws.readyState = 1; ws.send = (m) => sent.push(JSON.parse(m));
+    feed({ t: 's', state: { alive: true }, events: [] });
+    tab.conn = 'online'; tab.english = true;
+    let ok = true;
+    global.SWTranslate = { ready: () => true, hasFa: (t) => /[؀-ۿ]/.test(t),
+      toEn: (t) => ok ? Promise.resolve('fix the bug') : Promise.reject(new Error('HTTP 502')) };
+    try {
+      tab.ta.value = 'باگ را درست کن';
+      tab.submit();
+      assert.strictEqual(sent.length, 0, 'waits for the translation');
+      await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r));
+      assert.deepStrictEqual(sent.map((m) => m.content[0].text), ['fix the bug']);
+      assert.strictEqual(tab.ta.value, '');
+      ok = false; sent.length = 0;
+      tab.ta.value = 'دوباره';
+      tab.submit();
+      await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r));
+      assert.strictEqual(sent.length, 0); assert.strictEqual(tab.ta.value, 'دوباره'); assert.ok(!tab.trBusy);
+      tab.english = false; tab.submit();
+      assert.deepStrictEqual(sent.map((m) => m.content[0].text), ['دوباره'], 'EN off: sent as written');
+    } finally { delete global.SWTranslate; }
+  },
   'API error: shown once (no duplicate synthetic answer), with a plain reason and a Retry that resends the last message'() {
     const { tab, feed, ws } = newTab();
     const sent = [];

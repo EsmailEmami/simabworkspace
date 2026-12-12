@@ -443,6 +443,13 @@
       this.voice = window.SWVoice.attach(this.ta, { button: this.micBtn, notify: function (m) { toast(m, 'warn'); },
         onWrite: function () { self.autosize(); self._updateActionBtn(); } });
     }
+    // EN: this chat's prompts go to Claude in English (Settings → Translate)
+    this.english = false;
+    this.enBtn = h('button', { class: 'cb-en', title: 'Send my prompts in English (translated)', onclick: function () {
+      if (!window.SWTranslate || !window.SWTranslate.ready()) { toast('Add and pick a connection in Settings → Translate', 'warn'); return; }
+      self.english = !self.english; self.enBtn.classList.toggle('on', self.english);
+    } }, 'EN');
+    if (window.SWTranslate) window.SWTranslate.loaded().then(function (on) { self.english = on; self.enBtn.classList.toggle('on', on); });
     this.slashEl = h('div', { class: 'slash hidden' });
     this.modeSel = h('select', { class: 'mini-sel mode', title: 'Permission mode (Shift+Tab)', onchange: function () { self.send({ t: 'mode', mode: self.modeSel.value }); } },
       MODES.map(function (m) { return h('option', { value: m[0], title: m[2] }, m[1]); }));
@@ -483,7 +490,7 @@
     var composer = this.composerEl = h('div', { class: 'chat-composer' }, this.slashEl, this.devsEl, this.kidsEl, this.agentsEl, this.statusEl, this.watchBar, this.attachEl,
       h('div', { class: 'cbox' }, this.ta,
         h('div', { class: 'cbar' },
-          this.modeSel, this.modelSel, this.effortSel, this.optsBtn,
+          this.modeSel, this.modelSel, this.effortSel, this.optsBtn, this.enBtn,
           h('label', { class: 'clip', title: 'Attach image' }, '+', h('input', { type: 'file', accept: 'image/*', multiple: true, class: 'hidden', onchange: function (e) { self.addFiles(e.target.files); e.target.value = ''; } })),
           h('span', { class: 'grow' }),
           h('button', { class: 'link cb-hist', title: 'Past conversations', onclick: function () { self.historyMenu(); } }, h('span', { class: 'lbl' }, 'history'), h('span', { class: 'ico' }, '⟲')),
@@ -1865,6 +1872,7 @@
 
     this.perms[rid] = card;
     paint();
+    if (window.SWTranslate) window.SWTranslate.localize(card);   // shown in Persian, answered with the original
     this.add(card);
     focusStep();
   };
@@ -2194,6 +2202,17 @@
     if (!text && !this.attachments.length) return;
     if (this.gone) { toast('This conversation has ended — start a new one', 'warn'); return; }
     if (this.conn !== 'online') { toast('No connection yet — your message stays here; send it when it is back', 'warn'); return; }
+    // English chat: a Persian prompt is translated first and goes to Claude (and shows) in English
+    var TR = window.SWTranslate;
+    if (text && this.english && !this.trBusy && TR && TR.ready() && TR.hasFa(text)) {
+      var me = this;
+      this.trBusy = true; this.enBtn.classList.add('busy'); this.ta.readOnly = true;
+      TR.toEn(text).then(function (en) {
+        me.ta.readOnly = false; me.ta.value = en; me.submit();
+      }, function (e) { toast('Translate failed: ' + e.message + ' — your text stays here', 'warn'); })
+        .then(function () { me.trBusy = false; me.ta.readOnly = false; me.enBtn.classList.remove('busy'); });
+      return;
+    }
     var queued = this.busy;              // Claude is working: the message waits for its turn
     if (!queued) {
       this.turnStart = Date.now();

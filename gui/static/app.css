@@ -1638,3 +1638,16 @@ body.compact .proj-body .cmd .tag { max-width: 35%; font-size: 11px; }
 body.compact .proj-body .add-link { min-height: 36px; padding: 0 8px; font-size: 12.5px; }
 body.compact #sidebar > .usage { min-height: 34px; align-items: center; margin-bottom: 6px; }
 body.compact #sidebar > .update-note { height: 36px; }
+/* translation (translate.js) */
+.cb-en { font: 600 11px/1 inherit; padding: 3px 6px; border-radius: 6px; border: 1px solid var(--border, #444); background: none; color: inherit; opacity: .5; cursor: pointer; }
+.cb-en.on { opacity: 1; border-color: var(--accent, #4a9eff); color: var(--accent, #4a9eff); }
+.cb-en.busy { animation: pulse 1s infinite; }
+.tr-pop { position: fixed; z-index: 1000; }
+.tr-box { position: relative; margin: 4px 0 10px; padding: 8px 28px 8px 10px; border-left: 3px solid var(--accent, #4a9eff); background: rgba(127,127,127,.08); border-radius: 6px; font-size: 13px; }
+.tr-pair + .tr-pair { margin-top: 6px; }
+.tr-src { opacity: .65; }
+.tr-fa { font-family: var(--fa-font, inherit); }
+.tr-x { position: absolute; top: 4px; right: 8px; }
+.tr-prov { border: 1px solid var(--border, #444); border-radius: 8px; padding: 8px; margin: 8px 0; }
+.tr-prov .row { gap: 6px; margin: 4px 0; }
+.tr-prov .row > .inp { flex: 1; }

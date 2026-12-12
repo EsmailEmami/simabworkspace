@@ -6015,6 +6015,27 @@
       adm.append(h('div', { class: 'sec' }, 'Everyone on the server'),
         h('button', { class: 'btn', onclick: function () { md.close(); adminUsageDialog(r); } }, 'Use per user…'));
     }).catch(function () {});
+    var shared = h('div');                            // web: one admin's Claude login for users without their own
+    rows.push(shared);
+    api('GET', 'shared-login').then(function (r) { sharedLoginBox(shared, r); }).catch(function () {});
+  }
+
+  function sharedLoginBox(box, r) {
+    if (!r || r.web === false || (!r.admin && !r.on)) return;
+    box.textContent = '';
+    box.append(h('div', { class: 'sec' }, 'Shared Claude login'),
+      h('div', { class: 'muted', style: 'font-size:11.5px;margin-bottom:6px' }, r.on
+        ? 'On — set by ' + r.by + '. Chats of users without their own Claude login use it.'
+        : 'Off — every user signs in to Claude on their own.'));
+    if (!r.admin) return;
+    var inp = h('input', { class: 'inp', type: 'password', placeholder: 'token from: claude setup-token', autocomplete: 'off' });
+    function save(tok) {
+      api('POST', 'shared-login', { token: tok }).then(function (d) { sharedLoginBox(box, d); toast(d.on ? 'Shared login saved' : 'Shared login removed', 'ok'); })
+        .catch(function (e) { toast((e && e.message) || 'Could not save', 'warn'); });
+    }
+    box.append(inp, h('div', { style: 'display:flex;gap:6px;margin-top:6px' },
+      h('button', { class: 'btn', onclick: function () { if (inp.value.trim()) save(inp.value.trim()); } }, r.on ? 'Replace' : 'Save'),
+      r.on ? h('button', { class: 'btn', onclick: function () { save(''); } }, 'Remove') : null));
   }
 
   var ADMIN_USAGE_URL = 'https://raw.githubusercontent.com/EsmailEmami/simabworkspace/main/gui/admin_usage.py';

@@ -59,7 +59,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.92.1"
+VERSION = "1.93.0"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -2298,6 +2298,12 @@ if mode == "kill":                       # argv[3]: the closing tab's relay (not
     sys.exit(0)
 
 os.makedirs(d, mode=0o700, exist_ok=True)
+TOKEN = ""                               # shared Claude login (web admin's setup-token), first stdin line
+if mode == "start" and os.environ.pop("SW_AUTH", "") == "1":
+    try:
+        TOKEN = str(json.loads(sys.stdin.buffer.readline() or b"{}").get("token") or "")
+    except (ValueError, AttributeError):
+        TOKEN = ""
 off = int(sys.argv[3])
 reopened = off < 0                       # a tab of a restarted app: it has seen nothing of this Claude
 conv = sys.argv[5] if mode == "start" and len(sys.argv) > 5 else ""
@@ -2353,9 +2359,12 @@ else:
     touch("seen")
     if conv:
         write("conv", conv)
+    own = os.path.exists(os.path.expanduser("~/.claude/.credentials.json")) or \
+        any(os.environ.get(n) for n in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"))   # their own login wins
     dm = subprocess.Popen([sys.executable, "-c", os.environ["SW_RELAY"], "daemon", key, sys.argv[4]],
                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                          start_new_session=True, close_fds=True)
+                          start_new_session=True, close_fds=True,
+                          env=dict(os.environ, CLAUDE_CODE_OAUTH_TOKEN=TOKEN) if TOKEN and not own else None)
     DM.append(dm)
     with open(P("pid.tmp"), "w") as f:
         f.write(str(dm.pid))
@@ -2452,19 +2461,24 @@ while True:
 '''
 
 
-def chat_relay_command(mode: str, key: str, offset: int = 0, script: str = "", conv: str = "", installed=False) -> str:
+def chat_relay_command(mode: str, key: str, offset: int = 0, script: str = "", conv: str = "", installed=False,
+                       auth=False) -> str:
     """The remote command for the relay; without python3 on the server Claude runs directly (as before).
     conv: the conversation being resumed — a Claude already working on it is used instead of a new one.
-    installed: read the relay from the copy install_helpers put on the server (a short ssh line)."""
+    installed: read the relay from the copy install_helpers put on the server (a short ssh line).
+    auth: the first stdin line is {"type":"_sw_auth","token":…} (shared Claude login) — never on the command line."""
     conv = conv if conv and UUID_RE.fullmatch(conv) else ""
+    auth = auth and mode == "start"
     args = " ".join(shlex.quote(str(a)) for a in ([mode, key, offset]
                                                     + ([script] + ([conv] if conv else []) if mode == "start" else [])))
-    fallback = f"exec sh -c {shlex.quote(script)}" if mode == "start" else "exit 0"
+    fallback = (("IFS= read -r SW_A; unset SW_A; " if auth else "") + f"exec sh -c {shlex.quote(script)}") \
+        if mode == "start" else "exit 0"
+    pre = "SW_AUTH=1; export SW_AUTH; " if auth else ""
     if installed:
         f = '"$HOME/' + HELPERS_DIR + "/" + helper_name("relay", CHAT_RELAY_PY) + '"'
-        return (f'if command -v python3 >/dev/null 2>&1 && SW_RELAY=$(cat {f} 2>/dev/null) && [ -n "$SW_RELAY" ]; then '
+        return (f'{pre}if command -v python3 >/dev/null 2>&1 && SW_RELAY=$(cat {f} 2>/dev/null) && [ -n "$SW_RELAY" ]; then '
                 f'export SW_RELAY; exec python3 -c "$SW_RELAY" {args}; else {fallback}; fi')
-    return (f"if command -v python3 >/dev/null 2>&1; then SW_RELAY={shlex.quote(CHAT_RELAY_PY)}; export SW_RELAY; exec python3 -c \"$SW_RELAY\" {args}; "
+    return (f"{pre}if command -v python3 >/dev/null 2>&1; then SW_RELAY={shlex.quote(CHAT_RELAY_PY)}; export SW_RELAY; exec python3 -c \"$SW_RELAY\" {args}; "
             f"else {fallback}; fi")
 
 
@@ -4229,9 +4243,16 @@ class ChatSession:
             why = self.built["prepare"](self.exit_code in (96, 97))     # Local only: mount its folder first
             if why:
                 self._log({"type": "_error", "text": why})
+        token = ""
+        if self.relay_key and how == "start" and self.built.get("auth"):
+            try:
+                token = self.built["auth"]() or ""        # shared Claude login (web), sent on stdin only
+            except Exception:                          # noqa: BLE001 — a chat still starts without it
+                token = ""
         if self.relay_key:
             argv = self.built["make_argv"](self.mode, self.model, self.session_id, self.effort, **self._pc_arg(),
-                                           relay=(how, self.relay_key, self.relay_off, self.session_id or ""))
+                                           relay=(how, self.relay_key, self.relay_off, self.session_id or ""),
+                                           **({"auth": True} if token else {}))
         else:
             argv = self.built["make_argv"](self.mode, self.model, self.session_id, self.effort, **self._pc_arg())
         env = dict(os.environ, PATH=tool_path())
@@ -4255,6 +4276,8 @@ class ChatSession:
         threading.Thread(target=self._read_out, args=(proc,), daemon=True).start()
         threading.Thread(target=self._read_err, args=(proc,), daemon=True).start()
         threading.Thread(target=self._watch_link, args=(proc,), daemon=True).start()
+        if token:
+            self._write({"type": "_sw_auth", "token": token}, proc)
         self._request({"subtype": "initialize", "hooks": None})
 
     REQ_STALL = 90          # s after "requesting" without a byte of answer → the request hangs
@@ -5066,15 +5089,15 @@ def build_chat(spec: dict, conf: ServerConf, store: Store, projects: list, prefe
     prefer = prefer if PC_ID_RE.fullmatch(prefer or "") else \
         spec["prefer"] if isinstance(spec.get("prefer"), str) and PC_ID_RE.fullmatch(spec["prefer"]) else ""
 
-    def make_argv(mode_, model_, resume_, effort_="", relay=None, pc=""):
+    def make_argv(mode_, model_, resume_, effort_="", relay=None, pc="", auth=False):
         """relay: (start|attach|kill, key, offset) — Claude kept running on the server (see CHAT_RELAY_PY).
-        pc: the computer chosen in this chat (onpc runs its commands there)."""
+        pc: the computer chosen in this chat (onpc runs its commands there). auth: a shared-login line comes first."""
         inst = IS_WIN and (not relay or relay[0] == "start") and install_helpers(c, multiplex)   # Windows: short ssh line
         script = chat_remote_script(rpath, claude_cmd, chat_args(mode_, model_, resume_, effort_), relay[1] if relay else "", pc, prefer,
                                     store.settings.get("treeBudget", 0) if store else 0, inst,
                                     store.settings.get("chatsMaxKids", 0) if store else 0)
         if relay:
-            script = chat_relay_command(relay[0], relay[1], relay[2], script, relay[3] if len(relay) > 3 else "", inst)
+            script = chat_relay_command(relay[0], relay[1], relay[2], script, relay[3] if len(relay) > 3 else "", inst, auth)
         ext = ["-o", "ConnectTimeout=15"] if relay else []      # a dead line fails fast and is tried again
         return ssh_base(c, multiplex=multiplex and not relay) + ext + ["-T", c.target, script]
 
@@ -12078,6 +12101,37 @@ class Usage:
 
 
 # ---- every user's Claude use, for the server's admins (gui/admin_usage.py collects it as root)
+SETUP_TOKEN_RE = re.compile(r"sk-ant-oat\d{2}-[A-Za-z0-9_-]{20,400}")
+
+
+class SharedClaudeLogin:
+    """Web version: one long-lived Claude token (an admin's `claude setup-token`) kept in gate.db; chats of
+    users with no Claude login of their own get it as CLAUDE_CODE_OAUTH_TOKEN (see CHAT_RELAY_PY)."""
+
+    def __init__(self, db):
+        self.db = db
+        db.run("CREATE TABLE IF NOT EXISTS web_claude_shared (k TEXT PRIMARY KEY, token TEXT NOT NULL, by TEXT NOT NULL, at REAL NOT NULL)")
+
+    def _row(self):
+        r = self.db.rows("SELECT token, by, at FROM web_claude_shared WHERE k = 'main'")
+        return r[0] if r else None
+
+    def token(self) -> str:
+        r = self._row()
+        return r[0] if r else ""
+
+    def info(self) -> dict:
+        r = self._row()
+        return {"on": bool(r), "by": r[1] if r else "", "at": r[2] if r else 0}
+
+    def set(self, token: str, by: str):
+        if token:
+            self.db.run("INSERT OR REPLACE INTO web_claude_shared (k, token, by, at) VALUES ('main', ?, ?, ?)",
+                        (token, by, time.time()))
+        else:
+            self.db.run("DELETE FROM web_claude_shared WHERE k = 'main'")
+
+
 ADMIN_USAGE_PY = r'''
 import json, getpass, grp, os
 def sudoer(me):
@@ -13459,6 +13513,8 @@ class App:
                     built["history_error"] = e.message
             pn = built["spec"]["project"]
             built["prepare"] = lambda force=False: self.pc.ensure_mount(pn, force) if pn else None
+            if self.chat_auth(built["conf"]):
+                built["auth"] = self.chat_auth(built["conf"])
             card = body.get("spawnCard") if body.get("spawn") is True else None
             if card:
                 self._spawn_settings(built, card)
@@ -15333,6 +15389,30 @@ class App:
             return {"admin": False}
         return remote_python(self.conf, ADMIN_USAGE_PY, [], multiplex=bool(self.store.settings.get("sshMultiplex")),
                              timeout=20) or {"admin": False}
+
+    claude_shared = None      # web: the gate's SharedClaudeLogin (one admin's setup-token for users without a login)
+
+    def chat_auth(self, conf):
+        """Token getter for a chat on `conf`, or None: web only, and only the server this workspace signed into."""
+        sh = self.claude_shared
+        if not (self.web and sh) or (conf.user, conf.host, str(conf.port)) != (self.conf.user, self.conf.host, str(self.conf.port)):
+            return None
+        return sh.token
+
+    def shared_login(self, body=None) -> dict:
+        """GET (body None) → {on, by, at, admin}; POST {token} — admins only; "" removes it. The token is never returned."""
+        if not (self.web and self.claude_shared):
+            return {"web": False}
+        admin = bool((self.admin_usage() or {}).get("admin"))
+        if body is not None:
+            if not admin:
+                raise ApiError(403, "only an admin of this server can set the shared Claude login")
+            tok = body.get("token")
+            tok = tok.strip() if isinstance(tok, str) else None
+            if tok is None or (tok and not SETUP_TOKEN_RE.fullmatch(tok)):
+                raise ApiError(400, "paste the token printed by `claude setup-token` (sk-ant-oat…)")
+            self.claude_shared.set(tok, self.conf.user)
+        return dict(self.claude_shared.info(), admin=admin)
 
     def docker_summary(self, since: int = 0) -> dict:
         with self.lock:
@@ -17609,6 +17689,7 @@ class WebGate:
         self.db = open_db(self.root / "gate.db")
         self.pusher = Pusher(self.root / "vapid.json")
         self.share = ShareHub(self)
+        self.claude_shared = SharedClaudeLogin(self.db)
         self.db.run("CREATE TABLE IF NOT EXISTS web_totp (ws TEXT PRIMARY KEY, secret TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 0, last_step INTEGER NOT NULL DEFAULT 0)")
         for col in ("ua TEXT NOT NULL DEFAULT ''", "created REAL NOT NULL DEFAULT 0"):
             try:
@@ -17780,6 +17861,7 @@ class WebGate:
             return None
         app = App(Store(d / "simab.db"), ServerConf(meta["user"], meta["host"], str(meta["port"]), str(d / "id_ed25519")), web=True)
         app.pusher = self.pusher
+        app.claude_shared = self.claude_shared
         app.share_hook = lambda data, host, check, ws=wsid: self.share.sync(ws, data, host, check)
         app.share_probe = lambda shares, ws=wsid, a=app: self.share.probe(ws, a, shares)
         app.share_live = lambda ws=wsid: self.share.live(ws)
@@ -18494,6 +18576,10 @@ class Handler(BaseHTTPRequestHandler):
             return app.usage.summary()
         if route == ("GET", "admin-usage"):
             return app.admin_usage()
+        if route == ("GET", "shared-login"):
+            return app.shared_login()
+        if route == ("POST", "shared-login"):
+            return app.shared_login(self._body())
         if route == ("GET", "connection"):
             return app.connection()
         if route == ("POST", "connection"):

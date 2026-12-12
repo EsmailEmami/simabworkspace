@@ -37,7 +37,8 @@ class RelayGetsToken(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.home = Path(self.tmp.name)
-        env = mock.patch.dict(os.environ, {"HOME": str(self.home)})
+        self.server_file = self.home / "simab-claude-token"          # stands in for /etc/simab-claude-token
+        env = mock.patch.dict(os.environ, {"HOME": str(self.home), "SIMAB_CLAUDE_TOKEN_FILE": str(self.server_file)})
         env.start()
         self.addCleanup(env.stop)
         os.environ.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
@@ -69,6 +70,16 @@ class RelayGetsToken(unittest.TestCase):
         (self.home / ".claude").mkdir()
         (self.home / ".claude" / ".credentials.json").write_text("{}")
         self.assertEqual(self.answer(TOKEN), "tok=")
+
+    def test_installed_app_uses_the_servers_token_file(self):
+        self.server_file.write_text(TOKEN + "\n")
+        self.assertEqual(self.answer(None), "tok=" + TOKEN)
+
+    def test_own_login_wins_over_the_servers_file(self):
+        self.server_file.write_text(TOKEN)
+        (self.home / ".claude").mkdir()
+        (self.home / ".claude" / ".credentials.json").write_text("{}")
+        self.assertEqual(self.answer(None), "tok=")
 
     def test_no_shared_token_no_extra_line(self):
         self.assertEqual(self.answer(None), "tok=")
@@ -120,11 +131,40 @@ class SharedLoginSetting(unittest.TestCase):
         self.assertFalse(ali.shared_login()["on"])
         self.assertEqual(ali.chat_auth(ali.conf)(), "")
 
-    def test_desktop_app_has_no_shared_login(self):
+    def test_installed_app_sets_it_on_the_server_with_one_sudo_line(self):
         with tempfile.TemporaryDirectory() as t:
             app = sw.App(sw.Store(Path(t) / "simab.db"), sw.ServerConf("esi", "127.0.0.1", "22", ""))
-            self.assertIsNone(app.chat_auth(app.conf))
-            self.assertEqual(app.shared_login(), {"web": False})
+            self.assertIsNone(app.chat_auth(app.conf))                 # the relay reads the server's file itself
+            calls = []
+
+            def rp(conf, code, args, multiplex=True, timeout=30, stdin=None):
+                calls.append((args, stdin))
+                return {"on": False, "staged": "/home/esi/.config/simabworkspace/claude-token"} if args == ["stage"] else {"on": False}
+            app.admin_usage = lambda: {"admin": True}
+            with mock.patch.object(sw, "remote_python", rp):
+                g = app.shared_login()
+                self.assertEqual((g["server"], g["on"], g["admin"]), (True, False, True))
+                r = app.shared_login({"token": TOKEN})
+                self.assertEqual(calls[-1], (["stage"], TOKEN.encode()))    # over stdin, never the command line
+                self.assertNotIn(TOKEN, r["command"])
+                self.assertIn("sudo install -o root -g root -m 644 /home/esi/.config/simabworkspace/claude-token /etc/simab-claude-token", r["command"])
+                self.assertEqual(app.shared_login({"token": ""})["command"], "sudo rm -f /etc/simab-claude-token")
+                with self.assertRaises(sw.ApiError):
+                    app.shared_login({"token": "nope"})
+                app.admin_usage = lambda: {"admin": False}
+                with self.assertRaises(sw.ApiError) as e:
+                    app.shared_login({"token": TOKEN})
+                self.assertEqual(e.exception.status, 403)
+
+    def test_staging_script_writes_a_private_file(self):
+        with tempfile.TemporaryDirectory() as t, mock.patch.dict(os.environ, {"HOME": t}):
+            import json
+            import subprocess
+            out = subprocess.run([sys.executable, "-c", sw.STDIN_PRELUDE + sw.SERVER_TOKEN_PY, "stage"],
+                                 input=b"%d\n" % len(TOKEN) + TOKEN.encode(), capture_output=True, check=True).stdout
+            st = json.loads(out)["staged"]
+            self.assertEqual(Path(st).read_text(), TOKEN)
+            self.assertEqual(os.stat(st).st_mode & 0o777, 0o600)
 
 
 class SharedLoginBoxInDialog(unittest.TestCase):

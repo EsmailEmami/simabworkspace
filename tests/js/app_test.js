@@ -817,6 +817,18 @@ const tests = {
     assert.ok(!q('.btn', modal).some((b) => b.textContent === 'Save'));
     q('.icon-btn', modal)[0].click();
     delete global.sharedLogin;
+    // installed app: Save gives the one sudo line to run on the server
+    document.body.querySelector('#btn-usage').click();
+    for (let i = 0; i < 6; i++) await settle();
+    modal = q('.modal').pop();
+    q('input', modal).find((i) => i.getAttribute('type') === 'password').value = 'sk-ant-oat01-xyz';
+    global.sharedLogin = { server: true, by: '', command: 'sudo install -o root -g root -m 644 /h/t /etc/simab-claude-token && rm -f /h/t' };
+    q('.btn', modal).find((b) => b.textContent === 'Save').click();
+    for (let i = 0; i < 4; i++) await settle();
+    assert.match(modal.textContent, /Run once on the server to finish:sudo install .*\/etc\/simab-claude-token/);
+    assert.ok(q('.btn', modal).some((b) => b.textContent === 'Copy'));
+    q('.icon-btn', modal)[0].click();
+    delete global.sharedLogin;
     global.sharedLoginErr = 'boom';                   // an error is shown, never swallowed
     document.body.querySelector('#btn-usage').click();
     for (let i = 0; i < 6; i++) await settle();

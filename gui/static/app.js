@@ -6028,8 +6028,14 @@
     box.textContent = '';
     box.append(h('div', { class: 'sec' }, 'Shared Claude login'),
       h('div', { class: 'muted', style: 'font-size:11.5px;margin-bottom:6px' }, r.on
-        ? 'On — set by ' + r.by + '. Chats of users without their own Claude login use it.'
+        ? 'On — set ' + (r.by ? 'by ' + r.by : 'on the server') + '. New chats of users without their own Claude login use it.'
         : 'Off — every user signs in to Claude on their own.'));
+    if (r.command) {                                  // installed app: one sudo line on the server finishes it
+      box.append(h('div', { class: 'muted', style: 'font-size:11.5px' }, 'Run once on the server to finish:'),
+        h('div', { class: 'mono', style: 'user-select:all;word-break:break-all;margin:4px 0 8px' }, r.command),
+        h('button', { class: 'btn', onclick: function () { copyText(r.command); } }, 'Copy'));
+      return;
+    }
     if (!r.admin) {
       box.append(h('div', { class: 'muted', style: 'font-size:11.5px' },
         'Only a server admin can set it. Make yourself one with Admin usage → Install (sudo python3 admin_usage.py install --admins <you>), then reopen this window.'));
@@ -6037,7 +6043,7 @@
     }
     var inp = h('input', { class: 'inp', type: 'password', placeholder: 'token from: claude setup-token', autocomplete: 'off' });
     function save(tok) {
-      api('POST', 'shared-login', { token: tok }).then(function (d) { sharedLoginBox(box, d); toast(d.on ? 'Shared login saved' : 'Shared login removed', 'ok'); })
+      api('POST', 'shared-login', { token: tok }).then(function (d) { sharedLoginBox(box, d); if (!d.command) toast(d.on ? 'Shared login saved' : 'Shared login removed', 'ok'); })
         .catch(function (e) { toast((e && e.message) || 'Could not save', 'warn'); });
     }
     box.append(inp, h('div', { style: 'display:flex;gap:6px;margin-top:6px' },

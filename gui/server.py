@@ -59,7 +59,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.93.3"
+VERSION = "1.94.0"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -2361,6 +2361,12 @@ else:
         write("conv", conv)
     own = os.path.exists(os.path.expanduser("~/.claude/.credentials.json")) or \
         any(os.environ.get(n) for n in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"))   # their own login wins
+    if not TOKEN and not own:            # the server's shared login (an admin put it there with sudo): installed app + web
+        try:
+            with open(os.environ.get("SIMAB_CLAUDE_TOKEN_FILE") or "/etc/simab-claude-token") as f:
+                TOKEN = f.read(500).strip()
+        except OSError:
+            TOKEN = ""
     dm = subprocess.Popen([sys.executable, "-c", os.environ["SW_RELAY"], "daemon", key, sys.argv[4]],
                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                           start_new_session=True, close_fds=True,
@@ -12102,6 +12108,20 @@ class Usage:
 
 # ---- every user's Claude use, for the server's admins (gui/admin_usage.py collects it as root)
 SETUP_TOKEN_RE = re.compile(r"sk-ant-oat\d{2}-[A-Za-z0-9_-]{20,400}")
+SERVER_TOKEN_FILE = "/etc/simab-claude-token"    # the server's shared login: every chat relay reads it (CHAT_RELAY_PY)
+# installed app: is it set; "stage" puts the token (stdin) in the admin's own 0600 file for one sudo install
+SERVER_TOKEN_PY = r'''
+import json, os, sys
+st = os.path.join(os.path.expanduser("~"), ".config", "simabworkspace", "claude-token")
+out = {"on": os.path.exists("/etc/simab-claude-token")}
+if sys.argv[1:] == ["stage"]:
+    os.makedirs(os.path.dirname(st), mode=0o700, exist_ok=True)
+    fd = os.open(st, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.write(fd, sys.stdin.read().strip().encode())
+    os.close(fd)
+    out["staged"] = st
+print(json.dumps(out))
+'''
 
 
 class SharedClaudeLogin:
@@ -15402,7 +15422,7 @@ class App:
     def shared_login(self, body=None) -> dict:
         """GET (body None) → {on, by, at, admin}; POST {token} — admins only; "" removes it. The token is never returned."""
         if not (self.web and self.claude_shared):
-            return {"web": False}
+            return self.server_login(body)
         admin = bool((self.admin_usage() or {}).get("admin"))
         if body is not None:
             if not admin:
@@ -15413,6 +15433,31 @@ class App:
                 raise ApiError(400, "paste the token printed by `claude setup-token` (sk-ant-oat…)")
             self.claude_shared.set(tok, self.conf.user)
         return dict(self.claude_shared.info(), admin=admin)
+
+    def server_login(self, body=None) -> dict:
+        """Installed app: the shared login lives on the server (SERVER_TOKEN_FILE, root's). Saving stages the
+        token in the admin's own 0600 file and returns the one sudo line that moves it there (no password here)."""
+        if not self.conf.configured:
+            return {"web": False}
+        mx = bool(self.store.settings.get("sshMultiplex"))
+        admin = bool((self.admin_usage() or {}).get("admin"))
+        if body is None:
+            r = remote_python(self.conf, SERVER_TOKEN_PY, [], multiplex=mx, timeout=20) or {}
+            return {"server": True, "on": bool(r.get("on")), "by": "", "admin": admin}
+        if not admin:
+            raise ApiError(403, "only an admin of this server can set the shared Claude login")
+        tok = body.get("token")
+        tok = tok.strip() if isinstance(tok, str) else None
+        if tok is None or (tok and not SETUP_TOKEN_RE.fullmatch(tok)):
+            raise ApiError(400, "paste the token printed by `claude setup-token` (sk-ant-oat…)")
+        if not tok:
+            return {"server": True, "on": True, "by": "", "admin": True, "command": "sudo rm -f " + SERVER_TOKEN_FILE}
+        r = remote_python(self.conf, SERVER_TOKEN_PY, ["stage"], multiplex=mx, timeout=20, stdin=tok.encode()) or {}
+        st = r.get("staged")
+        if not isinstance(st, str) or not st.startswith("/"):
+            raise ApiError(502, "could not write the token on the server")
+        return {"server": True, "on": bool(r.get("on")), "by": "", "admin": True,
+                "command": f"sudo install -o root -g root -m 644 {shlex.quote(st)} {SERVER_TOKEN_FILE} && rm -f {shlex.quote(st)}"}
 
     def docker_summary(self, since: int = 0) -> dict:
         with self.lock:

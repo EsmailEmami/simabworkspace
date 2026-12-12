@@ -2202,13 +2202,14 @@
     if (!text && !this.attachments.length) return;
     if (this.gone) { toast('This conversation has ended — start a new one', 'warn'); return; }
     if (this.conn !== 'online') { toast('No connection yet — your message stays here; send it when it is back', 'warn'); return; }
-    // English chat: a Persian prompt is translated first and goes to Claude (and shows) in English
+    // English chat: a Persian prompt is first translated into the box; the user checks it and sends it
     var TR = window.SWTranslate;
     if (text && this.english && !this.trBusy && TR && TR.ready() && TR.hasFa(text)) {
       var me = this;
       this.trBusy = true; this.enBtn.classList.add('busy'); this.ta.readOnly = true;
       TR.toEn(text).then(function (en) {
-        me.ta.readOnly = false; me.ta.value = en; me.submit();
+        me.ta.readOnly = false; me.ta.value = en; me.autosize(); me._updateActionBtn(); me.ta.focus();
+        toast('Translated — check it, then send', 'ok');
       }, function (e) { toast('Translate failed: ' + e.message + ' — your text stays here', 'warn'); })
         .then(function () { me.trBusy = false; me.ta.readOnly = false; me.enBtn.classList.remove('busy'); });
       return;

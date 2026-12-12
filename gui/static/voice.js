@@ -790,13 +790,36 @@
   // ------------------------------------------------------------------ cloud voice (Settings → Translate)
   // The active provider's voice model instead of the browser's dictation: the mic is recorded in
   // pieces of CLOUD_MS (each a whole file), every piece is sent as it ends, the texts join in order.
-  var CLOUD_MS = 5000;
+  var CLOUD_MS = 5000, CLOUD_STOP_MS = 15000;
+  // a recorded piece (webm/opus) → 16 kHz mono WAV, which every voice model reads; the original when that fails
+  function toWav(blob) {
+    var AC = root.AudioContext || root.webkitAudioContext;
+    if (!AC || !blob.arrayBuffer) return Promise.resolve(blob);
+    var ac = new AC();
+    return blob.arrayBuffer().then(function (buf) { return ac.decodeAudioData(buf); }).then(function (a) {
+      var rate = 16000, n = Math.floor(a.duration * rate), ch = a.numberOfChannels, src = [], c, i;
+      for (c = 0; c < ch; c++) src.push(a.getChannelData(c));
+      var out = new DataView(new ArrayBuffer(44 + n * 2)), step = a.sampleRate / rate;
+      var str = function (o, t) { for (var k = 0; k < t.length; k++) out.setUint8(o + k, t.charCodeAt(k)); };
+      str(0, 'RIFF'); out.setUint32(4, 36 + n * 2, true); str(8, 'WAVEfmt '); out.setUint32(16, 16, true);
+      out.setUint16(20, 1, true); out.setUint16(22, 1, true); out.setUint32(24, rate, true); out.setUint32(28, rate * 2, true);
+      out.setUint16(32, 2, true); out.setUint16(34, 16, true); str(36, 'data'); out.setUint32(40, n * 2, true);
+      for (i = 0; i < n; i++) {
+        var j = Math.min(src[0].length - 1, Math.floor(i * step)), v = 0;
+        for (c = 0; c < ch; c++) v += src[c][j];
+        v = Math.max(-1, Math.min(1, v / ch));
+        out.setInt16(44 + i * 2, v < 0 ? v * 0x8000 : v * 0x7fff, true);
+      }
+      return new Blob([out.buffer], { type: 'audio/wav' });
+    }).catch(function () { return blob; }).then(function (b) { try { ac.close(); } catch (e) { /* closed */ } return b; });
+  }
   function Cloud(env) {
     env = env || {};
     this.env = {
       media: env.media || function () { return root.navigator && root.navigator.mediaDevices; },
       Recorder: env.Recorder || function () { return root.MediaRecorder; },
       post: env.post || function (blob, lang) { return root.SW.voicePost(blob, lang); },
+      toWav: env.toWav || toWav,
       setTimeout: env.setTimeout || function (f, ms) { return setTimeout(f, ms); },
       clearTimeout: env.clearTimeout || function (t) { clearTimeout(t); }
     };
@@ -809,7 +832,7 @@
     if (this.stream) this._finish(errorOf('aborted'));
     var self = this, stream = this.stream = new Stream(), gen = ++this.gen;
     this.lang = /^en/i.test((opts && opts.lang) || '') ? 'en' : 'fa';
-    this.parts = []; this.wanted = true; this.mic = null;
+    this.parts = []; this.wanted = true; this.mic = null; this.recOpen = false;
     if (!this.isSupported()) { this._finish(errorOf('unsupported')); return stream; }
     this.env.media().getUserMedia({ audio: true }).then(function (mic) {
       if (gen !== self.gen) { mic.getTracks().forEach(function (t) { t.stop(); }); return; }
@@ -826,17 +849,20 @@
     rec.ondataavailable = function (e) { if (e.data && e.data.size) chunks.push(e.data); };
     rec.onstop = function () {
       if (gen !== self.gen) return;
+      self.recOpen = false;
       var blob = chunks.length ? new Blob(chunks, { type: chunks[0].type || rec.mimeType || 'audio/webm' }) : null;
       if (blob && blob.size > 1500) self._send(blob);
       if (self.wanted) self._piece(); else self._maybeEnd();
     };
     rec.start();
+    this.recOpen = true;     // until onstop gives the piece (state turns 'inactive' before that)
     this.cut = this.env.setTimeout(function () { if (gen === self.gen && rec.state !== 'inactive') rec.stop(); }, CLOUD_MS);
   };
   CP._send = function (blob) {
     var self = this, gen = this.gen, part = { text: null };
     this.parts.push(part);
-    this.env.post(blob, this.lang).then(function (t) { part.text = t || ''; }, function (e) {
+    var lang = this.lang, post = this.env.post;
+    this.env.toWav(blob).then(function (w) { return post(w, lang); }).then(function (t) { part.text = t || ''; }, function (e) {
       part.text = '';
       if (gen === self.gen && self.stream) self.stream.next(self._snapshot({ error: { code: 'network', message: 'Voice: ' + ((e && e.message) || 'failed'), fatal: false } }));
     }).then(function () { if (gen === self.gen) { self._emit(); self._maybeEnd(); } });
@@ -845,23 +871,29 @@
   CP._snapshot = function (extra) {
     var fin = '', i = 0;
     for (; i < this.parts.length && this.parts[i].text !== null; i++) fin = join(fin, this.parts[i].text);
-    var s = { final: fin, interim: i < this.parts.length || this.wanted ? '…' : '' };
+    var s = { final: fin, interim: '' };
     if (extra && extra.error) s.error = extra.error;
     if (extra && extra.ended) s.ended = true;
     return s;
   };
   CP._emit = function () { if (this.stream) this.stream.next(this._snapshot()); };
   CP._maybeEnd = function () {
-    if (this.wanted || (this.rec && this.rec.state !== 'inactive')) return;
+    if (this.wanted || this.recOpen) return;
     if (this.parts.some(function (p) { return p.text === null; })) return;
     this._finish();
   };
+  // the last piece is still sent; a second stop (or CLOUD_STOP_MS) ends without waiting for it
   CP.stop = function () {
     if (!this.stream) return;
+    if (!this.wanted) { this._finish(); return; }
+    var self = this, gen = this.gen;
     this.wanted = false;
     this.env.clearTimeout(this.cut);
+    this.cut = this.env.setTimeout(function () { if (gen === self.gen) self._finish(); }, CLOUD_STOP_MS);
+    var rec = this.rec;
+    if (rec && rec.state !== 'inactive') { try { rec.stop(); } catch (e) { /* gone */ } }
     if (this.mic) this.mic.getTracks().forEach(function (t) { t.stop(); });
-    if (this.rec && this.rec.state !== 'inactive') this.rec.stop(); else this._maybeEnd();
+    this._maybeEnd();
   };
   CP.abort = function () { if (this.stream) { this.parts = []; this._finish(); } };
   CP._finish = function (err) {

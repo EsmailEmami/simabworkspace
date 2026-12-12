@@ -56,7 +56,7 @@ const tests = {
     assert.deepStrictEqual(t.map(r => r.x.sessionId + ':' + r.depth + ':' + r.kids),
       ['P:0:2', 'c1:1:1', 'g:2:0', 'c2:1:0', 'lone:0:0', 'loopA:0:1', 'loopB:1:1']);
   },
-  async 'EN chat: a Persian prompt goes to Claude in English; a failed translation keeps the text'() {
+  async 'EN chat: a Persian prompt is translated into the box, sent after a check; a failed translation keeps the text'() {
     const { tab, feed, ws } = newTab();
     const sent = [];
     ws.readyState = 1; ws.send = (m) => sent.push(JSON.parse(m));
@@ -70,6 +70,9 @@ const tests = {
       tab.submit();
       assert.strictEqual(sent.length, 0, 'waits for the translation');
       await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r));
+      assert.strictEqual(sent.length, 0, 'not sent: the translation waits in the box');
+      assert.strictEqual(tab.ta.value, 'fix the bug');
+      tab.submit();
       assert.deepStrictEqual(sent.map((m) => m.content[0].text), ['fix the bug']);
       assert.strictEqual(tab.ta.value, '');
       ok = false; sent.length = 0;

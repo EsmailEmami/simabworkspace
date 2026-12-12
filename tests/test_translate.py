@@ -34,6 +34,13 @@ class CleanTest(unittest.TestCase):
         self.assertEqual(new["providers"][0]["key"], "sk-1")
         self.assertTrue(new["english"])
 
+    def test_key_pasted_with_header_and_missing_key(self):
+        c = server.clean_translate({"providers": [dict(P, key="Authorization: Bearer sk-9")], "active": "a1"})
+        self.assertEqual(c["providers"][0]["key"], "sk-9")
+        with self.assertRaises(server.ApiError) as e:
+            app(server.clean_translate({"providers": [dict(P, key="")], "active": "a1"})).translate({"texts": ["hi"], "to": "fa"})
+        self.assertIn("API key", e.exception.message)
+
     def test_bad_url_and_unknown_active(self):
         with self.assertRaises(server.ApiError):
             server.clean_translate({"providers": [dict(P, baseUrl="ftp://x")]})
@@ -65,13 +72,14 @@ class TranslateTest(unittest.TestCase):
         self.assertEqual(seen["path"], "/chat/completions")
         self.assertEqual(seen["body"]["model"], "m")
         self.assertFalse(seen["body"]["stream"])
-        self.assertEqual(seen["body"]["messages"][1]["content"], "باگ را درست کن")
+        self.assertEqual(seen["body"]["messages"][1]["content"], "<text>\nباگ را درست کن\n</text>")
+        self.assertIn("do not answer", seen["body"]["messages"][0]["content"])
 
     def test_only_skips_persian_and_keeps_order(self):
         sent = []
 
         def http(p, path, body, ctype, timeout=90):
-            arr = json.loads(json.loads(body)["messages"][1]["content"])
+            arr = json.loads(json.loads(body)["messages"][1]["content"][7:-8])
             sent.append(arr)
             return {"choices": [{"message": {"content": json.dumps(["الف " + x for x in arr], ensure_ascii=False)}}]}
         with mock.patch.object(server, "tr_http", http):
@@ -109,6 +117,37 @@ class VoiceTest(unittest.TestCase):
         for part in (b'name="model"\r\n\r\nv\r\n', b'name="language"\r\n\r\nfa\r\n', b'filename="voice.webm"',
                      b"Content-Type: audio/webm\r\n\r\nAUDIO\r\n"):
             self.assertIn(part, seen["body"])
+
+    def test_chat_fallback_when_no_transcriptions(self):
+        a = app(server.clean_translate({"providers": [dict(P, voiceModel="gemini/x")], "active": "a1"}))
+        paths = []
+
+        def http(p, path, body, ctype, timeout=90):
+            paths.append(path)
+            if path == "/audio/transcriptions":
+                e = server.ApiError(502, "HTTP 400")
+                e.upstream = 400
+                raise e
+            msg = json.loads(body)["messages"][1]["content"][1]["input_audio"]
+            self.assertEqual(msg["format"], "wav")
+            return {"choices": [{"message": {"content": " سلام "}}]}
+        server.TR_VOICE_ROUTE.clear()
+        with mock.patch.object(server, "tr_http", http):
+            self.assertEqual(a.transcribe(b"RIFF", "audio/wav", "fa"), {"text": "سلام"})
+            self.assertEqual(a.transcribe(b"RIFF", "audio/wav", "fa"), {"text": "سلام"})
+        # the second piece goes straight to chat
+        self.assertEqual(paths, ["/audio/transcriptions", "/chat/completions", "/chat/completions"])
+
+    def test_auth_error_is_not_hidden_by_the_fallback(self):
+        a = app(server.clean_translate({"providers": [P], "active": "a1"}))
+
+        def http(p, path, body, ctype, timeout=90):
+            e = server.ApiError(502, "HTTP 401")
+            e.upstream = 401
+            raise e
+        server.TR_VOICE_ROUTE.clear()
+        with mock.patch.object(server, "tr_http", http), self.assertRaises(server.ApiError):
+            a.transcribe(b"RIFF", "audio/wav", "fa")
 
     def test_no_voice_model(self):
         a = app(server.clean_translate({"providers": [dict(P, voiceModel="")], "active": "a1"}))

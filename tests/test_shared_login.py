@@ -127,5 +127,14 @@ class SharedLoginSetting(unittest.TestCase):
             self.assertEqual(app.shared_login(), {"web": False})
 
 
+class SharedLoginBoxInDialog(unittest.TestCase):
+    def test_box_is_added_before_the_dialog_opens(self):
+        """rows pushed after openModal never reach the page (1.93.0/1.93.1 bug)"""
+        js = open(os.path.join(os.path.dirname(__file__), "..", "gui", "static", "app.js"), encoding="utf-8").read()
+        opened = js.index("openModal({ title: 'Claude usage'")
+        self.assertLess(js.index("rows.push(shared)"), opened)
+        self.assertLess(opened, js.index("api('GET', 'shared-login')"))
+
+
 if __name__ == "__main__":
     unittest.main()

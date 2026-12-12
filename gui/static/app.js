@@ -5988,6 +5988,8 @@
 
   function usageDialog() {
     var u = S.usage || {}, w = liveWindows(u), rows = [];
+    var shared = h('div');                            // web: one admin's Claude login for users without their own (top: seen without scrolling)
+    rows.push(shared);                                // before openModal: rows added after it never show
     rows.push(h('div', { class: 'sec' }, 'Claude subscription limits'));
     var keys = Object.keys(w);
     if (!keys.length) rows.push(h('div', { class: 'muted' }, 'Not known yet — shown after Claude answers in a chat here.'));
@@ -6009,15 +6011,16 @@
     if (!(u.days || []).length) rows.push(h('div', { class: 'muted' }, 'Nothing yet.'));
     var adm = h('div');                               // admins only: everyone's use on the server
     rows.push(adm);
-    var shared = h('div');                            // web: one admin's Claude login for users without their own
-    rows.push(shared);                                // before openModal: rows added after it never show
     var md = openModal({ title: 'Claude usage', body: rows, foot: [h('button', { class: 'btn', onclick: function () { md.close(); } }, 'Close')] });
     api('GET', 'admin-usage').then(function (r) {
       if (!r || !r.admin) return;
       adm.append(h('div', { class: 'sec' }, 'Everyone on the server'),
         h('button', { class: 'btn', onclick: function () { md.close(); adminUsageDialog(r); } }, 'Use per user…'));
     }).catch(function () {});
-    api('GET', 'shared-login').then(function (r) { sharedLoginBox(shared, r); }).catch(function () {});
+    api('GET', 'shared-login').then(function (r) { sharedLoginBox(shared, r); }).catch(function (e) {
+      shared.append(h('div', { class: 'sec' }, 'Shared Claude login'),
+        h('div', { class: 'add-err' }, 'Could not load: ' + ((e && e.message) || 'no answer from the app')));
+    });
   }
 
   function sharedLoginBox(box, r) {

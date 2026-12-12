@@ -176,6 +176,8 @@ global.fetch = (url, opts) => {
   else if (url === '/api/tunnels/cheshmeh') { tunnels = body.tunnels.map((t) => Object.assign({ project: 'cheshmeh', state: 'connecting', error: '' }, t, { id: t.id || 'n' + t.remotePort })); res = { tunnels }; }
   else if (url === '/api/usage') res = usage;
   else if (url === '/api/admin-usage') res = adminUsage;
+  else if (url === '/api/shared-login' && global.sharedLoginErr) return Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({ error: global.sharedLoginErr }) });
+  else if (url === '/api/shared-login') res = Object.assign({ on: !!(body && body.token), by: 'esi', at: 1, admin: true }, global.sharedLogin || {});
   else if (url.startsWith('/api/git/cheshmeh/diff')) res = { diff: '@@ -1 +1 @@\n-a\n+b' };
   else if (url === '/api/git/cheshmeh/discard') res = { status: gitStatus };
   else if (url.startsWith('/api/git/cheshmeh/commit')) res = { output: 'ok', status: Object.assign({}, gitStatus, { files: [gitStatus.files[1]], ahead: 1 }) };
@@ -797,6 +799,31 @@ const tests = {
     assert.match(q('.modal').pop().textContent, /curl -fsSLo \/tmp\/admin_usage\.py https:\/\/raw\.githubusercontent\.com\/.*&& sudo python3 \/tmp\/admin_usage\.py install --admins esi/);
     q('.icon-btn', q('.modal').pop())[0].click();
     adminUsage = { admin: false };
+  },
+
+  async 'usage window: an admin sees the shared Claude login form; others see why not'() {
+    document.body.querySelector('#btn-usage').click();
+    for (let i = 0; i < 6; i++) await settle();
+    let modal = q('.modal').pop();
+    assert.match(modal.textContent, /Shared Claude login/);
+    assert.ok(q('input', modal).some((i) => i.getAttribute('type') === 'password'));
+    assert.ok(q('.btn', modal).some((b) => b.textContent === 'Save'));
+    q('.icon-btn', modal)[0].click();
+    global.sharedLogin = { admin: false };
+    document.body.querySelector('#btn-usage').click();
+    for (let i = 0; i < 6; i++) await settle();
+    modal = q('.modal').pop();
+    assert.match(modal.textContent, /Only a server admin can set it/);
+    assert.ok(!q('.btn', modal).some((b) => b.textContent === 'Save'));
+    q('.icon-btn', modal)[0].click();
+    delete global.sharedLogin;
+    global.sharedLoginErr = 'boom';                   // an error is shown, never swallowed
+    document.body.querySelector('#btn-usage').click();
+    for (let i = 0; i < 6; i++) await settle();
+    modal = q('.modal').pop();
+    assert.match(modal.textContent, /Shared Claude login.*Could not load: boom/);
+    q('.icon-btn', modal)[0].click();
+    delete global.sharedLoginErr;
   },
 
   async 'history lists what you did and can continue a chat'() {

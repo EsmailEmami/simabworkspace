@@ -7322,13 +7322,21 @@
 
   function updateDialog() {
     var u = S.update || {};
-    var go = h('button', { class: 'btn primary', onclick: function () {
+    function install(interrupt) {
       go.disabled = true; go.textContent = 'Downloading…';
-      api('POST', 'update').then(function (d) { md.close(); waitForRestart(d.version); })
+      api('POST', 'update', { interruptCodex: interrupt }).then(function (d) {
+        if (d.activeCodex) {
+          go.disabled = false; go.textContent = 'Update now';
+          return confirmDlg('Codex is busy in ' + d.activeCodex + ' chat(s). Restarting can interrupt work and discard queued messages. Cancel to wait for completion.', 'Update anyway', true)
+            .then(function (ok) { if (ok) install(true); });
+        }
+        md.close(); waitForRestart(d.version);
+      })
         .catch(function (e) { go.disabled = false; go.textContent = 'Update now'; fail(e); });
-    } }, 'Update now');
+    }
+    var go = h('button', { class: 'btn primary', onclick: function () { install(false); } }, 'Update now');
     var md = openModal({ title: 'Update to ' + u.latest, body: [
-      h('div', { class: 'muted', style: 'font-size:12.5px;margin-bottom:10px' }, 'You have ' + u.current + '. The update downloads and installs here, then the app restarts and this window reloads. Open terminals and chats restart too — reopen them with “Reopen last session”; Claude conversations continue where they were.'),
+      h('div', { class: 'muted', style: 'font-size:12.5px;margin-bottom:10px' }, 'You have ' + u.current + '. The update downloads and installs here, then the app restarts and this window reloads. Open terminals restart. Saved chats reopen after the update. Finish active work first.'),
       h('pre', { class: 'tool-pre', style: 'max-height:300px' }, (u.notes || '').replace(/```/g, '').trim() || '—'),
       u.url ? h('a', { href: u.url, target: '_blank', style: 'font-size:12px;color:var(--accent)' }, 'Release page') : null],
       foot: [h('button', { class: 'btn', onclick: function () { md.close(); } }, 'Later'), go] });

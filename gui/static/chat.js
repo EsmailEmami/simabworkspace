@@ -676,7 +676,8 @@
     var self = this, sp = this.info.spec || {};
     var conv = this.sessionId || sp.resume;
     function ended() { self.gone = true; self.conn = 'gone'; self.renderStatus(); self.system('This conversation is no longer running. Use “history” to continue it.', 'err'); }
-    if (!conv || sp.watch || this.closed) { ended(); return; }
+    var emptyCodex = this.codex && !conv && !this.busy && !this.msgs.querySelector('.umsg') && !this.msgs.querySelector('.amsg');
+    if ((!conv && !emptyCodex) || sp.watch || this.closed) { ended(); return; }
     var spec = { kind: 'chat', project: sp.project || '', resume: conv, title: this.info.title };
     if (sp.agent) { spec.agent = sp.agent; spec.agentName = sp.agentName; spec.dev = sp.dev; }
     if (sp.relay) spec.relay = sp.relay;
@@ -926,8 +927,8 @@
     if (this.autoSend && !this.replaying) this.sendQueued();  // leave the request as an unsent draft
     var self = this, server = this.agent === 'codex-server', linked = !server && SW.S.web;
     var where = server ? 'Server' : linked ? 'Connected computer' : 'This computer';
-    var install = state === 'install', login = state === 'login';
-    var title = install ? 'Install Codex CLI' : login ? 'Sign in to Codex' : 'Codex could not connect';
+    var install = state === 'install', login = state === 'login', missing = state === 'missing' || /no rollout found/i.test(detail || '');
+    var title = missing ? 'Saved chat not found' : install ? 'Install Codex CLI' : login ? 'Sign in to Codex' : 'Codex could not connect';
     var command = server ? 'codex login --device-auth' : 'codex login';
     function line(cmd) {
       return h('div', { class: 'setup-cmd' }, h('code', { dir: 'ltr' }, cmd),
@@ -940,13 +941,13 @@
       if (linked) return toast('Open a terminal directly on the connected computer.', 'warn');
       SW.openSession({ kind: 'shell', where: server ? 'server' : 'local', project: self.info.spec.project || undefined });
     }
-    var retry = h('button', { class: 'btn sm primary', onclick: function () {
+    var retry = h('button', { class: missing ? 'btn sm' : 'btn sm primary', onclick: function () {
       retry.disabled = true;
       self.restart();
     } }, login || install ? 'Check again' : 'Retry');
     this.setupCard = this.add(h('section', { class: 'codex-setup', role: 'alert' },
       h('div', { class: 'setup-heading' }, h('strong', null, title), h('span', null, where)),
-      login || install ? [
+      missing ? h('p', null, 'Codex has no saved conversation for this tab on this machine. Empty tabs may have no history. Open a saved chat or start fresh in this tab.') : login || install ? [
         install ? h('p', null, 'Install the CLI with npm in the ' + where.toLowerCase() + ' terminal.') : null,
         install ? line('npm install -g @openai/codex') : null,
         h('p', null, server ? 'Run this in the server terminal with the same user as this project.' :
@@ -956,9 +957,11 @@
           'Finish signing in with ChatGPT in your browser. Return here and select Check again.'),
         server ? h('small', null, 'Enable device code login in ChatGPT Settings → Security or ask your workspace admin. Keep the code private.') : null
       ] : h('p', { dir: 'auto' }, detail || 'Check the connection and try again.'),
-      (login || install) && detail ? h('details', null, h('summary', null, 'Technical details'), h('code', { dir: 'auto' }, detail)) : null,
+      (login || install || missing) && detail ? h('details', null, h('summary', null, 'Technical details'), h('code', { dir: 'auto' }, detail)) : null,
       h('div', { class: 'setup-actions' },
-        linked ? null : h('button', { class: 'btn sm', onclick: terminal }, server ? 'Server terminal' : 'Local terminal'), retry)));
+        missing ? h('button', { class: 'btn sm primary', onclick: function () { self.historyMenu(); } }, 'Past conversations') : null,
+        missing ? h('button', { class: 'btn sm', onclick: function () { self.newChat(); } }, 'New chat') : null,
+        linked || missing ? null : h('button', { class: 'btn sm', onclick: terminal }, server ? 'Server terminal' : 'Local terminal'), retry)));
   };
 
   P.reset = function () {

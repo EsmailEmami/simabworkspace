@@ -106,6 +106,19 @@ const tests = {
     assert.strictEqual(byClass(run, 'tool-card').length, 2);
     assert.match(run.textContent, /1 read · 1 command/);
   },
+  'Missing Codex history offers recovery and keeps the draft'() {
+    const tab = new ChatTab({ id: 'missing', title: 'Codex', spec: { kind: 'chat', agent: 'codex', resume: 'old' }, alive: true });
+    tab.ta.value = 'draft';
+    tab.onEvent({ type: '_codex_setup', issue: 'connection', text: 'no rollout found for thread id' });
+    assert.match(tab.setupCard.textContent, /Saved chat not found/);
+    let history = 0, fresh = 0;
+    tab.historyMenu = () => history++;
+    tab.newChat = () => fresh++;
+    const buttons = byClass(tab.setupCard, 'btn');
+    buttons.find(b => b.textContent === 'Past conversations').click();
+    buttons.find(b => b.textContent === 'New chat').click();
+    assert.deepStrictEqual([history, fresh, tab.ta.value], [1, 1, 'draft']);
+  },
   'Codex setup: blocks send, preserves drafts, opens the right terminal and retries once'() {
     const open = SW.openSession;
     try {

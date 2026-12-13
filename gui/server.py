@@ -59,7 +59,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.99.11"
+VERSION = "1.99.12"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -4539,6 +4539,11 @@ class ChatSession:
 
     def _handle_event(self, ev: dict):
         t = ev.get("type")
+        # Codex allocates an ID on thread/start but has no saved rollout until a turn.
+        # Keep the transient ID out of persisted tabs, relay and browser reconnects.
+        if (self.agent in ("codex", "codex-server") and not self.session_id
+                and t == "system" and ev.get("subtype") == "init"):
+            ev = dict(ev, session_id="")
         sid = ev.get("session_id")
         if isinstance(sid, str) and sid and (AGENT_SID_RE.fullmatch(sid) if self.agent else UUID_RE.fullmatch(sid)) and sid != self.session_id:
             self.session_id = sid
@@ -15376,7 +15381,12 @@ class App:
         return {"current": VERSION, "latest": latest, "available": bool(latest) and version_tuple(latest) > version_tuple(VERSION) and bool(d.get("installer")),
                 "notes": d.get("notes", ""), "url": d.get("url", ""), "error": cache.get("error", "")}
 
-    def install_update(self) -> dict:
+    def install_update(self, interrupt_codex=False) -> dict:
+        if not interrupt_codex:
+            active = sum(1 for s in list(self.sessions.values()) if isinstance(s, ChatSession)
+                         and s.agent in ("codex", "codex-server") and s.alive and (s.busy or s.pending))
+            if active:
+                return {"activeCodex": active}
         info = self.check_update(force=True)
         if not info["available"]:
             raise ApiError(400, "no newer version" + (f" ({info['error']})" if info["error"] else ""))
@@ -19304,7 +19314,7 @@ class Handler(BaseHTTPRequestHandler):
         if route == ("GET", "update"):
             return app.check_update(force=query.get("force") == ["1"])
         if route == ("POST", "update"):
-            return app.install_update()
+            return app.install_update(interrupt_codex=self._body().get("interruptCodex") is True)
         if route == ("GET", "prereqs"):
             return app.prereqs()
         if route == ("POST", "prereqs") and len(parts) == 2:

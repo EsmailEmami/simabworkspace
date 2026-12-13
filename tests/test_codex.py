@@ -84,6 +84,42 @@ for line in sys.stdin:
             "request_id": "retry", "subtype": "success", "response": {"models": []}}})
         self.assertNotIn("codexIssue", session.state())
 
+    def test_empty_codex_tab_has_no_resume_until_user_message(self):
+        for agent in ("codex", "codex-server"):
+            tab = sw.ChatSession("test", {"agent": agent, "title": "Codex", "spec": {"kind": "chat"}})
+            sid = "11111111-2222-3333-4444-555555555555"
+            tab._handle_event({"type": "system", "subtype": "init", "session_id": sid})
+            self.assertFalse(tab.state()["sessionId"])
+            self.assertNotIn("resume", tab.spec)
+            self.assertFalse(tab.events[-1]["session_id"])
+            app = Mock(sessions={"test": tab}, LIVE_KINDS=sw.App.LIVE_KINDS, _live_saved=False)
+            sw.App._save_live(app)
+            self.assertEqual(app.store.db.put.call_args.args[1]["tabs"], [])
+            tab.busy = True
+            tab._handle_event({"type": "user", "isReplay": True, "session_id": sid})
+            self.assertEqual(tab.spec["resume"], sid)
+            self.assertEqual(tab.state()["sessionId"], sid)
+            app._live_saved = False
+            sw.App._save_live(app)
+            self.assertEqual(app.store.db.put.call_args.args[1]["tabs"][0]["spec"]["resume"], sid)
+
+    def test_update_warns_before_interrupting_codex(self):
+        tab = sw.ChatSession("id", {"agent": "codex", "title": "Codex", "spec": {"kind": "chat"}})
+        tab.proc = Mock()
+        tab.busy = True
+        app = Mock(sessions={"id": tab})
+        self.assertEqual(sw.App.install_update(app), {"activeCodex": 1})
+        app.check_update.assert_not_called()
+
+    def test_missing_history_never_silently_replaces_a_conversation(self):
+        b = self.b
+        b.resume = "existing"
+        b.call = Mock(side_effect=[{}, {"account": {}}, {}, bridge.AgentError(1, "no rollout found for thread id")])
+        b.setup()
+        self.assertEqual(b.setup_issue, "missing")
+        self.assertEqual(b.call.call_args.args[0], "thread/resume")
+        self.assertEqual(b.resume, "existing")
+
     def test_missing_codex_is_a_setup_error(self):
         with patch.object(bridge.CodexBridge, "start", side_effect=FileNotFoundError("missing")):
             self.assertEqual(bridge.main(["--name", "Codex", "--", "codex", "app-server"]), 127)

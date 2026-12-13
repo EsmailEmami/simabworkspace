@@ -675,7 +675,9 @@ class CodexBridge(Bridge):
             login_error = any(word in str(e).lower() for word in ("unauthorized", "401", "not logged in", "authentication required", "token expired"))
             self.setup_issue = "login" if login_error else getattr(self, "setup_issue", "connection")
             self.ready_error = "Codex: " + str(e)
-            if self.resume:
+            if self.resume and not login_error and "no rollout found" in str(e).lower():
+                self.setup_issue = "missing"
+            elif self.resume and not login_error:
                 self.ready_error += " Check that this thread belongs to the selected machine."
         finally:
             self.ready.set()

@@ -733,6 +733,39 @@
     });
   }
   function serverReady() { return !!(S.server && S.server.configured); }
+  // Inline paths keep menu icons sharp at every scale and available offline.
+  var iconPaths = {
+    codex: 'M8 3h8l6 9-6 9H8l-6-9z M8 9l3 3-3 3m5 0h3',
+    claude: 'M12 2v20M2 12h20M5 5l14 14M5 19L19 5M8 3l8 18M3 16l18-8',
+    chat: 'M4 4h16v13H9l-5 4z M8 9h8m-8 4h5',
+    terminal: 'M3 4h18v16H3z M7 9l3 3-3 3m6 0h4',
+    files: 'M2 6h8l2 2h10v12H2z M2 10h20',
+    code: 'M7 7l-5 5 5 5m10-10 5 5-5 5M14 4l-4 16',
+    copy: 'M8 8h12v13H8z M15 5V3H4v13h1',
+    git: 'M6 8v8m0-8a3 3 0 1 1 0-6 3 3 0 1 1 0 6m0 14a3 3 0 1 1 0-6 3 3 0 1 1 0 6m12-11a3 3 0 1 1 0-6 3 3 0 1 1 0 6m0 0q0 6-9 7',
+    tasks: 'M3 6l2 2 4-5M3 16l2 2 4-5M12 7h9m-9 10h9',
+    sync: 'M3 10a9 9 0 0 1 16-4l2 3m0-6v6h-6M21 14a9 9 0 0 1-16 4l-2-3m0 6v-6h6',
+    history: 'M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v6l4 2',
+    network: 'M9 2h6v6H9zM2 16h6v6H2zm14 0h6v6h-6zM12 8v4m-7 4v-4h14v4',
+    box: 'M12 2l9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10',
+    settings: 'M3 7h5m5 0h8M3 17h10m5 0h3M8 5h5v4H8zm5 10h5v4h-5z',
+    edit: 'M4 15L16 3l5 5-12 12-6 1zM13 6l5 5',
+    remove: 'M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7',
+    star: 'M12 2l3 7 7 1-5 5 1 7-6-4-6 4 1-7-5-5 7-1z'
+  };
+  function actionIcon(name) {
+    var path = iconPaths[name] || iconPaths.chat;
+    var svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="' + path + '"/></svg>';
+    return h('i', { class: 'action-icon ai-' + name, 'aria-hidden': 'true',
+      style: '--glyph:url("data:image/svg+xml,' + encodeURIComponent(svg) + '")' });
+  }
+  function providerIcon(name) {
+    if (/opencode/i.test(name)) return 'code';
+    if (/gemini/i.test(name)) return 'star';
+    if (/qwen/i.test(name)) return 'box';
+    return /codex/i.test(name) ? 'codex' : /claude/i.test(name) ? 'claude' : 'chat';
+  }
+
   function kindMark(spec) {
     if (spec.kind === 'chat' || spec.kind === 'claude') return ['✳', 'claude'];
     if (spec.kind === 'run') return ['▶', 'run'];
@@ -850,30 +883,49 @@
 
   function showMenu(x, y, items, opts) {
     closeMenu();
-    var el = h('div', { class: 'menu' });
+    var grouped = opts && opts.grouped, picker = opts && opts.picker;
+    var el = h('div', { class: 'menu' + (grouped ? ' project-actions' : picker ? ' chat-picker' : '') });
+    var section = el;
     var last = null;
     var star = opts && opts.star, orig = items;
     var top = star ? starSort(star, items.filter(function (it) { return starrable(it) && isStarred(starKey(star, it)); })) : [];
     if (top.length) items = [{ header: 'Starred' }].concat(top, ['-'], items.filter(function (it) { return top.indexOf(it) < 0; }));
     items.forEach(function (it) {
       if (!it) return;
+      if (it === '-' && grouped) return;
       if (it === '-') { if (last && last !== '-') el.append(h('hr')); last = '-'; return; }
       last = it;
+      if (it.header && grouped) {
+        var summary = h('summary', { class: 'mh' }, actionIcon(it.icon || 'star'), it.header);
+        section = h('details', { class: 'action-section', open: !el.children.length }, summary);
+        section.addEventListener('toggle', function () {
+          if (this.open && menuEl === el) position();
+        });
+        el.append(section);
+        return;
+      }
       if (it.header) { el.append(h('div', { class: 'mh' }, it.header)); return; }
       var onTop = top.indexOf(it) >= 0;                // in the Starred block (moved there, not repeated below)
       var b = h('button', { disabled: !!it.disabled, class: onTop ? 'starred' : null, 'data-star': onTop ? starKey(star, it) : null,
           onclick: function () { if (justDragged()) return; closeMenu(); it.action(); } },
         onTop && top.length > 1 ? h('span', { class: 'grip', title: 'Drag to reorder' }) : null,
+        grouped || picker ? actionIcon(it.icon || providerIcon(it.label)) : null,
         it.label, it.k || (star && starrable(it)) ? h('span', { class: 'k' }, it.k || '') : null,
         star && starrable(it) ? starBtn(starKey(star, it), function () { showMenu(x, y, orig, opts); }) : null);
-      if (onTop && top.length > 1) dragStar(b, el, function (keys) { setStarOrder(keys); showMenu(x, y, orig, opts); });
-      el.append(b);
+      if (onTop && top.length > 1) dragStar(b, section, function (keys) { setStarOrder(keys); showMenu(x, y, orig, opts); });
+      section.append(b);
+    });
+    if (grouped) Array.from(el.children).forEach(function (group) {
+      if (group.children.length === 1) group.remove();
     });
     if (el.lastChild && el.lastChild.tagName === 'HR') el.lastChild.remove();
     $('#menu-root').append(el);
-    var r = el.getBoundingClientRect();
-    el.style.left = Math.max(4, Math.min(x, window.innerWidth - r.width - 4)) + 'px';
-    el.style.top = Math.max(4, Math.min(y, window.innerHeight - r.height - 4)) + 'px';
+    function position() {
+      var r = el.getBoundingClientRect();
+      el.style.left = Math.max(4, Math.min(x, window.innerWidth - r.width - 4)) + 'px';
+      el.style.top = Math.max(4, Math.min(y, window.innerHeight - r.height - 4)) + 'px';
+    }
+    position();
     menuEl = el;
   }
   function menuAt(btn, items, opts) { var r = btn.getBoundingClientRect(); showMenu(r.left, r.bottom + 4, items, opts); }
@@ -951,7 +1003,9 @@
     var mk = kindMark(tab.info.spec);
     tab.ttlEl = h('span', { class: 'ttl' }, tab.info.title);
     tab.el = h('div', { class: 'tab', draggable: true },
-      h('span', { class: 'k ' + mk[1] }, mk[0]), tab.ttlEl, h('i', { class: 'mark' }),
+      tab.info.spec.kind === 'chat' ? h('span', { class: 'k claude provider-mark',
+        title: (tab.info.spec.agentName || tab.info.spec.agent || 'Claude') + ' · ' + (tab.info.spec.agent && tab.info.spec.agent !== 'codex-server' ? 'Computer' : 'Server') },
+        actionIcon(providerIcon(tab.info.spec.agent || 'claude'))) : h('span', { class: 'k ' + mk[1] }, mk[0]), tab.ttlEl, h('i', { class: 'mark' }),
       h('button', { class: 'x', title: 'Close (Alt+W)', onclick: function (e) { e.stopPropagation(); closeTab(tab); } }, '×'));
     paintTab(tab);
     tab.el.addEventListener('click', function () { activate(tab); });
@@ -2795,43 +2849,45 @@
     var sync = p.source === 'mutagen';
     var r = hasRemote(p);
     menuAt(anchor, webItems([
-      { header: chatName() },
-      { label: 'New chat', disabled: !r, action: function () { openSession({ kind: 'chat', project: p.name }); } },
-      { label: 'Continue last chat', disabled: !r, action: function () { resumeLatest(p.name); } },
-      { label: claudeDefault() ? 'Sessions — running and past…' : 'Claude sessions — running and past…', disabled: !r, k: runningOf(p.name).length ? runningOf(p.name).length + ' running' : '', action: function () { claudeSessionsDialog(p); } },
-      { label: 'Starter message…', disabled: !r, k: p.starter ? 'on' : '', action: function () { starterDialog(p); } },
-      { label: 'Commands run on…', disabled: !r, k: window.SWComputers ? window.SWComputers.menuLabel(p.name) : '', action: function () { if (window.SWComputers) window.SWComputers.open(p.name); } },
-      { label: 'Claude text terminal (TUI)', disabled: !r || !!p.localOnly, action: function () { openSession({ kind: 'claude', where: 'server', project: p.name }); } },
-      { header: 'Other AI' }].filter(Boolean).concat(agentItems(p, ''), [
-      { header: 'Open' },
-      { label: 'Files', disabled: !r && !p.localExists, action: function () { openFiles(p); } },
-      { label: 'Changes — review, commit', disabled: !r && !p.localExists, action: function () { openSession({ kind: 'changes', project: p.name }); } },
-      { label: 'Tasks', k: taskCount(p.name), action: function () { openTasks(p.name); } },
-      { label: 'Server terminal', disabled: !r || !!p.localOnly, action: function () { openSession({ kind: 'shell', where: 'server', project: p.name }); } },
-      S.web ? { label: 'Terminal on your computer', disabled: !S.remoteOnline, k: S.remoteOnline ? '' : 'not connected', action: function () { window.SWComputers.ensureUnlock().then(function (ok) { if (ok) openSession({ kind: 'pcterm', project: p.name }); }); } }
-        : { label: 'Local terminal', disabled: !p.localExists, action: function () { openSession({ kind: 'shell', where: 'local', project: p.name }); } },
-      { label: 'VS Code on server', disabled: !r, action: function () { openEditor(p, 'server'); } },
-      { label: 'VS Code, local folder', disabled: !p.localExists, action: function () { openEditor(p, 'local'); } },
-      notSyncedHere(p) ? { label: 'Sync to this computer…', action: function () { syncHereDialog([p]); } } : null,
-      { label: 'Open folder', k: p.localExists ? '' : 'not synced', disabled: !p.localExists, action: function () { openFolder(p); } },
-      { label: 'Copy server path', disabled: !r, action: function () { copyServerPath(p); } },
-      { label: 'Copy local path', disabled: !p.localExists, action: function () { copyText(fullLocal(p.local)); } },
-      '-',
-      { label: 'Git…', action: function () { gitDialog(p); } },
-      { label: 'Skills…', disabled: !r, action: function () { skillsDialog(p); } },
-      { label: 'Docker containers…', disabled: !r, k: dockerCount(p.name), action: function () { dockerDialog(p); } },
-      { label: 'Port forwarding…', disabled: !r, k: tunnelCount(p.name), action: function () { tunnelsDialog(p); } },
-      { label: 'Share a port on your domain…', k: shareCount(p.name), action: function () { shareAddDialog(p.name); } },
-      { label: 'Rename…', action: function () { renameProject(p); } },
-      { label: 'Group…', k: p.group || '', action: function () { groupDialog(p); } },
-      { label: 'Colour…', action: function () { colorDialog(p); } },
-      { label: 'History…', action: function () { historyDialog(p.name); } },
-      { label: 'Run commands…', action: function () { editCommands(p); } },
-      sync ? { id: 'Sync…', label: 'Sync…', k: (p.sync && p.sync.guard ? 'paused by guard' : p.sync && p.sync.conflicts ? plural(p.sync.conflicts, 'conflict') : p.sync ? p.sync.label : ''),
+      { header: 'Chat & history', icon: 'chat' },
+      { icon: providerIcon(chatName()), label: 'New chat', disabled: !r, action: function () { openSession({ kind: 'chat', project: p.name }); } },
+      { icon: 'history', label: 'Continue last chat', disabled: !r, action: function () { resumeLatest(p.name); } },
+      { icon: 'history', label: 'History…', action: function () { historyDialog(p.name); } },
+      { icon: 'claude', label: claudeDefault() ? 'Sessions — running and past…' : 'Claude sessions — running and past…', disabled: !r, k: runningOf(p.name).length ? runningOf(p.name).length + ' running' : '', action: function () { claudeSessionsDialog(p); } },
+      { icon: 'edit', label: 'Starter message…', disabled: !r, k: p.starter ? 'on' : '', action: function () { starterDialog(p); } },
+      { icon: 'claude', label: 'Claude text terminal (TUI)', disabled: !r || !!p.localOnly, action: function () { openSession({ kind: 'claude', where: 'server', project: p.name }); } },
+      { header: 'Files & editors', icon: 'files' },
+      { icon: 'files', label: 'Files', disabled: !r && !p.localExists, action: function () { openFiles(p); } },
+      { icon: 'files', label: 'Open folder', k: p.localExists ? '' : 'not synced', disabled: !p.localExists, action: function () { openFolder(p); } },
+      { icon: 'code', label: 'VS Code on server', disabled: !r, action: function () { openEditor(p, 'server'); } },
+      { icon: 'code', label: 'VS Code, local folder', disabled: !p.localExists, action: function () { openEditor(p, 'local'); } },
+      { icon: 'copy', label: 'Copy server path', disabled: !r, action: function () { copyServerPath(p); } },
+      { icon: 'copy', label: 'Copy local path', disabled: !p.localExists, action: function () { copyText(fullLocal(p.local)); } },
+      { header: 'Source control & tasks', icon: 'git' },
+      { icon: 'git', label: 'Git…', action: function () { gitDialog(p); } },
+      { icon: 'git', label: 'Changes — review, commit', disabled: !r && !p.localExists, action: function () { openSession({ kind: 'changes', project: p.name }); } },
+      { icon: 'tasks', label: 'Tasks', k: taskCount(p.name), action: function () { openTasks(p.name); } },
+      { header: 'Terminals & commands', icon: 'terminal' },
+      { icon: 'terminal', label: 'Server terminal', disabled: !r || !!p.localOnly, action: function () { openSession({ kind: 'shell', where: 'server', project: p.name }); } },
+      S.web ? { icon: 'terminal', label: 'Terminal on your computer', disabled: !S.remoteOnline, k: S.remoteOnline ? '' : 'not connected', action: function () { window.SWComputers.ensureUnlock().then(function (ok) { if (ok) openSession({ kind: 'pcterm', project: p.name }); }); } }
+        : { icon: 'terminal', label: 'Local terminal', disabled: !p.localExists, action: function () { openSession({ kind: 'shell', where: 'local', project: p.name }); } },
+      { icon: 'code', label: 'Run commands…', action: function () { editCommands(p); } },
+      { icon: 'settings', label: 'Commands run on…', disabled: !r, k: window.SWComputers ? window.SWComputers.menuLabel(p.name) : '', action: function () { if (window.SWComputers) window.SWComputers.open(p.name); } },
+      { header: 'Sync & networking', icon: 'network' },
+      sync ? { id: 'Sync…', icon: 'sync', label: 'Sync…', k: (p.sync && p.sync.guard ? 'paused by guard' : p.sync && p.sync.conflicts ? plural(p.sync.conflicts, 'conflict') : p.sync ? p.sync.label : ''),
         action: function () { syncDetails(p); } } : null,
-      '-',
-      { label: 'Remove…', action: function () { removeProjectDialog(p); } }
-    ])), { star: 'menu' });
+      notSyncedHere(p) ? { icon: 'sync', label: 'Sync to this computer…', action: function () { syncHereDialog([p]); } } : null,
+      { icon: 'box', label: 'Docker containers…', disabled: !r, k: dockerCount(p.name), action: function () { dockerDialog(p); } },
+      { icon: 'network', label: 'Port forwarding…', disabled: !r, k: tunnelCount(p.name), action: function () { tunnelsDialog(p); } },
+      { icon: 'network', label: 'Share a port on your domain…', k: shareCount(p.name), action: function () { shareAddDialog(p.name); } },
+      { header: 'Project settings', icon: 'settings' },
+      { icon: 'edit', label: 'Rename…', action: function () { renameProject(p); } },
+      { icon: 'settings', label: 'Group…', k: p.group || '', action: function () { groupDialog(p); } },
+      { icon: 'settings', label: 'Colour…', action: function () { colorDialog(p); } },
+      { icon: 'remove', label: 'Remove…', action: function () { removeProjectDialog(p); } },
+      { header: 'AI tools', icon: 'code' },
+      { icon: 'code', label: 'Skills…', disabled: !r, action: function () { skillsDialog(p); } },
+    ].concat(agentItems(p, ''))), { star: 'menu', grouped: true });
   }
 
   // the Chat button: which AI the new chat talks to — Claude on the server, or one on the user's computer
@@ -2856,8 +2912,8 @@
       if (!S.web && m && m[1] === 'Codex') return;
       items.push(m ? Object.assign({}, it, { label: m[1], k: it.k || (it.disabled ? it.k : '⌂ this computer') }) : it);
     });
-    if (window.SWAgents && SWAgents.list().some(function (a) { return a.on; })) items.push('-', { label: 'Other AI settings…', action: function () { try { localStorage.setItem('sw-set-tab', 'AI'); } catch (e) { /* private mode */ } settingsDialog(); } });
-    menuAt(anchor, items);
+    if (window.SWAgents && SWAgents.list().some(function (a) { return a.on; })) items.push('-', { icon: 'settings', label: 'Other AI settings…', action: function () { try { localStorage.setItem('sw-set-tab', 'AI'); } catch (e) { /* private mode */ } settingsDialog(); } });
+    menuAt(anchor, items, { picker: true });
   }
 
   // other AI agents (agents.js): they work in the project's folder on the user's computer
@@ -4190,9 +4246,9 @@
     var r = hasRemote(p);
     var body = h('div', { class: 'proj-body' });
     body.append(h('div', { class: 'acts' },
-      h('button', { class: 'act', title: 'New chat in this project', onclick: function (e) { e.stopPropagation(); chatMenu(p, e.currentTarget); } }, 'Chat'),
-      h('button', { class: 'act git', disabled: !r && !p.localExists, title: 'Changes, commit, pull, push', onclick: function () { gitDialog(p); } }, 'Git', gitBadges(p.name)),
-      sync ? h('button', { class: 'act git sync', title: 'Sync: ' + syncBadgeInfo(p)[2] + ' — click for everything about the sync', onclick: function () { syncDetails(p); } }, 'Sync', syncBadge(p)) : null,
+      h('button', { class: 'act', title: 'New chat in this project', onclick: function (e) { e.stopPropagation(); chatMenu(p, e.currentTarget); } }, actionIcon('chat'), 'Chat'),
+      h('button', { class: 'act git', disabled: !r && !p.localExists, title: 'Changes, commit, pull, push', onclick: function () { gitDialog(p); } }, actionIcon('git'), 'Git', gitBadges(p.name)),
+      sync ? h('button', { class: 'act git sync', title: 'Sync: ' + syncBadgeInfo(p)[2] + ' — click for everything about the sync', onclick: function () { syncDetails(p); } }, actionIcon('sync'), 'Sync', syncBadge(p)) : null,
       h('button', { class: 'act more', title: 'Terminal, VS Code, Docker, ports, history…', onclick: function (e) { e.stopPropagation(); projectMenu(p, e.currentTarget); } }, '⋯')));
     var onPc = (p.buildsOn === 'computers' || p.buildsOn === 'local') && (p.localExists || S.web);   // builds on the user's computer
     var cmdRows = [];

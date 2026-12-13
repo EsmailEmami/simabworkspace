@@ -311,7 +311,10 @@ class Bridge:
                 def later():
                     self.ready.wait()
                     if self.ready_error:
-                        self.reply(rid, error=self.ready_error)
+                        if getattr(self, "setup_issue", ""):
+                            out({"type": "_codex_setup", "request_id": rid, "issue": self.setup_issue, "text": self.ready_error})
+                        else:
+                            self.reply(rid, error=self.ready_error)
                         return
                     self.reply(rid, self.init_answer())
                     out({"type": "system", "subtype": "init", "session_id": self.sid, "model": self.model,
@@ -638,6 +641,7 @@ class CodexBridge(Bridge):
             self.notify("initialized", {})
             acct = self.call("account/read", {}, 30)
             if not acct.get("account") and acct.get("requiresOpenaiAuth"):
+                self.setup_issue = "login"
                 raise RuntimeError("Run codex login in a terminal on this machine first.")
             models = self.call("model/list", {}, 30).get("data", [])
             self.models = [{"value": m["model"], "displayName": m.get("displayName") or m["model"]}
@@ -659,6 +663,8 @@ class CodexBridge(Bridge):
                     self.item(item, True)
             self.loading = False
         except Exception as e:
+            login_error = any(word in str(e).lower() for word in ("unauthorized", "401", "not logged in", "authentication required", "token expired"))
+            self.setup_issue = "login" if login_error else getattr(self, "setup_issue", "connection")
             self.ready_error = "Codex: " + str(e)
             if self.resume:
                 self.ready_error += " Check that this thread belongs to the selected machine."
@@ -807,7 +813,10 @@ def main(argv):
         b.start()
     except OSError as e:
         sys.stderr.write(f"acp_bridge: {cmd[0]} could not start: {e}\n")
-        out({"type": "result", "subtype": "error_during_execution", "is_error": True, "result": f"{cmd[0]} could not start on this computer: {e}"})
+        if isinstance(b, CodexBridge):
+            out({"type": "_codex_setup", "issue": "install" if isinstance(e, FileNotFoundError) else "connection", "text": str(e)})
+        else:
+            out({"type": "result", "subtype": "error_during_execution", "is_error": True, "result": f"{cmd[0]} could not start on this computer: {e}"})
         return 127
     threading.Thread(target=b.setup, daemon=True).start()
     b.panel_loop()

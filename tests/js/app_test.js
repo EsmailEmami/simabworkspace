@@ -1539,6 +1539,9 @@ const tests = {
     // the menu is shown again with it on top, under "Starred", and not twice
     const menu = document.body.querySelector('#menu-root');
     assert.strictEqual(q('.mh', menu)[0].textContent, 'Starred');
+    assert.deepStrictEqual(q('.action-section', menu).map(g => g.children[0].textContent),
+      ['Starred', 'Chat & history', 'Files & editors', 'Source control & tasks', 'Terminals & commands', 'Sync & networking', 'Project settings', 'AI tools']);
+    assert.ok(menuButtons().every(b => b.querySelector('.action-icon')));
     assert.strictEqual(menuButtons()[0].textContent.indexOf('Docker containers…'), 0);
     assert.strictEqual(menuButtons().filter((b) => b.textContent.indexOf('Docker containers…') === 0).length, 1);
     assert.ok(q('.star', menuButtons()[0])[0].classList.contains('on'));
@@ -3393,6 +3396,8 @@ const tests = {
       assert.match(names, /Codex.*this computer/);
       assert.match(names, /Codex.*server/);
       assert.match(names, /Claude.*server/);
+      assert(q('.chat-picker').pop().querySelector('.ai-claude'));
+      assert(q('.chat-picker').pop().querySelector('.ai-codex'));
       buttons.find((b) => /^Claude/.test(b.textContent)).click(); await settle();
       assert.strictEqual(calls.filter((c) => c.url === '/api/sessions' && c.method === 'POST').pop().body.provider, 'claude');
       global.SW.closeTab(global.SW.S.tabs.at(-1)); await settle();
@@ -3400,6 +3405,11 @@ const tests = {
       q('button', q('.menu').pop()).find((b) => /^Codex.*server/.test(b.textContent)).click(); await settle();
       const post = calls.filter((c) => c.url === '/api/sessions' && c.method === 'POST').pop();
       assert.strictEqual(post.body.agent, 'codex-server');
+      const codexTab = global.SW.S.tabs.at(-1);
+      assert.ok(codexTab.el.querySelector('.ai-codex'));
+      global.SWComputers.decorate();
+      assert.match(codexTab.whereEl.textContent, /server/);
+      assert.strictEqual(global.SWComputers.bashWhere(codexTab, 'pwd'), 'server');
       global.SW.closeTab(global.SW.S.tabs.at(-1)); await settle();
     } finally { settings.chatProvider = prev; }
   },

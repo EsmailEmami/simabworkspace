@@ -47,6 +47,65 @@ function newTab() {
 const byClass = (el, c) => el.querySelectorAll('.' + c);
 
 const tests = {
+  'Codex setup: blocks send, preserves drafts, opens the right terminal and retries once'() {
+    const open = SW.openSession;
+    try {
+      for (const agent of ['codex', 'codex-server']) {
+        const tab = new ChatTab({ id: agent, title: 'Codex', spec: { kind: 'chat', agent, agentName: 'Codex', project: 'p' }, alive: true });
+        tab.conn = 'online';
+        const sent = [];
+        tab.send = m => { sent.push(m); return true; };
+        tab.ta.value = 'سلام';
+        tab.attachments = [{ type: 'image/png', data: 'AA==', url: 'data:image/png;base64,AA==' }];
+        tab.submit();
+        assert.strictEqual(sent.length, 0);
+        const issue = { type: '_codex_setup', issue: 'login', text: 'Codex login required' };
+        tab.onEvent(issue);
+        tab.onEvent(issue);
+        tab.onEvent({ type: '_exit', code: 127 });
+        assert.strictEqual(byClass(tab.msgs, 'codex-setup').length, 1);
+        assert.strictEqual(byClass(tab.msgs, 'err').length, 0);
+        assert.strictEqual(tab.setupCard.textContent.includes('--device-auth'), agent === 'codex-server');
+        assert.ok(tab.actionBtn.disabled);
+        tab.submit();
+        assert.strictEqual(sent.length, 0);
+        assert.strictEqual(tab.ta.value, 'سلام');
+        assert.strictEqual(tab.attachments.length, 1);
+        let spec, restarts = 0;
+        SW.openSession = s => { spec = s; };
+        tab.restart = () => { restarts++; };
+        const actions = tab.setupCard.querySelector('.setup-actions').children;
+        actions[0].click();
+        assert.strictEqual(spec.where, agent === 'codex-server' ? 'server' : 'local');
+        actions[1].click();
+        assert.strictEqual(restarts, 1);
+        tab.onEvent({ type: '_restart' });
+        assert.ok(tab.actionBtn.disabled);
+        tab.onEvent({ type: '_init', info: {} });
+        assert(!tab.actionBtn.disabled);
+        assert(!tab.setupCard);
+        assert.strictEqual(sent.length, 0);
+        tab.submit();
+        assert.strictEqual(sent.filter(m => m.t === 'send').length, 1);
+        assert.strictEqual(sent[0].content[1].text, 'سلام');
+      }
+    } finally { SW.openSession = open; }
+  },
+  'Codex setup: a queued task becomes an unsent draft when login is needed'() {
+    const tab = new ChatTab({ id: 'login', title: 'Codex', spec: { kind: 'chat', agent: 'codex-server', agentName: 'Codex' }, alive: true });
+    tab.stateSeen = true;
+    tab.conn = 'online';
+    const sent = [];
+    tab.send = m => { sent.push(m); return true; };
+    tab.queueSend('Review files');
+    assert.strictEqual(sent.length, 0);
+    tab.onEvent({ type: '_codex_setup', issue: 'login' });
+    assert.strictEqual(tab.ta.value, 'Review files');
+    tab.onEvent({ type: '_restart' });
+    tab.onEvent({ type: '_init', info: {} });
+    assert.strictEqual(tab.ta.value, 'Review files');
+    assert.strictEqual(sent.length, 0);
+  },
   'Codex: same composer, model and effort, local and server'() {
     for (const agent of ['codex', 'codex-server']) {
       const tab = new ChatTab({ id: agent, title: 'Codex', spec: { kind: 'chat', agent, agentName: 'Codex' }, alive: true });

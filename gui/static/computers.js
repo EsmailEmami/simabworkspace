@@ -680,6 +680,10 @@
   function decorate() {
     (S.tabs || []).forEach(function (t) {
       if (!t.setWhere || !t.info || !t.info.spec || t.info.spec.kind !== 'chat') return;
+      if (t.info.spec.agent === 'codex-server') {
+        t.setWhere('▣ server', 'Codex runs on the server', 'srv');
+        return;
+      }
       if (t.info.spec.agent) {             // opencode, …: the whole chat runs on the user's computer (agents.js)
         var dn = S.web ? ((info && info.devices || []).filter(function (d) { return d.id === t.info.spec.dev; })[0] || {}).name : myName();
         t.setWhere('⌂ ' + (dn || 'your computer'), (t.info.spec.agentName || 'This AI') + ' runs on ' + (dn || 'your computer') + ', in the project’s folder there', 'lo');
@@ -1129,6 +1133,8 @@
   // Same rules as onpc's hook: Local only → the computer, except commands about Claude's own files.
   var CLAUDE_FILES = /~\/\.claude|\$\{?HOME\}?\/\.claude|\/\.claude\/|\/tmp\/claude-/;
   function bashWhere(tab, cmd) {
+    var agent = tab && tab.info && tab.info.spec && tab.info.spec.agent;
+    if (agent) return agent === 'codex-server' ? 'server' : 'pc';
     var p = tab && tab.info && tab.info.spec && tab.info.spec.project;
     var st = p ? buildState(p, null, pcOf(tab)) : null;
     if (!st || st.on === 'server' || typeof cmd !== 'string') return '';

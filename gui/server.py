@@ -59,7 +59,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.97.1"
+VERSION = "1.98.0"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -4215,6 +4215,7 @@ class ChatSession:
         if self.agent in ("codex", "codex-server") and self.effort == "max":
             self.effort = "xhigh"
         self.busy = False
+        self.codex_issue = None
         self.init = None              # answer to our "initialize" request
         self.pending = {}             # permission requests waiting for the user
         self.my_requests = {}         # request_id -> subtype of requests we sent
@@ -4549,10 +4550,17 @@ class ChatSession:
         if t == "stream_event":
             self._broadcast({"t": "e", "e": ev})          # live typing only, not kept
             return
+        if t == "_codex_setup" and self.agent in ("codex", "codex-server"):
+            self.my_requests.pop(ev.get("request_id"), None)
+            self.codex_issue = ev
+            self.init = None
+            self._log(ev)
+            return
         if t == "control_response":
             resp = ev.get("response") or {}
             kind = self.my_requests.pop(resp.get("request_id"), None)
             if kind == "initialize" and resp.get("subtype") == "success":
+                self.codex_issue = None
                 self.init = resp.get("response") or {}
                 self._log({"type": "_init", "info": self.init})
                 self._send_rename()
@@ -4632,7 +4640,8 @@ class ChatSession:
 
     def state(self) -> dict:
         return {"busy": self.busy, "linking": self.linking, "alive": self.alive, "code": self.exit_code, "mode": self.mode,
-                "model": self.model, "effort": self.effort, "sessionId": self.session_id, "init": self.init}
+                "model": self.model, "effort": self.effort, "sessionId": self.session_id, "init": self.init,
+                **({"codexIssue": self.codex_issue} if self.codex_issue else {})}
 
     # websocket
     def attach(self, ws: WebSocket):
@@ -4647,6 +4656,8 @@ class ChatSession:
     def handle(self, m: dict):
         t = m.get("t")
         if t == "send":
+            if self.agent in ("codex", "codex-server") and self.init is None:
+                return
             content = m.get("content")
             if isinstance(content, str):
                 content = [{"type": "text", "text": content}]
@@ -4874,6 +4885,8 @@ class ChatSession:
                 self.relay_off = 0
             self.reconnecting = 0
             self.relay_pid = 0
+        if self.agent in ("codex", "codex-server"):
+            self.codex_issue = self.init = None
         self._stop_remote(proc, old, force=not fresh)     # Restart = this Claude really goes
         self._terminate(proc)
         if fresh:

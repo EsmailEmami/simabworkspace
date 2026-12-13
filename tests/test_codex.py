@@ -25,6 +25,33 @@ class Codex(unittest.TestCase):
         self.b.send = Mock()
         self.store = sw.Store(Path(self.cwd) / "gui.json")
 
+    def test_login_required_blocks_prompts_until_ready(self):
+        b = self.b
+        b.call = Mock(side_effect=[{}, {"account": None, "requiresOpenaiAuth": True}])
+        b.setup()
+        self.assertEqual(b.setup_issue, "login")
+        self.assertEqual(b.call.call_count, 2)
+        session = sw.ChatSession("test", {"agent": "codex-server", "title": "Codex", "spec": {"kind": "chat"}})
+        session._write = Mock()
+        session.my_requests["init"] = "initialize"
+        issue = {"type": "_codex_setup", "issue": b.setup_issue, "text": b.ready_error, "request_id": "init"}
+        session.handle({"t": "send", "content": "before"})
+        session._handle_event(issue)
+        session.handle({"t": "send", "content": "after"})
+        session._write.assert_not_called()
+        self.assertFalse(session.busy)
+        self.assertEqual(session.state()["codexIssue"], issue)
+        self.assertNotIn("init", session.my_requests)
+        session.my_requests["retry"] = "initialize"
+        session._handle_event({"type": "control_response", "response": {
+            "request_id": "retry", "subtype": "success", "response": {"models": []}}})
+        self.assertNotIn("codexIssue", session.state())
+
+    def test_missing_codex_is_a_setup_error(self):
+        with patch.object(bridge.CodexBridge, "start", side_effect=FileNotFoundError("missing")):
+            self.assertEqual(bridge.main(["--name", "Codex", "--", "codex", "app-server"]), 127)
+        self.assertEqual([(e["type"], e["issue"]) for e in self.events], [("_codex_setup", "install")])
+
     def test_resume_and_stream(self):
         b = self.b
         Path(self.cwd, "CLAUDE.md").write_text("Project rules")

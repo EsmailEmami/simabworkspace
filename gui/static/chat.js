@@ -368,6 +368,7 @@
     // another AI agent (opencode, …) on the user's computer instead of Claude (agents.js, acp_bridge.py)
     this.agent = (info.spec && info.spec.agent) || '';
     this.codex = /^codex(-server)?$/.test(this.agent);
+    this.setupState = this.codex ? 'checking' : 'ready';
     this.who = this.agent ? (info.spec.agentName || this.agent) : 'Claude';
     this.opened = true;
     this.faOpen = false;
@@ -774,7 +775,55 @@
     this.renderStatus();
   };
 
+  // Setup is separate from the conversation. Keep the draft and attachments across a retry.
+  P.codexState = function (state, detail) {
+    if (!this.codex) return;
+    this.setupState = state;
+    if (state === 'ready' && !this.busy) this.phaseText = 'ready';
+    if (this.setupCard) this.setupCard.remove();
+    this.setupCard = null;
+    this.renderStatus();
+    if (state === 'ready' || state === 'checking') return;
+    if (this.autoSend && !this.replaying) this.sendQueued();  // leave the request as an unsent draft
+    var self = this, server = this.agent === 'codex-server', linked = !server && SW.S.web;
+    var where = server ? 'Server' : linked ? 'Connected computer' : 'This computer';
+    var install = state === 'install', login = state === 'login';
+    var title = install ? 'Install Codex CLI' : login ? 'Sign in to Codex' : 'Codex could not connect';
+    var command = server ? 'codex login --device-auth' : 'codex login';
+    function line(cmd) {
+      return h('div', { class: 'setup-cmd' }, h('code', { dir: 'ltr' }, cmd),
+        h('button', { class: 'btn sm', onclick: function () {
+          Promise.resolve().then(function () { return navigator.clipboard.writeText(cmd); })
+            .then(function () { toast('Command copied', 'ok'); }).catch(fail);
+        } }, 'Copy'));
+    }
+    function terminal() {
+      if (linked) return toast('Open a terminal directly on the connected computer.', 'warn');
+      SW.openSession({ kind: 'shell', where: server ? 'server' : 'local', project: self.info.spec.project || undefined });
+    }
+    var retry = h('button', { class: 'btn sm primary', onclick: function () {
+      retry.disabled = true;
+      self.restart();
+    } }, login || install ? 'Check again' : 'Retry');
+    this.setupCard = this.add(h('section', { class: 'codex-setup', role: 'alert' },
+      h('div', { class: 'setup-heading' }, h('strong', null, title), h('span', null, where)),
+      login || install ? [
+        install ? h('p', null, 'Install the CLI with npm in the ' + where.toLowerCase() + ' terminal.') : null,
+        install ? line('npm install -g @openai/codex') : null,
+        h('p', null, server ? 'Run this in the server terminal with the same user as this project.' :
+          'Run this in a terminal on ' + (linked ? 'the connected computer.' : 'this computer.')),
+        line(command),
+        h('p', null, server ? 'Open the link printed in the terminal, enter the device code and sign in with ChatGPT. Return here and select Check again.' :
+          'Finish signing in with ChatGPT in your browser. Return here and select Check again.'),
+        server ? h('small', null, 'Enable device code login in ChatGPT Settings → Security or ask your workspace admin. Keep the code private.') : null
+      ] : h('p', { dir: 'auto' }, detail || 'Check the connection and try again.'),
+      (login || install) && detail ? h('details', null, h('summary', null, 'Technical details'), h('code', { dir: 'auto' }, detail)) : null,
+      h('div', { class: 'setup-actions' },
+        linked ? null : h('button', { class: 'btn sm', onclick: terminal }, server ? 'Server terminal' : 'Local terminal'), retry)));
+  };
+
   P.reset = function () {
+    if (this.codex) this.codexState('checking');
     this.msgs.replaceChildren();
     this.cards = {}; this.perms = {}; this.groups = {}; this.draft = null; this.stderr = [];
     this.lastUser = null;
@@ -796,7 +845,8 @@
     this.effortSel.value = this.effort;
     this.paintOpts();
     this.setBusy(st.busy);
-    if (st.init) this.applyInit(st.init);
+    if (st.init) { this.applyInit(st.init); if (this.codex) this.codexState('ready'); }
+    if (st.codexIssue) this.codexState(st.codexIssue.issue, st.codexIssue.text);
     if (st.watch) this.setWatch(st.watch);
     this.setModelValue(this.model);
     this.applyInfo();
@@ -1006,7 +1056,9 @@
     // no connection: nothing can be sent, so the message box says so (the text you type is kept)
     var off = !!conn && !this.watching;
     if (this.composerEl) this.composerEl.classList.toggle('offline', off);
-    if (this.actionBtn) this.actionBtn.disabled = off;
+    var blocked = this.codex && this.setupState !== 'ready';
+    if (this.actionBtn) this.actionBtn.disabled = off || blocked;
+    if (blocked && !conn) conn = this.setupState === 'checking' ? 'Checking Codex…' : this.setupState === 'login' ? 'Sign in required' : 'Codex setup required';
     var kind = conn ? 'off' : (this.phaseKind || 'idle');
     var extra = [];
     var waiting = (this.echoes || []).length - (kind === 'work' && this.phaseText === 'sending…' ? 1 : 0);
@@ -1086,7 +1138,12 @@
       case 'stream_event': this.onStream(e); break;
       case 'assistant': this.onAssistant(e); this.activity(); break;
       case 'user': this.onUser(e); break;
-      case 'result': this.onResult(e); break;
+      case 'result':
+        if (this.codex && e.is_error && /codex login|not logged in|401 unauthorized|authentication required/i.test(e.result)) {
+          this.setBusy(false);
+          this.codexState('login', e.result);
+        } else this.onResult(e);
+        break;
       case 'system':
         if (e.subtype === 'init') {
           if (e.permissionMode) this.setMode(e.permissionMode);
@@ -1106,7 +1163,12 @@
           ? '✓ answered: ' + Object.keys(e.answers).map(function (k) { return e.answers[k]; }).join(' · ')
           : e.allow ? (e.always ? '✓ allowed (always)' : '✓ allowed') : '✗ denied' + (e.message ? ': ' + e.message : ''));
         break;
-      case '_init': this.applyInit(e.info || {}); break;
+      case '_codex_setup': this.codexState(e.issue, e.text); break;
+      case '_init':
+        if (this.codex) this.codexState('ready');
+        this.applyInit(e.info || {});
+        if (this.codex && !this.replaying && this.stateSeen) this.sendQueued();
+        break;
       case '_watch': this.setWatch(e); break;
       case '_mode': this.setMode(e.mode); break;
       case '_pc':                          // the computer of this chat (computers.js ⚒ chip)
@@ -1119,9 +1181,13 @@
       case '_model': this.model = e.model || (this.agent ? '' : 'opus'); this.setModelValue(this.model); if (!this.replaying) this.system('model: ' + modelLabel(this.modelSel, this.model)); break;
       case '_effort': this.effort = e.effort; this.effortSel.value = e.effort; this.paintOpts(); if (!this.replaying) this.system('effort: ' + e.effort); break;
       case '_stderr': this.stderr.push(e.text); if (this.stderr.length > 200) this.stderr.shift(); break;
-      case '_error': this.system(e.text, 'err'); break;
+      case '_error':
+        if (this.codex && /codex login|not logged in/i.test(e.text)) this.codexState('login', e.text);
+        else if (this.codex && this.setupState === 'checking') this.codexState('connection', e.text);
+        else this.system(e.text, 'err');
+        break;
       case '_bridge_note': this.system(e.text, e.err ? 'err' : ''); break;
-      case '_restart': this.system('— restarted —', 'mark'); break;
+      case '_restart': if (this.codex) { this.codexState('checking'); break; } this.system('— restarted —', 'mark'); break;
       case '_autocompact': this.system(e.working ? '— ' + e.k + 'k tokens: compacting now, while it is cheap —' : '— quiet ' + e.min + ' min with ' + e.k + 'k tokens: compacting before the cache expires —', 'mark'); break;
       case '_reattached': this.system(e.busy ? '— ' + this.who + ' kept working on the server; following it again —' : '— reconnected to the same ' + this.who + ' —', 'mark'); break;
       case '_reconnect':
@@ -1138,6 +1204,11 @@
         this.alive = false;
         this.clearAgents(true);
         this.setBusy(false);
+        if (this.codex && this.setupCard) break;
+        if (this.codex && this.setupState === 'checking') {
+          this.codexState('connection', this.stderr.slice(-3).join('\n') || 'Codex stopped before it was ready. Check the CLI and project folder.');
+          break;
+        }
         if (e.code !== 0 && e.code !== null) {
           var box = this.system((this.who || 'Claude') + ' stopped (exit ' + e.code + '). Your next message starts it again and continues the conversation.', 'err');
           if (this.stderr.length) box.append(h('details', null, h('summary', null, 'details'), preBox(this.stderr.slice(-40).join('\n'))));
@@ -2214,6 +2285,7 @@
   };
 
   P.submit = function (fa) {
+    if (this.codex && this.setupState !== 'ready') { this.scrollEnd(); return; }
     if (this.watching || this.trBusy) return;    // translating: the Persian original must not slip out
     var text = this.ta.value.trim();
     if (!text && !this.attachments.length) return;
@@ -2274,7 +2346,10 @@
   // ------------------------------------------------------------ tab actions
   P.restart = function () {
     var self = this;
-    api('POST', 'sessions/' + this.id + '/restart').then(function (info) { self.info = info; self.alive = true; }).catch(fail);
+    api('POST', 'sessions/' + this.id + '/restart').then(function (info) { self.info = info; self.alive = true; }).catch(function (err) {
+      if (self.codex && self.setupState !== 'ready') self.codexState('connection', err.message);
+      else fail(err);
+    });
   };
   P.stop = function () { this.interrupt(); };
 
@@ -2520,10 +2595,11 @@
   };
 
   P.sendQueued = function () {
-    if (!this.autoSend || this.busy || this.watching) return;
+    if (!this.autoSend || this.busy || this.watching || (this.codex && this.setupState === 'checking')) return;
     var text = this.autoSend, starter = this.ta.value.trim();
     this.autoSend = '';
     this.ta.value = starter ? starter + '\n\n' + text : text;
+    if (this.codex && this.setupState !== 'ready') { this.autosize(); return; }
     this.submit();
   };
 

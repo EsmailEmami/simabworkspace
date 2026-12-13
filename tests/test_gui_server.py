@@ -1708,6 +1708,19 @@ def find_node():
 class FrontendJs(unittest.TestCase):
     """Runs the browser code (chat.js, app.js) under node with a tiny fake DOM."""
 
+    def test_workspace_fonts(self):
+        static = ROOT / "gui" / "static"
+        css = (static / "app.css").read_text()
+        js = (static / "app.js").read_text()
+        self.assertIn('--ui: "Geist", "Noto Sans Arabic UI"', css)
+        for source in (css, js):
+            self.assertIn('"Geist Mono", "Noto Sans Arabic UI"', source)
+        for face in ("Geist", "GeistMono", "NotoSansArabicUI-Regular", "NotoSansArabicUI-Medium", "NotoSansArabicUI-Bold"):
+            path = "fonts/" + face + ".woff2"
+            self.assertIn(path, css)
+            self.assertEqual((static / path).read_bytes()[:4], b"wOF2")
+        self.assertIn("SIL OPEN FONT LICENSE", (static / "fonts/OFL.txt").read_text())
+
     def test_syntax(self):
         node = find_node()
         if not node:
@@ -2707,7 +2720,7 @@ class BashScript(unittest.TestCase):
         self.assertEqual(subprocess.run(["bash", "-n", str(script)]).returncode, 0)
         text = script.read_text()
         self.assertIn("gui)", text)
-        self.assertIn('VERSION="1.98.0"', text)
+        self.assertIn('VERSION="1.98.1"', text)
 
 
 if __name__ == "__main__":

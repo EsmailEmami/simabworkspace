@@ -646,7 +646,7 @@
     filter: '', status: {}, wsl: false, lastTabs: [], version: '', git: {}, docker: {}, tunnels: [], usage: null
   };
 
-  var MONO = '"JetBrains Mono", "Vazirmatn", ui-monospace, Menlo, Consolas, monospace';
+  var MONO = '"Geist Mono", "Noto Sans Arabic UI", ui-monospace, Menlo, Consolas, monospace';
   var THEME = {
     background: '#0c0e12', foreground: '#d6dbe3', cursor: '#c0caf5', cursorAccent: '#0c0e12',
     selectionBackground: '#33467c99',
@@ -7158,7 +7158,7 @@
   }
 
   var fonts = document.fonts && document.fonts.load
-    ? Promise.all(['13px "JetBrains Mono"', 'bold 13px "JetBrains Mono"', '13px Inter', '13px Vazirmatn'].map(function (f) { return document.fonts.load(f).catch(function () {}); }))
+    ? Promise.all(['13px "Geist Mono"', 'bold 13px "Geist Mono"', '13px Geist', '13px "Noto Sans Arabic UI"'].map(function (f) { return document.fonts.load(f).catch(function () {}); }))
     : Promise.resolve();
   // start only after every <script> has run: while the page waits for a slow chat.js / files.js the answer to
   // /api/state can already come back, and its tabs then need window.SWChat / SWFiles

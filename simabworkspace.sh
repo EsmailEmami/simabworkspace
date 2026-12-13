@@ -79,6 +79,7 @@
 #    1.95.0  2026-12-12  Settings → Claude: shared login card with a live dot, which login your chats use, switch Auto/Mine/Shared
 #    1.94.0  2026-12-12  Shared Claude login in the installed app too: an admin saves the token, one sudo line puts it on the server for every user
 #    1.96.0  2026-12-12  Translate connections: chats in English, Claude's questions in Persian, select → Translate, voice via the provider
+#    1.98.1  2026-12-13  Offline Geist and Geist Mono with Noto Sans Arabic UI for Persian text
 #    1.98.0  2026-12-13  Codex sign-in help before sending, grouped project actions, provider icons and framed panels
 #    1.97.1  2026-12-13  Choose Claude or Codex for each chat independently of the default
 #    1.97.0  2026-12-13  Native Codex chats locally or on the server, switch back to Claude in Settings → AI
@@ -481,7 +482,7 @@
 
 set -u -o pipefail
 
-VERSION="1.98.0"
+VERSION="1.98.1"
 APP="simabworkspace"
 LABEL="simabworkspace=managed"
 

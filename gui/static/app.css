@@ -1,8 +1,9 @@
 /* Simab Workspace — minimal, terminal-first */
-@font-face { font-family: "JetBrains Mono"; src: url("fonts/JetBrainsMono-Regular.woff2") format("woff2"); font-weight: 400; font-display: block; }
-@font-face { font-family: "JetBrains Mono"; src: url("fonts/JetBrainsMono-Bold.woff2") format("woff2"); font-weight: 700; font-display: block; }
-@font-face { font-family: "Inter"; src: url("fonts/Inter.woff2") format("woff2"); font-weight: 100 900; font-display: block; }
-@font-face { font-family: "Vazirmatn"; src: url("fonts/Vazirmatn.woff2") format("woff2"); font-weight: 100 900; font-display: block; }
+@font-face { font-family: "Geist"; src: url("fonts/Geist.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "Geist Mono"; src: url("fonts/GeistMono.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "Noto Sans Arabic UI"; src: url("fonts/NotoSansArabicUI-Regular.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "Noto Sans Arabic UI"; src: url("fonts/NotoSansArabicUI-Medium.woff2") format("woff2"); font-weight: 500; font-display: swap; }
+@font-face { font-family: "Noto Sans Arabic UI"; src: url("fonts/NotoSansArabicUI-Bold.woff2") format("woff2"); font-weight: 700; font-display: swap; }
 
 :root {
   --bg: #0c0e12;
@@ -18,8 +19,9 @@
   --busy: #7aa2f7;
   --warn: #e0af68;
   --err: #f7768e;
-  --ui: "Inter", "Vazirmatn", system-ui, sans-serif;
-  --mono: "JetBrains Mono", "Vazirmatn", ui-monospace, Menlo, Consolas, monospace;
+  --ui: "Geist", "Noto Sans Arabic UI", system-ui, sans-serif;
+  --mono: "Geist Mono", "Noto Sans Arabic UI", ui-monospace, Menlo, Consolas, monospace;
+  --chat-font: 13px/1.65 var(--ui);
   --side: 230px;
 }
 
@@ -192,13 +194,13 @@ html.tear-in body { animation: tear-in .28s ease-out; }
 .searchbar input { width: 200px; height: 24px; border: none; background: var(--bg); border-radius: 5px; padding: 0 7px; outline: none; font: 12px var(--mono); }
 .fa-view { width: 40%; min-width: 260px; flex: none; order: 2; border-left: 1px solid var(--line); display: flex; flex-direction: column; background: var(--bg2); }
 .fa-head { display: flex; align-items: center; padding: 4px 8px; font-size: 11px; color: var(--faint); border-bottom: 1px solid var(--line); }
-.fa-lines { flex: 1; overflow-y: auto; padding: 10px 14px; font: 14px/1.9 "Vazirmatn", var(--ui); direction: rtl; }
+.fa-lines { flex: 1; overflow-y: auto; padding: 10px 14px; font: 14px/1.9 var(--ui); direction: rtl; }
 .fa-line { white-space: pre-wrap; word-break: break-word; unicode-bidi: plaintext; text-align: start; }
 .fa-line.code { font: 12px/1.7 var(--mono); color: var(--muted); }
 .fa-gap { height: 8px; }
 .fa-sep { border-top: 1px dashed var(--line2); margin: 6px 0; }
 .composer { flex: none; display: flex; gap: 6px; padding: 6px 8px; border-top: 1px solid var(--line); background: var(--bg2); }
-.composer textarea { flex: 1; resize: none; min-height: 32px; max-height: 160px; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--line2); background: var(--bg); outline: none; font: 14px/1.6 "Vazirmatn", var(--ui); unicode-bidi: plaintext; }
+.composer textarea { flex: 1; resize: none; min-height: 32px; max-height: 160px; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--line2); background: var(--bg); outline: none; font: 14px/1.6 var(--ui); unicode-bidi: plaintext; }
 
 /* empty state */
 .empty { position: absolute; inset: 0; display: grid; place-items: center; background: var(--bg); z-index: 2; }
@@ -270,12 +272,12 @@ html.tear-in body { animation: tear-in .28s ease-out; }
 .chat-link.q-bad .dot, .chat-link.q-off .dot { background: #f85149; } .chat-link.q-off, .chat-link.q-bad { color: #f85149; }
 .jump { position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--line2); background: var(--bg3); z-index: 4; }
 .umsg { align-self: flex-end; max-width: 85%; }
-.umsg .ubody { background: var(--bg3); border: 1px solid var(--line2); border-radius: 10px; padding: 7px 12px; white-space: pre-wrap; word-break: break-word; unicode-bidi: plaintext; font: 14px/1.75 var(--ui); }
+.umsg .ubody { background: var(--bg3); border: 1px solid var(--line2); border-radius: 10px; padding: 7px 12px; white-space: pre-wrap; word-break: break-word; unicode-bidi: plaintext; font: var(--chat-font); }
 .umsg .ufa { margin-top: 3px; padding: 0 12px; color: var(--muted); font: 12.5px/1.7 var(--ui); white-space: pre-wrap; word-break: break-word; unicode-bidi: plaintext; text-align: right; }
 .umsg .uimg { font-size: 11px; color: var(--faint); margin-top: 3px; text-align: right; }
 .amsg { display: flex; flex-direction: column; gap: 8px; }
-.live-text { white-space: pre-wrap; word-break: break-word; unicode-bidi: plaintext; font: 14px/1.8 var(--ui); }
-.md { font: 14px/1.8 var(--ui); word-break: break-word; }
+.live-text { white-space: pre-wrap; word-break: break-word; unicode-bidi: plaintext; font: var(--chat-font); }
+.md { font: var(--chat-font); word-break: break-word; }
 .md > *:first-child { margin-top: 0; }
 .md > *:last-child { margin-bottom: 0; }
 .md p { margin: 0 0 8px; white-space: pre-wrap; unicode-bidi: plaintext; text-align: start; }
@@ -388,7 +390,7 @@ details.thinking.live summary { animation: pulse 1.4s infinite; }
 .cbox { border: 1px solid var(--line2); border-radius: 9px; background: var(--bg2); }
 .cbox:focus-within { border-color: #3d4a66; }
 .cbox textarea.drag-over { background: color-mix(in srgb, var(--accent) 8%, transparent); }
-.cbox textarea { width: 100%; resize: none; border: none; outline: none; background: transparent; padding: 9px 12px 2px; min-height: 40px; max-height: 260px; font: 14px/1.7 var(--ui); unicode-bidi: plaintext; }
+.cbox textarea { width: 100%; resize: none; border: none; outline: none; background: transparent; padding: 9px 12px 2px; min-height: 40px; max-height: 260px; font: var(--chat-font); unicode-bidi: plaintext; }
 .cbar { display: flex; align-items: center; gap: 4px; padding: 2px 6px 6px; }
 .mini-sel { height: 22px; border: none; border-radius: 4px; background: transparent; color: var(--faint); font: 11px var(--mono); outline: none; padding: 0 2px; }
 .mini-sel:hover { color: var(--text); background: var(--bg3); }

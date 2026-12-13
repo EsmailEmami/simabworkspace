@@ -2509,3 +2509,25 @@ User view: Settings → This machine → "Open the window in": Automatic / Syste
   regular, medium and bold were converted losslessly to WOFF2 with fontTools, with shaping tables intact.
 - Keep gui/static/app.js MONO and document.fonts.load aligned with CSS so xterm measures the right font.
 - tests/test_gui_server.py FrontendJs.test_workspace_fonts checks the offline fonts and matching stacks.
+
+## 250. Chat workbench and account visibility (1.99.0, 60fa1c3)
+
+- Users can choose Graphite, Midnight or High contrast and tune chat typography in Appearance.
+  Copy the settings defaults, choices and ranges in gui/server.py with applyAppearance, settingsTabs
+  and the new controls in gui/static/app.js. Keep the offline fonts from section 249.
+- Port the read-only GET ai-status/{local|server} handler, App.ai_status and CODEX_STATUS_PY together.
+  The probe starts the selected CLI, reads account and rate windows and returns only status and numeric
+  counters. Keep the web restriction on local probes. servicePanel also uses shared-login for Claude.
+  Unknown status and unavailable rate windows must remain distinct from zero usage.
+- Deploy gui/acp_bridge.py on both execution paths with gui/static/chat.js. Preserve _context,
+  _codex_limits, _file_changes and _turn_diff events. Prefer the final turn diff over individual edits.
+  A truncated turn diff is marked partial. Keep older transcript pages isolated from live turn state.
+- Copy chat welcome prompts, folded activity, composer controls, usage and context indicators, plus
+  the matching app.css styles. files.js supplies same-project drag references. External text files
+  up to 256 KiB and images up to 5 MiB become draft attachments. Exclude file bodies from Activity.
+- Copy historyDialog filters and prompt model metadata in server.py. Existing activity rows may lack
+  model names. Full transcript search remains Claude-specific. Tab pins, groups and colours live in
+  localStorage. Close others skips pinned tabs and detaches running chats.
+- Keep index.html usage title and version changes. Targeted coverage includes tests/test_codex.py,
+  tests/js/{app,chat,web}_test.js and the frontend, shell, chat protocol and activity checks in
+  tests/test_gui_server.py. Account tests use a fixture CLI and require no live credentials.

@@ -47,6 +47,31 @@ function newTab() {
 const byClass = (el, c) => el.querySelectorAll('.' + c);
 
 const tests = {
+  'Composer groups native pickers, attachment and conversation controls'() {
+    const { tab } = newTab();
+    const bar = tab.composerEl.querySelector('.cbar');
+    assert.strictEqual(byClass(bar, 'cb-picker').length, 3);
+    assert.strictEqual(tab.composerEl.parentNode, tab.pane);
+    const css = fs.readFileSync(path.join(__dirname, '../../gui/static/app.css'), 'utf8');
+    assert.ok(css.includes('.pane.chat .cbox:focus-within'));
+    assert.ok(css.includes('@container composer'));
+    assert.strictEqual(bar.querySelector('.pick-model').querySelector('select'), tab.modelSel);
+    assert.strictEqual(bar.querySelector('.clip').tagName, 'BUTTON');
+    assert.strictEqual(bar.querySelector('.cb-hist').getAttribute('aria-label'), 'Past conversations');
+    assert.strictEqual(bar.querySelector('.cb-new').getAttribute('aria-label'), 'New chat');
+  },
+  'Idle Codex setup clears stale work timers without clearing real work'() {
+    const { tab } = newTab();
+    tab.codex = true; tab.conn = 'online'; tab.busy = false;
+    tab.phaseKind = 'work'; tab.lastEventAt = tab.turnStart = Date.now() - 150000;
+    tab.codexState('ready');
+    assert.strictEqual(tab.phaseKind, 'idle');
+    assert.strictEqual(tab.turnStart, 0);
+    assert.ok(tab.stuckEl.classList.contains('hidden'));
+    tab.busy = true; tab.setPhase('work', 'thinking…');
+    tab.codexState('ready');
+    assert.strictEqual(tab.phaseKind, 'work');
+  },
   'Draft shortcuts, paths and text files stay editable before sending'() {
     const { tab } = newTab();
     tab.welcome.querySelector('button').click();

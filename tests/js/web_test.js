@@ -215,7 +215,9 @@ const tests = {
     cta.dispatch('keydown', { key: 'Enter' });
     assert.strictEqual(chatWs.sent.filter((m) => m.t === 'send').length, 0, 'Enter does not send on a touch keyboard');
     assert.ok(chatWs.sent.length >= before);
-    assert.deepStrictEqual(q('.ico').map((e) => e.textContent).slice(-2), ['⟲', '✎']);
+    const bar = q('.cbar').pop();
+    assert.ok(bar.querySelector('.cb-hist').querySelector('.ai-history'));
+    assert.ok(bar.querySelector('.cb-new').querySelector('.ai-edit'));
     // back to the terminal tab for the key bar checks
     q('.tab').find((t) => /server/.test(t.textContent)).dispatch('click');
     await settle();

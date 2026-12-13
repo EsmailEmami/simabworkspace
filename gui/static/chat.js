@@ -434,7 +434,7 @@
     var touch = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
     this.touch = touch;
     this.ta = h('textarea', { rows: 1, dir: 'auto', enterkeyhint: touch ? 'enter' : 'send',
-      placeholder: touch ? 'Message ' + this.who + '  ·  @ file  / command' : 'Message ' + this.who + '   ·   @ file   / command   Esc stop' });
+      placeholder: 'Message ' + this.who + '   ·   @ files   / commands', 'aria-label': 'Message ' + this.who });
     this.ta.addEventListener('keydown', function (e) { self.key(e); });
     this.ta.addEventListener('input', function () { self.autosize(); self.slashPopup(); self._updateActionBtn(); });
     this.ta.addEventListener('click', function () { self.slashPopup(); });
@@ -498,16 +498,28 @@
     this.kidsEl = h('div', { class: 'agents kids hidden' });   // chats this chat started (chat tree), live
     this.devsEl = h('div', { class: 'pc-devs hidden' });      // dev servers of this project on the user's computer
     this.watchBar = h('div', { class: 'watchbar hidden' });
+    function picker(kind, icon, select) {
+      return h('label', { class: 'cb-picker pick-' + kind, title: select.getAttribute('title') },
+        chatIcon(icon), select);
+    }
+    var upload = h('input', { type: 'file', multiple: true, class: 'hidden', onchange: function (e) {
+      self.addFiles(Array.from(e.target.files)); e.target.value = '';
+    } });
     var composer = this.composerEl = h('div', { class: 'chat-composer' }, this.slashEl, this.devsEl, this.kidsEl, this.agentsEl, this.statusEl, this.watchBar, this.attachEl,
       h('div', { class: 'cbox' }, this.ta,
         h('div', { class: 'cbar' },
-          chatIcon('settings'), this.modeSel, chatIcon('box'), this.modelSel, chatIcon('star'), this.effortSel, this.optsBtn, this.enBtn,
-          h('label', { class: 'clip', title: 'Attach images or text files' }, chatIcon('attach', '+'), h('input', { type: 'file', multiple: true, class: 'hidden', onchange: function (e) { self.addFiles(Array.from(e.target.files)); e.target.value = ''; } })),
+          upload, h('button', { class: 'clip', title: 'Attach images or text files', 'aria-label': 'Attach files',
+            onclick: function () { upload.click(); } }, chatIcon('attach', '+')),
+          picker('mode', 'settings', this.modeSel),
+          picker('model', SW.providerIcon ? SW.providerIcon(this.agent || 'claude') : 'box', this.modelSel),
+          picker('effort', 'star', this.effortSel), this.optsBtn, this.enBtn,
           h('span', { class: 'grow' }),
-          h('button', { class: 'link cb-hist', title: 'Past conversations', onclick: function () { self.historyMenu(); } }, h('span', { class: 'lbl' }, 'history'), h('span', { class: 'ico' }, '⟲')),
           this.ctxEl = h('button', { class: 'link cb-ctx hidden', onclick: function (ev) { self.ctxMenu(ev.currentTarget); } }),
           this.treeEl = h('button', { class: 'link cb-tree hidden', title: 'Chats this chat started (a tree)', onclick: function (ev) { self.treeMenu(ev.currentTarget); } }, '↳ tree'),
-          h('button', { class: 'link cb-new', title: 'Start a new conversation in this tab', onclick: function () { self.newChat(); } }, h('span', { class: 'lbl' }, 'new'), h('span', { class: 'ico' }, '✎')),
+          h('button', { class: 'link cb-hist', title: 'Past conversations', 'aria-label': 'Past conversations',
+            onclick: function () { self.historyMenu(); } }, chatIcon('history', '⟲')),
+          h('button', { class: 'link cb-new', title: 'Start a new conversation in this tab', 'aria-label': 'New chat',
+            onclick: function () { self.newChat(); } }, chatIcon('edit', '✎')),
           this.micBtn, this.actionBtn)));
 
     this.linkEl = h('div', { class: 'chat-link hidden' });      // Local only: this chat's line to the computer
@@ -904,7 +916,9 @@
   P.codexState = function (state, detail) {
     if (!this.codex) return;
     this.setupState = state;
-    if (state === 'ready' && !this.busy) this.phaseText = 'ready';
+    if (state === 'ready' && !this.busy && !(this.echoes || []).length && this.phaseKind !== 'wait') {
+      this.phaseKind = 'idle'; this.phaseText = 'ready'; this.turnStart = 0;
+    }
     if (this.setupCard) this.setupCard.remove();
     this.setupCard = null;
     this.renderStatus();
@@ -1010,10 +1024,10 @@
     var o = Array.prototype.filter.call(sel.children || [], function (x) { return x.value === sel.value; })[0];
     return o ? o.textContent : sel.value;
   }
-  // the three selects + buttons need ~600px; below that one chip, like on phones
+  // the three selects + buttons need ~760px; below that one chip, like on phones
   P.fitBar = function () {
     var w = this.composerEl.clientWidth;
-    if (w) this.composerEl.classList.toggle('cb-narrow', w < 600);
+    if (w) this.composerEl.classList.toggle('cb-narrow', w < 760);
   };
   P.paintOpts = function () {
     if (!this.optsBtn) return;
@@ -1202,7 +1216,7 @@
     this.stDot.className = 'dot ' + PHASE_DOT[kind];
     this.statusEl.className = 'cstatus ' + kind;
     this.stText.textContent = conn || this.phaseText || 'ready';
-    this.stExtra.textContent = extra.length ? ' · ' + extra.join(' · ') : '';
+    this.stExtra.textContent = extra.join(' · ');
     // no sign of life for a minute while it should be working, or queued messages not taken
     var quiet = this.lastEventAt ? Date.now() - this.lastEventAt : (this.turnStart ? Date.now() - this.turnStart : 0);
     var stuck = !conn && !this.watching && (kind === 'work' || waiting > 0) && quiet > STUCK_MS;

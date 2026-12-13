@@ -2531,3 +2531,12 @@ User view: Settings → This machine → "Open the window in": Automatic / Syste
 - Keep index.html usage title and version changes. Targeted coverage includes tests/test_codex.py,
   tests/js/{app,chat,web}_test.js and the frontend, shell, chat protocol and activity checks in
   tests/test_gui_server.py. Account tests use a fixture CLI and require no live credentials.
+
+## 251. Rounded workspace frames (1.99.1, 95015e8)
+
+- In gui/static/app.css keep #layout and .group transparent. Frame #rail, #sidebar, .gbar,
+  .gpanes and #empty individually so corners reveal the workspace background. Keep the
+  coloured pane overlay inset and rounded. Remove earlier theme overrides on the group.
+- Use the same gap for desktop resizers and split gutters. Reserve drawer margins in compact
+  mode and keep short tool rails scrollable. No markup changes are needed.
+- Port FrontendJs.test_workspace_frames and the version bump with these CSS changes.

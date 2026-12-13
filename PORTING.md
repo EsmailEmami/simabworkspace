@@ -2624,3 +2624,7 @@ Queued user bubbles gain Steer until dequeue. gui/static/chat.js steerButton/que
 ## 261. Codex project rules and chat review (1.99.11, f39ae77)
 
 In gui/acp_bridge.py setup and init_answer list root rule filenames only. AGENTS.override replaces AGENTS for instructions. Include CLAUDE.local alongside CLAUDE. gui/static/chat.js menu shows discovered names, questionCard keys answers by Codex ID with legacy bridge fallback, and queue rows can remove pending messages. gui/server.py ChatSession.handle routes drop_queued using the bridge queue lock. Store.set_codex_prefs and codex_prefs keep mode and resume effort per project and execution target, independent of Claude. Default to asking and Low, new chats still use Astra Low unless overridden. Tests test_codex, ChatProtocol, ChatHelpers, BashScript syntax and tests/js/chat_test.js.
+
+## 262. Codex restart recovery (1.99.12, 42e69c7)
+
+Codex thread/start assigns IDs before an empty thread has a rollout. gui/server.py ChatSession._handle_event hides transient init IDs until user events so _save_live skips blank chats. App.install_update checks active Codex sessions, POST update accepts interruptCodex only on confirmation in gui/static/app.js. gui/acp_bridge.py reports missing history separately. gui/static/chat.js offers history, new chat or retry without silently replacing a missing thread. Test test_codex, Updates, BashScript syntax, chat_test.js and app_test.js.

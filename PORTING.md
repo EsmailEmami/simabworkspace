@@ -2600,3 +2600,15 @@ User view: Settings → This machine → "Open the window in": Automatic / Syste
   meter, alerts and health row to Claude. Keep API estimates and admin data in the Claude view.
 - Settings now checks Codex accounts under AI. Keep Claude login in its dedicated section.
   No API changes. Include the version bump and tests/js/app_test.js switching and admin checks.
+
+## 258. Empty directory guard and detached local projects (1.99.8, 4d6df51)
+
+- In gui/server.py SyncGuard.tick tracks top folders once content has been observed. Keep watching
+  after emptying, fail closed for unreadable folders and preserve the marker, disk and file count checks.
+  No ignore patterns change. Include the mountinfo file handle fix in gui/syncguard.py.
+- Port POST sync/<name>/local-only, App.make_device_only, Store.add_manual and project merging.
+  Validate both paths and session identity before terminating the exact Mutagen session. Keep both
+  directories and project metadata. The manual deviceOnly flag selects local commands with no remote
+  path, independent of the existing Computers Local only mount feature.
+- gui/static/app.js exposes confirmation in the project menu and Sync folder options. Existing tabs
+  keep their connections. Include the version bump, GuardTest, RemoveProject, LocalOnlyApp and app_test.js.

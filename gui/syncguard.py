@@ -122,7 +122,8 @@ def mounts(info: str = MOUNTINFO) -> list:
     """[{mnt, src, fs}] from /proc/self/mountinfo ([] when not Linux)."""
     out = []
     try:
-        lines = open(info, encoding="utf-8", errors="replace").read().splitlines()
+        with open(info, encoding="utf-8", errors="replace") as stream:
+            lines = stream.read().splitlines()
     except OSError:
         return out
     for ln in lines:

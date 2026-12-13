@@ -2730,7 +2730,7 @@ class BashScript(unittest.TestCase):
         self.assertEqual(subprocess.run(["bash", "-n", str(script)]).returncode, 0)
         text = script.read_text()
         self.assertIn("gui)", text)
-        self.assertIn('VERSION="1.99.7"', text)
+        self.assertIn('VERSION="1.99.8"', text)
 
 
 if __name__ == "__main__":
@@ -2903,6 +2903,37 @@ class RemoveProject(TmpHome):
         self.assertEqual(self.store.manual(), [])
         self.assertNotIn("site", self.store.data["projects"])
         self.assertEqual(self.store.project_order(), ["x"])
+
+    def test_switch_to_local_keeps_both_folders_and_project_settings(self):
+        folder = Path(self.tmp.name, "site")
+        folder.mkdir()
+        (folder / "draft.txt").write_text("new")
+        paths = {"local": str(folder), "remote": "/srv/site"}
+        session = {"identifier": "sync_id", "name": "site", "alpha": {"path": str(folder)},
+                   "beta": {"host": "host", "path": paths["remote"]}}
+        self.store.set_color("site", "#112233")
+        a = self.app(dict(paths, name="site", source="mutagen", localExists=True))
+        a.copies, a.reshaping, a.lock = {}, set(), self.store.lock
+        a.guard.root.return_value = {}
+        with mock.patch.object(sw, "mutagen_session_now", return_value=session), mock.patch.object(sw, "remote_python") as remote:
+            with self.assertRaises(sw.ApiError):
+                sw.App.make_device_only(a, "site", dict(paths, remote="/wrong"))
+            a.guard._mutagen.assert_not_called()
+            a.guard._mutagen.return_value = False
+            with self.assertRaises(sw.ApiError):
+                sw.App.make_device_only(a, "site", paths)
+            self.assertFalse(self.store.manual())
+            self.assertNotIn("site", a.reshaping)
+            a.guard._mutagen.return_value = True
+            sw.App.make_device_only(a, "site", paths)
+            a.guard._mutagen.assert_called_with("terminate", "sync_id", timeout=60)
+            remote.assert_not_called()
+        p = sw.merge_projects([], self.store.manual(), self.store.data["projects"])[0]
+        self.assertEqual((p["deviceOnly"], p["remote"], p["color"]), (True, "", "#112233"))
+        self.assertEqual((folder / "draft.txt").read_text(), "new")
+        self.assertIsNone(p["sync"])
+        with self.assertRaises(sw.ApiError):
+            sw.App.make_device_only(self.app(p, web=True), "site", paths)
 
     def test_synced_stops_sync_first_then_deletes_both(self):
         d = Path(self.tmp.name) / "shop"; d.mkdir()

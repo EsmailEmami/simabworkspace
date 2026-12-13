@@ -290,6 +290,31 @@ class GuardTest(unittest.TestCase):
         g.tick([session("p", self.loc, self.rem, 1000, 400)], now=2)
         self.assertIn("On the server", g.alert_for("p")["reason"])
 
+    def test_transient_empty_folders_do_not_block_new_files(self):
+        self.adopt()
+        g = self.f.g
+        sess = session("p", self.loc, self.rem, 41, 41)
+        g.tick([sess], now=0)
+        empty = [Path(self.loc, x) for x in (".codex", ".agents", ".aws")]
+        for d in empty:
+            d.mkdir()
+        g.tick([sess], now=2)
+        for d in empty:
+            d.rmdir()
+        Path(self.loc, "new.txt").write_text("new file")
+        g.tick([session("p", self.loc, self.rem, 42, 41)], now=4)
+        self.assertFalse(self.f.paused("p"))
+        folder = empty[0]
+        folder.mkdir()
+        g.tick([sess], now=6)
+        (folder / "file").write_text("content")
+        g.tick([sess], now=8)
+        (folder / "file").unlink()
+        g.tick([sess], now=10)
+        folder.rmdir()
+        g.tick([sess], now=12)
+        self.assertEqual(g.alert_for("p")["kind"], "topdir")
+
     def test_top_folder_gone_pauses(self):
         self.adopt()
         g = self.f.g

@@ -59,7 +59,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.99.7"
+VERSION = "1.99.8"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -678,7 +678,7 @@ class Store:
     def manual(self) -> list:
         return list(self.data["manual"])
 
-    def add_manual(self, p: dict) -> dict:
+    def add_manual(self, p: dict, *, device_only=False) -> dict:
         if not isinstance(p, dict):
             raise ApiError(400, "bad request")
         name = clean_str(p.get("name"), 64, "name", required=True)
@@ -691,6 +691,8 @@ class Store:
         if local:
             local = os.path.abspath(os.path.expanduser(local))
         item = {"name": name, "local": local, "remote": remote}
+        if device_only:
+            item["deviceOnly"] = True
         with self.lock:
             self.data["manual"] = [m for m in self.data["manual"] if m.get("name") != name] + [item]
             self.save()
@@ -1068,6 +1070,8 @@ def merge_projects(sessions: list, manual: list, store_projects: dict) -> list:
         names.add(m.get("name"))
         out.append({"name": m.get("name"), "source": "manual", "local": m.get("local") or "",
                     "remote": m.get("remote") or "", "endpoint": {}, "sync": None})
+        if m.get("deviceOnly") and m.get("local") and not m.get("remote"):
+            out[-1]["deviceOnly"] = True
     for p in out:
         p["localExists"] = bool(p["local"]) and os.path.isdir(p["local"])
         p["commands"] = list((store_projects.get(p["name"]) or {}).get("commands") or [])
@@ -1076,7 +1080,7 @@ def merge_projects(sessions: list, manual: list, store_projects: dict) -> list:
         p["title"] = (store_projects.get(p["name"]) or {}).get("title") or ""
         p["group"] = (store_projects.get(p["name"]) or {}).get("group") or ""
         lo = (store_projects.get(p["name"]) or {}).get("localOnly") or ""
-        if lo and p.get("source") == "manual":
+        if lo and p.get("source") == "manual" and not p.get("deviceOnly"):
             p["localOnly"] = lo                 # id of the computer it lives on (files never on the server)
     out.sort(key=lambda p: (p["title"] or p["name"]).lower())
     return out
@@ -6795,7 +6799,7 @@ class SyncGuard:
         self.long_paused = {}    # name -> paused_since, once it passed pausedMin (told once per pause)
         self.remote = {}         # name -> (time, stat of the server folder)
         self.drops = {}          # (name, side) -> sg.DropWatch
-        self.tops = {}           # name -> top folders seen last tick
+        self.tops = {}           # name -> top folders seen with content since the last baseline
         self.running = set()     # names with a server call in flight
         self.adding = 0          # Add project is running: sessions unknown to the guard are left alone
         self.installed = set()   # servers that got ~/.simabworkspace/syncguard.py
@@ -7168,8 +7172,21 @@ class SyncGuard:
                     self.pause(name, "drop", hit + ". Check it was meant, then Resume anyway")
                     continue
                 cur = sg.top_dirs(loc["path"], ign)
-                gone = sorted(self.tops.get(name, cur) - cur) if cfg["topDirs"] else []
-                self.tops[name] = cur
+                tracked = self.tops.get(name, set())
+                gone = sorted(tracked - cur) if cfg["topDirs"] else []
+                # Tools can create and remove empty directories between sync cycles.
+                # Once populated, keep watching even if emptied before being removed.
+                watched = tracked & cur
+                for folder in cur - tracked:
+                    try:
+                        with os.scandir(os.path.join(loc["path"], folder)) as entries:
+                            if next(entries, None) is not None:
+                                watched.add(folder)
+                    except FileNotFoundError:
+                        continue
+                    except OSError:
+                        watched.add(folder)  # unreadable is not known to be empty
+                self.tops[name] = watched
                 if gone:
                     self.pause(name, "topdir", "Top folder" + ("s" if len(gone) > 1 else "") + " deleted on this computer: "
                                + ", ".join(gone[:5]) + ". Check it was meant, then Resume anyway")
@@ -13119,7 +13136,7 @@ class App:
         pci = (getattr(self, "_pc_cache", None) or (0, {}))[1]
         for x in p:                   # the owner of a Local only project, as the server knows it (any computer)
             own = (pci.get("pins") or {}).get(x["name"])
-            if (pci.get("builds") or {}).get(x["name"]) == "local" and own:
+            if not x.get("deviceOnly") and (pci.get("builds") or {}).get(x["name"]) == "local" and own:
                 x["localOnly"] = own
         if self.web:                  # "local" would be the web server's own disk
             for x in p:
@@ -13149,7 +13166,7 @@ class App:
         for x in p:
             x["groupColor"] = gcol.get(x.get("group") or "", "") if x.get("group") else ""
         for x in p:                   # where its builds run (Computers): run commands follow it
-            x["buildsOn"] = "local" if x.get("localOnly") else builds.get(x["name"], "server")
+            x["buildsOn"] = "local" if x.get("localOnly") or x.get("deviceOnly") else builds.get(x["name"], "server")
         self._project_pcs(p)
         self._projects_cache = (time.time(), p)
         return p
@@ -14794,6 +14811,48 @@ class App:
         self.activity.add("sync-" + action, "", {"pause-all": "paused all syncing", "resume-all": "resumed all syncing",
                                                "stop": "stopped the sync service", "start": "started the sync service"}[action])
         return {"daemon": daemon_running(), "kept": kept}
+
+    def make_device_only(self, name: str, body: dict) -> dict:
+        """Detach this computer from sync without removing files or mounting the folder remotely."""
+        if self.web:
+            raise ApiError(403, "Use the installed app on the computer with the project files.")
+        if not valid_name(name) or not isinstance(body, dict):
+            raise ApiError(400, "Invalid project")
+        with self.lock:
+            job = self.copies.get(name)
+            if name in self.reshaping or (job and not job.done):
+                raise ApiError(409, "Wait for the current project transfer to finish.")
+            self.reshaping.add(name)
+        try:
+            p = next((x for x in self.projects(max_age=0) if x["name"] == name), None)
+            if not p or p.get("source") not in ("manual", "mutagen") or p.get("localOnly") or not p.get("remote"):
+                raise ApiError(409, "This project cannot be converted to Local only.")
+            local = p.get("local")
+            if not local or not os.path.isdir(local) or not p.get("localExists"):
+                raise ApiError(409, "The local project folder is missing.")
+            if len(local) > 1000 or local != local.strip():
+                raise ApiError(400, "The local folder path cannot be saved as a manual project.")
+            if body.get("local") != local or body.get("remote") != p["remote"]:
+                raise ApiError(409, "Project folders changed. Open the project menu again.")
+            if p["source"] == "mutagen":
+                session = mutagen_session_now(name)
+                if not session or session.get("name") != name or not session.get("identifier"):
+                    raise ApiError(409, "Could not verify the current sync session.")
+                here, there, _, _ = SyncGuard._sides(session)
+                if not here or here["path"] != local or there["path"] != p["remote"]:
+                    raise ApiError(409, "The sync folders changed. Refresh projects and try again.")
+                marker = self.guard.root(name).get("id")
+                if marker and sg.read_marker(local).get("id") != marker:
+                    raise ApiError(409, "Check the local disk and project marker before switching.")
+                if not self.guard._mutagen("terminate", session["identifier"], timeout=60):
+                    raise ApiError(502, "Could not stop syncing. Check the sync service and try again.")
+                self.guard.forget(name)
+            self.store.add_manual({"name": name, "local": local, "remote": ""}, device_only=True)
+            self.invalidate()
+            self.activity.add("sync-stop", name, "Switched to Local only. Both folders kept.")
+            return {"ok": True}
+        finally:
+            self.reshaping.discard(name)
 
     def stop_sync(self, name: str) -> dict:
         p = next((x for x in self.projects(max_age=5) if x["name"] == name), None)
@@ -19181,6 +19240,8 @@ class Handler(BaseHTTPRequestHandler):
             return {"loginStart": login_start_enabled()}
         if route == ("POST", "sync-service") and len(parts) == 2:
             return app.sync_service(parts[1])
+        if route == ("POST", "sync") and len(parts) == 3 and parts[2] == "local-only":
+            return app.make_device_only(parts[1], self._body())
         if route == ("POST", "sync") and len(parts) == 3 and parts[2] == "stop":
             return app.stop_sync(parts[1])
         if route == ("POST", "git-sync") and len(parts) == 2:

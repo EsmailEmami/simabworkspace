@@ -1041,7 +1041,21 @@ class LocalOnlyApp(unittest.TestCase):
         self.envp.stop()
         self.tmp.cleanup()
 
+    def test_detach_manual_without_a_mount(self):
+        self.app._shared["mine"] = (time.time(), [])
+        paths = {"local": self.folder, "remote": "/srv/mine"}
+        self.store.add_manual(dict(paths, name="mine"))
+        with mock.patch.object(sw, "remote_python") as remote:
+            self.app.make_device_only("mine", paths)
+            p = self.app.projects(max_age=0)[0]
+            self.assertEqual((p["remote"], p["buildsOn"]), ("", "local"))
+            self.assertEqual(self.app.pc.local_projects(), [])
+            self.assertEqual(self.app._share_projects_mine(), [])
+            remote.assert_not_called()
+
     def test_add_and_remove(self):
+        # Keep the unrelated background command reader out of temporary HOME teardown.
+        self.app._shared["mine"] = (time.time(), [])
         with self.assertRaises(sw.ApiError) as e:
             self.app.pc_add_local({"local": self.folder})
         self.assertIn("Connect this computer", e.exception.message)

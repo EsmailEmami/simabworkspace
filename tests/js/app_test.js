@@ -133,6 +133,7 @@ global.fetch = (url, opts) => {
   else if (url === '/api/prereqs' && method === 'GET') res = { items: [{ name: 'mutagen', ok: true, version: '0.18', why: 'sync', sudo: false }, { name: 'jq', ok: false, version: '', why: 'scripts', sudo: false }], docker: false, wsl: false, sudoWithoutPassword: false };
   else if (url.startsWith('/api/prereqs/')) res = { ok: true };
   else if (url.startsWith('/api/move/')) res = { ok: true };
+  else if (url === '/api/sync/cheshmeh/local-only') res = { ok: true };
   else if (url === '/api/sync/cheshmeh/approve') { res = { ok: true }; guardAlert = null; }
   else if (url === '/api/sync/cheshmeh/merge-copy') res = mergeAnswer;
   else if (url === '/api/sync/cheshmeh/live') res = { job: liveJob };
@@ -350,6 +351,18 @@ const tests = {
     assert.deepStrictEqual(post.body, { text: '  Read the memory files first.  ' });
     assert.strictEqual(global.SW.project('cheshmeh').starter, 'Read the memory files first.');
     document.body.querySelector('#modal-root').replaceChildren();
+  },
+
+  async 'Local only confirms both paths before detaching the existing project'() {
+    await settle();
+    const url = '/api/sync/cheshmeh/local-only';
+    q('.proj-head')[0].querySelector('.icon-btn').click();
+    q('button').find(b => b.textContent.startsWith('Switch to Local only…')).click();
+    const modal = q('.modal').pop();
+    assert.match(modal.textContent, /Server folder kept separately/);
+    assert.ok(!calls.some(c => c.url === url));
+    q('.btn.primary', modal)[0].click(); await settle();
+    assert.deepStrictEqual(calls.find(c => c.url === url).body, { local: '/l/cheshmeh', remote: '/home/esi/cheshmeh' });
   },
 
   async 'project menu: Open folder opens the local copy'() {

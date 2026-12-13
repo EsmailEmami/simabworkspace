@@ -3000,11 +3000,35 @@
     return t.length ? t.filter(function (x) { return x.state === 'up'; }).length + '/' + t.length : '';
   }
 
+  function canMakeLocal(p) {
+    return !S.web && p.localExists && p.local && p.remote && !p.localOnly && ['mutagen', 'manual'].includes(p.source);
+  }
+
+  function makeLocal(p, done) {
+    var error = h('div', { class: 'add-err hidden' });
+    var go = h('button', { class: 'btn primary', onclick: function () {
+      go.disabled = true;
+      api('POST', 'sync/' + encodeURIComponent(p.name) + '/local-only', { local: p.local, remote: p.remote }).then(function () {
+        md.close();
+        if (done) done();
+        toast(p.name + ' · Local only', 'ok');
+        refreshProjects();
+      }).catch(function (e) { go.disabled = false; error.textContent = e.message; error.classList.remove('hidden'); });
+    } }, 'Switch to Local only');
+    var md = openModal({ title: 'Local only · ' + p.name, body: [
+      h('p', null, 'Stop syncing on this computer and use the local folder without a server mount. New commands run here. Existing tabs keep their current connection.'),
+      h('div', { class: 'sec' }, 'Working folder'), h('div', { class: 'mono', dir: 'auto' }, fullLocal(p.local)),
+      h('div', { class: 'sec' }, 'Server folder kept separately'), h('div', { class: 'mono', dir: 'auto' }, p.remote),
+      h('p', { class: 'muted' }, 'Files are not copied or deleted. Server-only changes stay there. Check pending changes before switching.'), error],
+      foot: [h('button', { class: 'btn', onclick: function () { md.close(); } }, 'Cancel'), go] });
+  }
+
   function projectMenu(p, anchor) {
     var sync = p.source === 'mutagen';
     var r = hasRemote(p);
     menuAt(anchor, webItems([
       { header: 'Chat & history', icon: 'chat' },
+      p.deviceOnly ? { icon: 'codex', label: 'New chat', disabled: !p.localExists, action: function () { chatMenu(p, anchor); } } :
       { icon: providerIcon(chatName()), label: 'New chat', disabled: !r, action: function () { openSession({ kind: 'chat', project: p.name }); } },
       { icon: 'history', label: 'Continue last chat', disabled: !r, action: function () { resumeLatest(p.name); } },
       { icon: 'history', label: 'History…', action: function () { historyDialog(p.name); } },
@@ -3029,6 +3053,7 @@
       { icon: 'code', label: 'Run commands…', action: function () { editCommands(p); } },
       { icon: 'settings', label: 'Commands run on…', disabled: !r, k: window.SWComputers ? window.SWComputers.menuLabel(p.name) : '', action: function () { if (window.SWComputers) window.SWComputers.open(p.name); } },
       { header: 'Sync & networking', icon: 'network' },
+      canMakeLocal(p) ? { icon: 'box', label: 'Switch to Local only…', action: function () { makeLocal(p); } } : null,
       sync ? { id: 'Sync…', icon: 'sync', label: 'Sync…', k: (p.sync && p.sync.guard ? 'paused by guard' : p.sync && p.sync.conflicts ? plural(p.sync.conflicts, 'conflict') : p.sync ? p.sync.label : ''),
         action: function () { syncDetails(p); } } : null,
       notSyncedHere(p) ? { icon: 'sync', label: 'Sync to this computer…', action: function () { syncHereDialog([p]); } } : null,
@@ -4525,7 +4550,7 @@
       } }, h('i', { class: 'proj-caret', 'aria-hidden': 'true' }),
       h('span', { class: 'proj-folder' }, actionIcon('files'), h('i', { class: 'dot ' + (pcSt && !pcSt.ok ? 'err' : dot) })),
       h('span', { class: 'proj-name', dir: 'auto', title: pTitle(p) }, pTitle(p), branchLabel(p)),
-      count ? h('span', { class: 'proj-tabs', title: plural(count, 'open tab') }, String(count)) : null, runningBadge(p), window.SWComputers ? window.SWComputers.badge(p) : null, open || !window.SWComputers ? null : window.SWComputers.devBadge(p), open ? null : gitBadges(p.name, true),
+      count ? h('span', { class: 'proj-tabs', title: plural(count, 'open tab') }, String(count)) : null, runningBadge(p), p.deviceOnly ? h('span', { class: 'gb clean', title: 'No sync or server mount' }, 'Local only') : window.SWComputers ? window.SWComputers.badge(p) : null, open || !window.SWComputers ? null : window.SWComputers.devBadge(p), open ? null : gitBadges(p.name, true),
       sync && sync.conflicts ? h('span', { class: 'gb conflict', title: plural(sync.conflicts, 'sync conflict') + ' — click to resolve', onclick: function (e) { e.stopPropagation(); syncDetails(p); } }, '⇅' + sync.conflicts) : null,
       S.docker[p.name] && S.docker[p.name].bad ? h('span', { class: 'gb conflict', title: plural(S.docker[p.name].bad, 'container') + ' with problems — click', onclick: function (e) { e.stopPropagation(); dockerDialog(p); } }, '▣' + S.docker[p.name].bad) : null,
       pin, more));
@@ -5210,7 +5235,7 @@
             h('div', { class: 'row' },
               field('Pause if missing (%)', inp('guardDropPct', { type: 'number', min: 1, max: 100, class: 'inp mono' })),
               field('Or missing files (count)', inp('guardDropFiles', { type: 'number', min: 0, class: 'inp mono' }))),
-            chk('guardTopDirs', 'Pause when a top folder disappears'),
+            chk('guardTopDirs', 'Pause when a top folder that held files disappears'),
             field('Tell me when a sync stays paused (min, 0 = off)', inp('guardPausedMin', { type: 'number', min: 0, class: 'inp mono' }))),
           card('Ignored files', 'files',
             (function () {
@@ -5668,6 +5693,8 @@
       if (q.copyOf) out.push(opt('Own copy on the server', 'This computer syncs with its own server folder (' + q.remote + ').',
         btn('Back to the shared folder…', away(function () { ownCopyDialog(q, false); }))));
       out.push(opt('Move folders', 'Put the folder on this computer or on the server somewhere else.', btn('Move folders…', away(function () { moveDialog(q); }))));
+      if (canMakeLocal(q)) out.push(opt('Local only', 'Use this folder without syncing or mounting it on the server.',
+        btn('Switch to Local only…', function () { makeLocal(q, function () { md.close(); }); })));
       out.push(h('div', { class: 'sy-danger-h' }, 'Danger zone'));
       out.push(opt('Stop syncing', 'Files stay on both sides; the project stays in the list as a server project.',
         btn('Stop syncing…', function () { stopSyncing(q, function () { md.close(); }); }, 'danger'), 'danger'));

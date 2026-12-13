@@ -411,6 +411,46 @@ const tests = {
     assert.strictEqual(q('.proj').length, 2);
   },
 
+  async 'Card motion runs on toggles only and honors reduced motion'() {
+    const proto = Object.getPrototypeOf(q('.proj')[0]);
+    const oldMedia = window.matchMedia, oldAnimate = proto.animate;
+    const motions = [];
+    try {
+      proto.animate = function (frames) { const anim = { frames }; motions.push(anim); return anim; };
+      window.matchMedia = () => ({ matches: false });
+      q('.proj-head')[0].click();
+      assert.strictEqual(motions[0].frames[0].height, '0px');
+      motions[0].onfinish();
+      SW.renderProjects();
+      assert.strictEqual(motions.length, 1);
+      q('.proj-head')[0].click();
+      assert.strictEqual(motions[1].frames[1].height, '0px');
+      motions[1].onfinish();
+      window.matchMedia = () => ({ matches: true });
+      q('.proj-head')[0].click();
+      q('.pv-fold')[0].click();
+      assert.strictEqual(motions.length, 2);
+    } finally { proto.animate = oldAnimate; window.matchMedia = oldMedia; }
+  },
+
+  async 'Project pins change only display order and stay scoped to search'() {
+    const order = () => q('.proj').map(row => row.dataset.proj);
+    const original = order();
+    q('.proj-pin')[1].click();
+    assert.deepStrictEqual(order(), [original[1], original[0]]);
+    assert.deepStrictEqual(SW.S.projects.map(p => p.name), original);
+    assert.ok(q('.proj')[0].classList.contains('is-pinned'));
+    const input = document.body.querySelector('#proj-filter');
+    input.value = original[0]; input.dispatch('input');
+    assert.deepStrictEqual(order(), [original[0]]);
+    input.value = ''; input.dispatch('input');
+    assert.strictEqual(order()[0], original[1]);
+    q('.proj-pin')[0].click();
+    assert.deepStrictEqual(order(), original);
+    assert.strictEqual(q('.proj-folder').length, 2);
+    assert.ok(q('.project-terminal')[0].textContent.includes('Commands'));
+  },
+
   async 'project actions open tabs; Terminal goes to the server'() {
     q('.proj-head')[0].dispatch('click');
     assert.deepStrictEqual(q('.act', q('.proj')[0]).map((b) => b.textContent.replace(/[0-9↑↓!✓⟳⏸✕?%]+$/, '')), ['Chat', 'Git', 'Sync', '⋯'], 'Chat, Git and Sync as buttons');
@@ -420,6 +460,7 @@ const tests = {
     const post = calls.filter((c) => c.url === '/api/sessions' && c.method === 'POST').pop();
     assert.deepStrictEqual([post.body.kind, post.body.where, post.body.project], ['shell', 'server', 'cheshmeh']);
     assert.strictEqual(q('.tab').length, 1);
+    assert.strictEqual(q('.proj.current')[0].dataset.proj, 'cheshmeh');
     assert.ok(document.body.querySelector('#empty').classList.contains('hidden'));
   },
 
@@ -725,6 +766,7 @@ const tests = {
     document.body.querySelector('#modal-root').replaceChildren();
     await settle();
     const lines = q('.tline');
+    assert.strictEqual(q('.tline', q('.project-services').find(el => el.querySelector('.tline'))).length, 2);
     assert.deepStrictEqual(lines.map((l) => l.querySelector('.nm').textContent), ['db', 'api']);
     lines[0].dispatch('click');
     await settle();

@@ -1825,9 +1825,47 @@ body.touch .menu .action-section :is(button, summary) { min-height: 42px; }
 .project-views button:hover:not(:disabled) { background: var(--line); color: var(--text); }
 .project-views .pv-fold { flex: 0 0 26px; }
 .pv-fold:disabled { opacity: .4; }
-.pg-list .proj { margin: 0 1px 4px; border: 1px solid var(--line); border-radius: 9px; background-color: var(--bg2); }
+.pg-list .proj {
+  margin: 0 1px 6px; border: 1px solid var(--line); border-radius: 12px;
+  background-color: color-mix(in srgb,var(--bg3) 36%,var(--bg2));
+}
 .pg-list .proj.open { background-color: var(--bg3); border-color: color-mix(in srgb,var(--pc) 38%,var(--line)); }
-.pg-list .proj-head { min-height: 33px; border: 0; gap: 6px; border-radius: 8px; padding: 4px 5px 4px 8px; }
+.pg-list .proj.current {
+  background-color: color-mix(in srgb,var(--pc) 9%,var(--bg2));
+  border-color: color-mix(in srgb,var(--pc) 52%,var(--line));
+}
+.pg-list .proj-head {
+  min-height: 37px; border: 0; gap: 5px; border-radius: 11px; padding: 4px 5px 4px 8px;
+  flex-wrap: wrap; row-gap: 3px;
+}
+.proj-folder { position: relative; display: inline-flex; flex: none; margin: 0 4px 0 2px; }
+.proj-folder .ai-files { color: var(--pc); width: 18px; height: 18px; }
+.proj-folder .dot { position: absolute; bottom: 0; right: -2px; box-shadow: 0 0 0 2px var(--bg2); }
+.proj-pin {
+  display: inline-grid; place-items: center; padding: 0; width: 21px; height: 22px;
+  background: transparent; color: var(--muted); border: none; border-radius: 6px; flex: none;
+}
+.proj-pin .ai-pin { width: 14px; height: 14px; transform: rotate(35deg); }
+.proj-pin:hover, .proj-pin:focus-visible { color: var(--text); background: var(--line); }
+.is-pinned .proj-pin { color: var(--pc); background: color-mix(in srgb,var(--pc) 12%,transparent); }
+.is-pinned + .proj:not(.is-pinned) { margin-top: 12px; }
+@media (hover: hover) {
+  .proj:not(.is-pinned) .proj-head:not(:hover):not(:focus-within) .proj-pin { opacity: 0; }
+}
+.project-section { margin-top: 7px; padding-top: 6px; border-top: 1px solid var(--line2); }
+.project-section-title { display: flex; align-items: center; gap: 6px; padding: 0 5px 4px; font: 500 11px var(--ui); color: var(--muted); }
+.project-section-title .action-icon { width: 14px; height: 14px; color: var(--pc); }
+.project-section-title span { margin-left: auto; font: 10px var(--mono); }
+.project-section .cmd { min-width: 0; }
+.project-section .cmd .nm { min-width: 0; }
+.pg-list .proj-head .gbs { flex: none; }
+.pg-list .proj-body .acts { gap: 5px; margin-bottom: 0; }
+.pg-list .proj-body .act { border-radius: 7px; background: var(--bg2); }
+.pg-list .proj-body .act:hover:not(:disabled) { background: var(--line); }
+body.touch .proj-pin { width: 32px; height: 34px; }
+body.compact .proj-head .proj-pin { order: 2; }
+body.compact .pg-list .proj-head .proj-name { flex: 1 1 40%; }
+body.compact .pg-list .proj-head::before { display: none; }
 .pg-list .proj-head:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 .proj-caret { width: 6px; height: 6px; border: solid var(--muted); border-width: 0 1.5px 1.5px 0; flex: none; transform: rotate(-45deg); margin-right: 2px; }
 .open > .proj-head .proj-caret { transform: rotate(45deg); border-color: var(--pc); }
@@ -1840,7 +1878,6 @@ body.touch .menu .action-section :is(button, summary) { min-height: 42px; }
 .pg-list .acts { margin-top: 0; flex-wrap: wrap; }
 .pg-list .acts .act { flex: 1 1 auto; }
 .pg-list .acts .act.more { display: none; } /* The same menu stays in the card header. */
-.pg-list .proj-head { flex-wrap: wrap; row-gap: 3px; }
 .pg-list .proj-head > .icon-btn { margin-left: auto; }
 body.compact .proj-head .proj-tabs { order: 3; }
 .pg-list .cmd { padding: 4px 5px; }
@@ -1848,7 +1885,11 @@ body.compact .proj-head .proj-tabs { order: 3; }
 .pg-list .proj-head .pcb.bad { max-width: 35%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 body.touch .project-views button { height: 36px; }
 @container (max-width: 260px) {
-  .pg-list .proj-head .proj-name { flex: 1 1 40%; }
+  .pg-list .proj-head { gap: 3px; padding-inline: 5px; }
+  .pg-list .proj-head .proj-caret { display: none; }
+  .pg-list .proj-head .proj-name { flex: 1 1 4em; }
+  .pg-list .proj-head .pcb.bad { max-width: 26%; }
+  .pg-list .proj-head .dev { max-width: 38px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 }
 @container (max-width: 190px) {
   .project-views button span { display: none; }

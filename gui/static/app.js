@@ -856,6 +856,8 @@
   function serverReady() { return !!(S.server && S.server.configured); }
   // Inline paths keep menu icons sharp at every scale and available offline.
   var iconPaths = {
+    pin: 'M8 3h8M9 3v7l-4 4v1h14v-1l-4-4V3M12 15v6',
+    services: 'M3 4h18v6H3zM3 14h18v6H3zM6 7h2M6 17h2',
     fold: 'M6 3l6 6 6-6M6 21l6-6 6 6',
     attach: 'M20 11L11 20a6 6 0 0 1-8-8L13 2a4 4 0 0 1 6 6L9 18a2 2 0 0 1-3-3L15 6',
     codex: 'M8 3h8l6 9-6 9H8l-6-9z M8 9l3 3-3 3m5 0h3',
@@ -2101,6 +2103,10 @@
   }
   function renderTitle() {
     renderFilesBtn();
+    var root = $('#projects');
+    if (root && root._list) root._list.querySelectorAll('.proj').forEach(function (row) {
+      row.classList.toggle('current', !!S.active && S.active.info.spec.project === row.dataset.proj);
+    });
     var n = windowNumber();
     document.title = (S.active ? S.active.info.title + ' — ' : '') + 'Simab Workspace' + (n ? ' · window ' + n : '');
   }
@@ -3289,6 +3295,10 @@
     if (g.changes) out.push(h('span', { class: 'gb changes', title: plural(g.changes, 'changed file') + ' — commit them' }, String(g.changes)));
     if (g.ahead) out.push(h('span', { class: 'gb ahead', title: plural(g.ahead, 'commit') + ' to push' }, '↑' + g.ahead));
     if (g.behind) out.push(h('span', { class: 'gb behind', title: plural(g.behind, 'commit') + ' to pull' }, '↓' + g.behind));
+    if (compact && out.length) {
+      return h('span', { class: 'gbs', title: out.map(function (badge) { return badge.getAttribute('title'); }).join(' · ') },
+        h('span', { class: out[0].className }, out[0].textContent));
+    }
     if (!out.length) return compact ? null : h('span', { class: 'gb clean', title: 'Nothing to commit, push or pull' }, '✓');
     return h('span', { class: 'gbs' }, out);
   }
@@ -4122,6 +4132,26 @@
   }
 
   // ------------------------------------------------------------------ sidebar
+  function projectPins() {
+    try {
+      var names = JSON.parse(localStorage.getItem('sw-project-pins') || '[]');
+      return new Set(Array.isArray(names) ? names : []);
+    } catch (_) { return new Set(); }
+  }
+
+  function pinProject(name) {
+    var pins = projectPins();
+    if (pins.has(name)) pins.delete(name); else pins.add(name);
+    localStorage.setItem('sw-project-pins', JSON.stringify(Array.from(pins)));
+    renderProjects();
+    var list = $('#projects')._list;
+    var row = Array.from(list.children).find(function (x) { return x.dataset.proj === name; });
+    if (row) {
+      row.querySelector('.proj-head').scrollIntoView({ block: 'nearest' });
+      row.querySelector('.proj-pin').focus({ preventScroll: true });
+    }
+  }
+
   function renderProjects() {
     renderFilesBtn();
     var root = $('#projects');
@@ -4176,12 +4206,41 @@
       choice('all', 'All', 'All matching projects'), choice('tabs', 'Tabs', 'Projects with open tabs'),
       choice('git', 'Git', 'Changes, conflicts or commits to push or pull'),
       h('button', { class: 'pv-fold', title: 'Collapse all projects', 'aria-label': 'Collapse all projects',
-        disabled: !S.open.size, onclick: function () { saveProjectOpen(null); renderProjects(); } }, actionIcon('fold')));
-    var rows = shown.map(function (p) { return projEl(p, tabs.get(p.name) || 0); });
+        disabled: !S.open.size, onclick: function () { saveProjectOpen(null); renderProjectToggle(); } }, actionIcon('fold')));
+    // Partition only the filtered view. Pins never overwrite the synced project order.
+    var pins = projectPins();
+    var ordered = shown.filter(function (p) { return pins.has(p.name); })
+      .concat(shown.filter(function (p) { return !pins.has(p.name); }));
+    var rows = ordered.map(function (p) { return projEl(p, tabs.get(p.name) || 0, pins.has(p.name)); });
     if (!shown.length) rows.push(h('div', { class: 'side-note' }, S.projectView === 'tabs' ? 'No matching projects with tabs.' :
       S.projectView === 'git' ? 'No matching Git changes.' : 'No matching projects.'));
     rows.push(h('button', { class: 'add-link', style: 'margin:6px 2px', onclick: addManualProject }, '+ add project'));
     root._list.replaceChildren.apply(root._list, [tools].concat(rows));
+  }
+
+  // Animate explicit toggles only, never status refreshes or search results.
+  function renderProjectToggle() {
+    var list = $('#projects')._list;
+    if (!list.animate || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      renderProjects(); return;
+    }
+    var previous = new Map();
+    list.querySelectorAll('.proj.open').forEach(function (row) {
+      previous.set(row.dataset.proj, row.querySelector('.proj-body').getBoundingClientRect().height);
+    });
+    renderProjects();
+    list.querySelectorAll('.proj').forEach(function (row) {
+      var name = row.dataset.proj, opening = S.open.has(name);
+      if (opening === previous.has(name)) return;
+      var body = row.querySelector('.proj-body');
+      var height = opening ? body.offsetHeight : previous.get(name);
+      var frames = [{ height: '0px', opacity: 0 }, { height: height + 'px', opacity: 1 }];
+      body.style.display = 'block';
+      body.style.overflow = 'hidden';
+      body.inert = !opening;
+      var animation = body.animate(opening ? frames : frames.reverse(), { duration: 165, easing: 'ease-out' });
+      animation.onfinish = animation.oncancel = function () { body.style.display = ''; body.style.overflow = ''; };
+    });
   }
 
   function saveProjectOpen(name, keep, close) {
@@ -4367,6 +4426,10 @@
       }
       var to = S.projects.filter(function (p) { return p.name === target.dataset.proj; })[0];
       if (!to || to === moved) return;
+      var pins = projectPins();
+      if (pins.has(moved.name) !== pins.has(to.name)) {
+        toast('Pin or unpin the project before moving it across pinned rows.'); return;
+      }
       // reorder the whole list (projects of other group tabs keep their place), optimistic
       var rest = S.projects.filter(function (p) { return p !== moved; });
       var i = rest.indexOf(to);
@@ -4399,13 +4462,18 @@
       }).join('\n') + ' — Sync → Computers' }, '⚒↑') : null);
   }
 
-  function projEl(p, count) {
+  function projEl(p, count, pinned) {
     var open = S.open.has(p.name);
 
     var sync = p.sync;
     var dot = sync ? sync.state : (p.localExists || p.remote ? 'ok' : '');
     var pcSt = p.localOnly && window.SWComputers && window.SWComputers.fresh() ? window.SWComputers.buildState(p.name) : null;
-    var el = h('div', { class: 'proj' + (open ? ' open' : '') + (pcSt && !pcSt.ok ? ' pc-off' : ''), style: '--pc:' + projectColor(p.name) });
+    var el = h('div', { class: 'proj' + (open ? ' open' : '') + (pcSt && !pcSt.ok ? ' pc-off' : ''), style: '--pc:' + (p.color || autoColor(p.name)) });
+    el.classList.toggle('current', !!S.active && S.active.info.spec.project === p.name);
+    el.classList.toggle('is-pinned', pinned);
+    var pinTitle = pinned ? 'Unpin project' : 'Pin project';
+    var pin = h('button', { class: 'proj-pin', title: pinTitle, 'aria-label': pinTitle + ' ' + pTitle(p),
+      'aria-pressed': String(pinned), onclick: function (e) { e.stopPropagation(); pinProject(p.name); } }, actionIcon('pin'));
     var more = h('button', { class: 'icon-btn', title: 'More', onclick: function (e) { e.stopPropagation(); projectMenu(p, more); } }, '⋯');
     var tip = [p.title ? 'name: ' + p.name : '', p.remote ? 'server: ' + p.remote : '', p.local ? 'local: ' + p.local : '',
       sync ? 'sync: ' + sync.label + (sync.conflicts ? ', ' + plural(sync.conflicts, 'conflict') : '') : '',
@@ -4413,7 +4481,7 @@
     el.dataset.proj = p.name;
     function toggle(e) {
       saveProjectOpen(p.name, e.shiftKey, open);
-      renderProjects();
+      renderProjectToggle();
       var list = $('#projects')._list;
       var row = Array.from(list.children).find(function (x) { return x.dataset.proj === p.name; });
       if (!row) return;
@@ -4427,11 +4495,13 @@
       title: tip + '\nShift-click to keep other projects open', onclick: toggle,
       onkeydown: function (e) {
         if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); toggle(e); }
-      } }, h('i', { class: 'proj-caret', 'aria-hidden': 'true' }), h('i', { class: 'dot ' + dot }), h('span', { class: 'proj-name', dir: 'auto' }, pTitle(p), branchLabel(p)),
+      } }, h('i', { class: 'proj-caret', 'aria-hidden': 'true' }),
+      h('span', { class: 'proj-folder' }, actionIcon('files'), h('i', { class: 'dot ' + (pcSt && !pcSt.ok ? 'err' : dot) })),
+      h('span', { class: 'proj-name', dir: 'auto', title: pTitle(p) }, pTitle(p), branchLabel(p)),
       count ? h('span', { class: 'proj-tabs', title: plural(count, 'open tab') }, String(count)) : null, runningBadge(p), window.SWComputers ? window.SWComputers.badge(p) : null, open || !window.SWComputers ? null : window.SWComputers.devBadge(p), open ? null : gitBadges(p.name, true),
       sync && sync.conflicts ? h('span', { class: 'gb conflict', title: plural(sync.conflicts, 'sync conflict') + ' — click to resolve', onclick: function (e) { e.stopPropagation(); syncDetails(p); } }, '⇅' + sync.conflicts) : null,
       S.docker[p.name] && S.docker[p.name].bad ? h('span', { class: 'gb conflict', title: plural(S.docker[p.name].bad, 'container') + ' with problems — click', onclick: function (e) { e.stopPropagation(); dockerDialog(p); } }, '▣' + S.docker[p.name].bad) : null,
-      more));
+      pin, more));
 
     var pr = sync && sync.progress;
     if (pr) {
@@ -4477,19 +4547,26 @@
     // many run commands: the first CMD_LIMIT (and any running one) stay, the rest fold behind "N more"
     var extra = cmdRows.length > CMD_LIMIT + 1 ? cmdRows.filter(function (row, i) { return i >= CMD_LIMIT && !row.classList.contains('running'); }) : [];
     extra.forEach(function (row) { row.classList.add('extra'); });
-    cmdRows.forEach(function (row) { body.append(row); });
+    function section(icon, label, rows) {
+      var block = h('section', { class: 'project-section project-' + icon },
+        h('div', { class: 'project-section-title' }, actionIcon(icon), label,
+          rows.length ? h('span', null, String(rows.length)) : null), rows);
+      body.append(block);
+      return block;
+    }
+    var commands = section('terminal', 'Commands', cmdRows);
     if (S.cmdsOpen.has(p.name)) body.classList.add('all-cmds');
-    if (extra.length) body.append(h('button', { class: 'add-link cmd-more', onclick: function (e) {
+    if (extra.length) commands.append(h('button', { class: 'add-link cmd-more', onclick: function (e) {
       var on = body.classList.toggle('all-cmds');
       if (on) S.cmdsOpen.add(p.name); else S.cmdsOpen.delete(p.name);
       localStorage.setItem('sw-cmds-open', JSON.stringify(Array.from(S.cmdsOpen)));
       e.currentTarget.textContent = cmdMoreLabel(on, extra.length);
     } }, cmdMoreLabel(S.cmdsOpen.has(p.name), extra.length)));
     // "+ run command": always when there is none, otherwise when the pointer is over the project
-    body.append(h('button', { class: 'add-link add-cmd' + (p.commands.length ? ' hov' : ''), onclick: function () { editCommands(p); } }, '+ run command'));
-    projectTunnels(p.name).forEach(function (t) { var tl = tunnelLine(t); if (tl) body.append(tl); });
-    shareLines(p).forEach(function (row) { body.append(row); });
-    if (window.SWComputers) window.SWComputers.devLines(p).forEach(function (row) { body.append(row); });      // dev servers + their ports
+    commands.append(h('button', { class: 'add-link add-cmd' + (p.commands.length ? ' hov' : ''), onclick: function () { editCommands(p); } }, '+ run command'));
+    var services = projectTunnels(p.name).map(tunnelLine).filter(Boolean).concat(shareLines(p));
+    if (window.SWComputers) services = services.concat(window.SWComputers.devLines(p));
+    if (services.length) section('services', 'Services', services);
     el.append(body);
     return el;
   }

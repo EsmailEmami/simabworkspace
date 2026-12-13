@@ -2579,3 +2579,16 @@ User view: Settings → This machine → "Open the window in": Automatic / Syste
   are siblings. Keep the provider icon, focus tint, compact selector and narrow toolbar layout.
 - Port the version bump with tests/js/chat_test.js and tests/js/web_test.js for accessible controls,
   status transitions and mobile history/new chat icons. No API changes.
+
+## 256. Searchable settings and grouped navigation (1.99.6, 454e173)
+
+- In gui/static/app.js port settingsTabs and settingsDialog together. Shared pages reuse existing
+  controls across web and desktop. Keep browser-only account controls and desktop service controls
+  separate. The filter hides cards in place so edits survive search. The window Escape handler must
+  give a nonempty settings search priority over closing the dialog.
+- Sync separates startup, safety thresholds, ignore rules and server copies from service controls.
+  Move cross-device options and alerts out of Terminal. Keep the existing keys and save handlers.
+- Bring the section icons, gui/static/app.css responsive navigation and gui/static/computers.js
+  grouping together. In Computers use only tab buttons for indexes, excluding category labels.
+- Include the version bump and tests/js/app_test.js and web_test.js for navigation, search, Escape,
+  sync controls and web availability. No new endpoints or storage migrations.

@@ -2592,3 +2592,11 @@ User view: Settings → This machine → "Open the window in": Automatic / Syste
   grouping together. In Computers use only tab buttons for indexes, excluding category labels.
 - Include the version bump and tests/js/app_test.js and web_test.js for navigation, search, Escape,
   sync controls and web availability. No new endpoints or storage migrations.
+
+## 257. Provider-specific usage (1.99.7, b733ed2)
+
+- Port usageDialog, renderClaudeUsage and servicePanel from gui/static/app.js with app.css.
+  Mount only the chosen provider. Open the configured default from Usage and route the Claude
+  meter, alerts and health row to Claude. Keep API estimates and admin data in the Claude view.
+- Settings now checks Codex accounts under AI. Keep Claude login in its dedicated section.
+  No API changes. Include the version bump and tests/js/app_test.js switching and admin checks.

@@ -2558,3 +2558,14 @@ User view: Settings → This machine → "Open the window in": Automatic / Syste
 - Distinguish the explicit Settings selection (defaultModel in agents_list, agents_save
   and gui/static/agents.js) from last session model and probe results. Test with
   tests/test_codex.py and tests/test_agents.py. Include the version bump.
+
+## 254. Pinned project cards (1.99.4, 4a59bb8)
+
+- Port projectPins, pinProject and the filtered partition in renderProjects in gui/static/app.js.
+  Pins stay in sw-project-pins on the current browser. Preserve the underlying order and prevent
+  misleading drag operations between pinned and regular rows. Group drops still work.
+- Bring renderTitle, projEl, gitBadges and the new icons together with the app.css navigator rules.
+  The active tab highlights its project. Folder dots show status. Commands and Services separate
+  run actions from tunnels, shares and dev servers. Keep alerts available when collapsed.
+- renderProjectToggle animates only user actions and respects reduced motion. No API additions.
+  Include version updates and tests/js/app_test.js coverage for pinning, motion and services.

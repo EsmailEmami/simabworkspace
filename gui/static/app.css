@@ -1997,3 +1997,22 @@ body.touch .project-views button { height: 36px; }
   .settings .set-tab { flex: none; }
   .settings .set-pane { padding: 12px 10px; }
 }
+
+/* Only the selected provider's usage scrolls beneath the switch. */
+.usage-dialog .modal-body { display: flex; flex-direction: column; min-height: 0; overflow: hidden; padding: 14px 0 0; }
+.usage-switch { display: flex; flex: none; gap: 4px; background: var(--bg); padding: 4px; margin: 0 16px 10px; border-radius: 12px; }
+.usage-choice { display: flex; flex: 1; align-items: center; justify-content: center; gap: 8px; padding: 9px;
+  border: 1px solid transparent; border-radius: 9px; color: var(--muted); background: transparent; font: 500 13px var(--ui); }
+.usage-choice:hover { color: var(--text); }
+.usage-choice[aria-pressed=true] { color: var(--text); border-color: var(--line2); background: var(--bg3); box-shadow: 0 2px 6px #0002; }
+.usage-content { overflow-y: auto; min-height: 0; padding: 0 16px 16px; }
+.usage-content .service-panel { margin: 0; gap: 10px; }
+.usage-content .service-panel section, .usage-block { background: var(--bg3); border: 1px solid var(--line); padding: 14px; border-radius: 12px; }
+.usage-content .ai-badge { display: inline-flex; align-items: center; white-space: nowrap; }
+.usage-content .service-name + div > small { display: block; margin-top: 8px; overflow-wrap: anywhere; }
+.usage-block { margin-top: 12px; }
+.usage-block .sec { margin-top: 0; color: var(--text); text-transform: none; font: 600 13px var(--ui); letter-spacing: normal; }
+.usage-block .kv { padding: 7px 0; border-top: 1px solid var(--line2); flex-wrap: wrap; gap: 4px 10px; }
+.usage-block .kv .k { width: 90px; color: var(--muted); }
+.usage-block .kv .v { flex: 1 1 210px; word-break: normal; overflow-wrap: anywhere; }
+#usage .ai-claude { align-self: center; }

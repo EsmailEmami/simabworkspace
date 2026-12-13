@@ -805,8 +805,16 @@ const tests = {
     const modal = q('.modal').pop();
     await settle();
     assert.match(modal.textContent, /Weekly13% usedReset/);
+    assert.doesNotMatch(modal.textContent, /Claude subscription|API prices|Claude · Server/);
+    modal.querySelector('.usage-claude').click();
+    await settle();
+    assert.doesNotMatch(modal.textContent, /Codex ·|Weekly13%/);
+    assert.match(modal.textContent, /Claude · Server/);
     assert.match(modal.textContent, /today \$1\.50 · last 7 days \$7\.25/);
     assert.match(modal.textContent, /cheshmeh \$1\.20 · shop \$0\.30/);
+    modal.querySelector('.usage-codex').click();
+    await settle();
+    assert.doesNotMatch(modal.textContent, /API prices|Claude · Server/);
     document.body.querySelector('#modal-root').replaceChildren();
     // close to the limit → one warning
     usage.limits.windows.five_hour.used = 0.85;
@@ -817,7 +825,7 @@ const tests = {
   },
 
   async 'Claude usage: admins see every user, the heavy one marked'() {
-    document.body.querySelector('#btn-usage').click();
+    document.body.querySelector('#usage').click();
     for (let i = 0; i < 6; i++) await settle();
     assert.ok(!/Use per user/.test(q('.modal').pop().textContent), 'not an admin: nothing');
     q('.icon-btn', q('.modal').pop())[0].click();
@@ -826,7 +834,7 @@ const tests = {
       { user: 'sara', high: false, online: [], running: [], series: { '~/api': { [day(0)]: [1, 100, 10, 2], [day(20)]: [40, 9000, 900, 30] } } },
       { user: 'ali', high: true, online: [{ from: '10.0.0.5' }, { from: 'tmux(1842954).%1' }], running: [{ path: '~/shop', n: 1 }],
         series: { '~/shop': { [day(0)]: [8, 2000, 300, 10], [day(1)]: [27, 5000, 800, 20] }, '~/blog': { [day(2)]: [5, 1000, 100, 3] } } }] };
-    document.body.querySelector('#btn-usage').click();
+    document.body.querySelector('#usage').click();
     for (let i = 0; i < 6; i++) await settle();
     const btn = q('.btn', q('.modal').pop()).find((b) => b.textContent === 'Use per user…');
     btn.click();
@@ -861,7 +869,7 @@ const tests = {
     assert.strictEqual(q('.modal').length, 0);
     // set up by an older version: the one line to run, with a full path
     adminUsage = { admin: true, installed: false, me: 'esi' };
-    document.body.querySelector('#btn-usage').click();
+    document.body.querySelector('#usage').click();
     for (let i = 0; i < 6; i++) await settle();
     q('.btn', q('.modal').pop()).find((b) => b.textContent === 'Use per user…').click();
     assert.match(q('.modal').pop().textContent, /curl -fsSLo \/tmp\/admin_usage\.py https:\/\/raw\.githubusercontent\.com\/.*&& sudo python3 \/tmp\/admin_usage\.py install --admins esi/);

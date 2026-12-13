@@ -731,12 +731,12 @@
         reset ? h('small', { title: reset }, 'Reset · ' + reset) : null);
     }).filter(Boolean);
   }
-  function servicePanel() {
+  function servicePanel(provider, onRefresh) {
     var box = h('div', { class: 'service-panel' });
     function update(force) {
-      box.replaceChildren(h('div', { class: 'service-title' }, 'Accounts & limits',
-        h('button', { class: 'btn sm', onclick: function () { update(true); } }, 'Refresh')));
-      (S.web ? ['server', 'claude'] : ['local', 'server', 'claude']).forEach(function (id) {
+      box.replaceChildren(h('div', { class: 'service-title' }, provider === 'claude' ? 'Account' : 'Accounts & limits',
+        h('button', { class: 'btn sm', onclick: function () { update(true); if (onRefresh) onRefresh(); } }, 'Refresh')));
+      (provider === 'claude' ? ['claude'] : S.web ? ['server'] : ['local', 'server']).forEach(function (id) {
         var name = id === 'claude' ? 'Claude' : 'Codex';
         var badge = h('span', { class: 'ai-badge' }, 'Checking…');
         var extra = h('div');
@@ -5122,8 +5122,8 @@
       page('AI', 'codex', 'Assistants',
         card('New conversations', 'chat',
           providerField()),
-        card('Codex and Claude accounts', 'network',
-          servicePanel()),
+        card('Codex accounts', 'codex',
+          servicePanel('codex')),
         window.SWAgents ? card('Other assistants', 'box', SWAgents.rows()) : null),
       page('Appearance', 'star', 'Workspace',
         card('Theme and typography', 'settings',
@@ -6296,8 +6296,8 @@
     if (w.five_hour) tip.push('5-hour limit: ' + pct(w.five_hour) + '% used' + (resetIn(w.five_hour.resetsAt) ? ', resets in ' + resetIn(w.five_hour.resetsAt) : ''));
     if (w.seven_day) tip.push('weekly limit: ' + pct(w.seven_day) + '% used' + (resetIn(w.seven_day.resetsAt) ? ', resets in ' + resetIn(w.seven_day.resetsAt) : ''));
     if (u.today) tip.push('today ≈ ' + money(u.today) + ' (API price)');
-    el.title = tip.join('\n') + '\nclick for details';
-    el.replaceChildren.apply(el, [w.five_hour ? meter('5h', w.five_hour) : null, w.seven_day ? meter('7d', w.seven_day) : null,
+    el.title = 'Claude · ' + tip.join('\n') + '\nclick for details';
+    el.replaceChildren.apply(el, [actionIcon('claude'), w.five_hour ? meter('5h', w.five_hour) : null, w.seven_day ? meter('7d', w.seven_day) : null,
       !w.five_hour && !w.seven_day ? h('span', { class: 'um' }, h('span', { class: 'ul' }, 'Claude today'), h('span', { class: 'up' }, money(u.today))) : null].filter(Boolean));
     // warn once per window when it gets close
     var f = w.five_hour;
@@ -6306,7 +6306,7 @@
       var k = f.resetsAt + ':' + level;
       if (level && S.usageWarned !== k && S.usageWarned !== f.resetsAt + ':95') {
         S.usageWarned = k;
-        toast('Claude: ' + pct(f) + '% of the 5-hour limit used' + (resetIn(f.resetsAt) ? ' — resets in ' + resetIn(f.resetsAt) : ''), 'warn', { timeout: 12000, onclick: usageDialog });
+        toast('Claude: ' + pct(f) + '% of the 5-hour limit used' + (resetIn(f.resetsAt) ? ' — resets in ' + resetIn(f.resetsAt) : ''), 'warn', { timeout: 12000, onclick: claudeUsageDialog });
       }
     }
   }
@@ -6367,7 +6367,7 @@
       rows.push(row(dk.length ? 'err' : 'ok', 'Containers', dk.length ? dk.map(function (p) { return p.name + ': ' + S.docker[p.name].bad + ' with problems'; }).join(' · ') : 'no problems',
         dk.length ? function () { dockerDialog(dk[0]); } : null));
       var u = S.usage || {}, w = liveWindows(u), top = Object.keys(w).map(function (k) { return pct(w[k]); }).sort(function (a, b) { return b - a; })[0] || 0;
-      rows.push(row(lv(top, 70, 90), 'Claude', runningTotal() + ' running · limit ' + top + '% used · today ≈ ' + money(u.today || 0) + ' (API price)', usageDialog));
+      rows.push(row(lv(top, 70, 90), 'Claude', runningTotal() + ' running · limit ' + top + '% used · today ≈ ' + money(u.today || 0) + ' (API price)', claudeUsageDialog));
       box.replaceChildren.apply(box, rows);
     }
     var t = setInterval(function () { refreshStats().then(render); }, 5000);
@@ -6420,11 +6420,32 @@
     return api('GET', 'usage').then(function (u) { S.usage = u; renderUsage(); }).catch(function () {});
   }
 
-  function usageDialog() {
+  function claudeUsageDialog() { usageDialog('claude'); }
+
+  function usageDialog(initial) {
+    var content = h('div', { class: 'usage-content' });
+    var choices = ['codex', 'claude'].map(function (id) {
+      return h('button', { class: 'usage-choice usage-' + id, onclick: function () { select(id); } },
+        actionIcon(id), id === 'codex' ? 'Codex' : 'Claude');
+    });
+    var md = openModal({ title: 'AI usage', size: 'usage-dialog',
+      body: [h('div', { class: 'usage-switch', role: 'group', 'aria-label': 'Provider' }, choices), content],
+      foot: [h('button', { class: 'btn', onclick: function () { md.close(); } }, 'Close')] });
+    function select(id) {
+      choices.forEach(function (b) { b.setAttribute('aria-pressed', String(b.classList.contains('usage-' + id))); });
+      var details = h('div', { class: 'usage-details' });
+      function showClaude() { renderClaudeUsage(details, md); }
+      var accounts = servicePanel(id, id === 'claude' ? function () { refreshUsage().then(showClaude); } : null);
+      content.replaceChildren(accounts, details);
+      content.scrollTop = 0;
+      accounts.refresh(false);
+      if (id === 'claude') showClaude();
+    }
+    select(initial === 'claude' || (initial !== 'codex' && S.settings.chatProvider === 'claude') ? 'claude' : 'codex');
+  }
+
+  function renderClaudeUsage(details, md) {
     var u = S.usage || {}, w = liveWindows(u), rows = [];
-    var panel = servicePanel();
-    rows.push(panel);
-    panel.refresh(false);
     rows.push(h('div', { class: 'sec' }, 'Claude subscription limits'));
     var keys = Object.keys(w);
     if (!keys.length) rows.push(h('div', { class: 'muted' }, 'Not known yet — shown after Claude answers in a chat here.'));
@@ -6436,6 +6457,8 @@
     });
     if (u.limits && u.limits.status === 'rejected') rows.push(h('div', { class: 'add-err' }, 'The limit is reached — Claude answers again when it resets.'));
     if (u.limits && u.limits.updated) rows.push(h('div', { class: 'muted', style: 'font-size:11.5px;margin-top:6px' }, 'As of Claude’s last answer, ' + (ago(new Date(u.limits.updated * 1000).toISOString()) || '0s') + ' ago.'));
+    var limits = h('section', { class: 'usage-block' }, rows);
+    rows = [];
     rows.push(h('div', { class: 'sec' }, 'Cost at API prices · today ' + money(u.today || 0) + ' · last 7 days ' + money(u.week || 0)));
     rows.push(h('div', { class: 'muted', style: 'font-size:11.5px;margin-bottom:8px' }, 'What the same use would cost on the Claude API. On a Claude subscription you do not pay it — it shows where the limit goes.'));
     (u.days || []).slice(0, 14).forEach(function (d) {
@@ -6445,8 +6468,7 @@
     });
     if (!(u.days || []).length) rows.push(h('div', { class: 'muted' }, 'Nothing yet.'));
     var adm = h('div');                               // admins only: everyone's use on the server
-    rows.push(adm);
-    var md = openModal({ title: 'AI usage', body: rows, foot: [h('button', { class: 'btn', onclick: function () { md.close(); } }, 'Close')] });
+    details.replaceChildren(limits, h('section', { class: 'usage-block' }, rows), adm);
     api('GET', 'admin-usage').then(function (r) {
       if (!r || !r.admin) return;
       adm.append(h('div', { class: 'sec' }, 'Everyone on the server'),
@@ -7331,7 +7353,7 @@
       e.preventDefault(); e.returnValue = '';
     });
     $('#update-note').addEventListener('click', updateDialog);
-    $('#usage').addEventListener('click', usageDialog);
+    $('#usage').addEventListener('click', claudeUsageDialog);
     $('#server-stats').addEventListener('click', statsDialog);
     $('#btn-usage').addEventListener('click', usageDialog);
     $('#btn-history').addEventListener('click', function () { historyDialog(); });

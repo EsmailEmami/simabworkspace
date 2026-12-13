@@ -56,6 +56,27 @@ const tests = {
     assert.deepStrictEqual(t.map(r => r.x.sessionId + ':' + r.depth + ':' + r.kids),
       ['P:0:2', 'c1:1:1', 'g:2:0', 'c2:1:0', 'lone:0:0', 'loopA:0:1', 'loopB:1:1']);
   },
+  async 'Claude asks: a Translate button puts the Persian under the question; the answer stays the original'() {
+    let card = null;
+    global.SWTranslate = { ready: () => true, loaded: () => Promise.resolve(), english: () => false, original: () => '', localize: () => {}, translateCard: (c) => { card = c; return Promise.resolve(); } };
+    try {
+      const { tab, feed } = newTab();
+      feed({ t: 'e', e: { type: 'control_request', request_id: 'qt', request: { subtype: 'can_use_tool', tool_name: 'AskUserQuestion',
+        input: { questions: [{ question: 'Which project?', options: [{ label: 'avahesab' }, { label: 'cheshmeh' }] }] } } } });
+      const btn = tab.msgs.querySelector('.q-tr');
+      assert.ok(btn, 'the button is there');
+      btn.click();
+      assert.ok(card && card.contains(btn), 'the whole card is translated');
+      await new Promise((r) => setImmediate(r));
+      assert.strictEqual(tab.msgs.querySelector('.q-tr'), null, 'gone once translated');
+      tab.dispose();
+    } finally { delete global.SWTranslate; }
+    const { tab, feed } = newTab();
+    feed({ t: 'e', e: { type: 'control_request', request_id: 'qn', request: { subtype: 'can_use_tool', tool_name: 'AskUserQuestion',
+      input: { questions: [{ question: 'Which?', options: [{ label: 'A' }] }] } } } });
+    assert.strictEqual(tab.msgs.querySelector('.q-tr'), null, 'no translation provider: no button');
+    tab.dispose();
+  },
   async 'EN chat: a Persian prompt waits for its translation, goes out in English with the Persian under it; a failed translation keeps the text'() {
     const { tab, feed, ws } = newTab();
     const sent = [];
@@ -74,6 +95,7 @@ const tests = {
       assert.strictEqual(sent.length, 0, 'second Enter does not send the original');
       await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r));
       assert.deepStrictEqual(sent.map((m) => m.content[0].text), ['fix the bug'], 'the English goes out by itself');
+      assert.match(sent[0].content[1].text, /^<system-reminder>.*reply in English only/, 'Claude is told to answer in English');
       assert.strictEqual(tab.ta.value, '');
       const um = tab.msgs.querySelectorAll('.umsg'); const last = um[um.length - 1];
       assert.strictEqual(last.querySelector('.ubody').textContent, 'fix the bug');

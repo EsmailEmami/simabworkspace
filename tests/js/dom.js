@@ -107,6 +107,8 @@ class Element extends Node {
     sel = sel.trim();
     if (sel[0] === '#') return this.id === sel.slice(1) || this.attrs.id === sel.slice(1);
     if (sel[0] === '.') return sel.slice(1).split('.').every((c) => this.classList.contains(c));
+    const av = /^\[([\w-]+)=["']?([^"'\]]*)["']?\]$/.exec(sel);   // [attr=value]
+    if (av) return this.getAttribute ? this.getAttribute(av[1]) === av[2] : this.attrs[av[1]] === av[2];
     if (sel[0] === '[') return this.dataset[sel.slice(6, -1)] !== undefined || sel.slice(1, -1) in this.attrs;
     return this.tagName === sel.toUpperCase();
   }

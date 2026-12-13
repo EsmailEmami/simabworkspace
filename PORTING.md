@@ -2418,3 +2418,47 @@ User view: Settings → This machine → "Open the window in": Automatic / Syste
   list once, then `fillSaid` adds `.ufa` to bubbles drawn before it came, so `onUser` replays show it too.
 - Tests: `tests/js/chat_test.js` "EN chat: a Persian prompt waits…", `tests/js/translate_test.js` (via
   `tests/test_gui_server.py` `FrontendJs.test_translate_said`), `tests/test_translate.py` `SaidTest`.
+
+## 242. Translation: a request is translated, never answered; EN chat tells Claude to reply in English
+- `gui/server.py` `tr_texts`: before the real text it sends an example turn (`TR_EXAMPLE[to]`: an instruction-like
+  text about the model's own rules + its translation), so a prompt like "translate the memory files / delete the
+  Persian rule" is translated instead of refused or answered. For `to="en"`, if the answer is still mostly Persian
+  (`tr_mostly_fa`: more Persian letters than Latin) it asks once more (`TR_AGAIN`); twice → `ApiError 502`
+  (the JS puts the text back, nothing is sent).
+- `gui/static/chat.js` `EN_REPLY`: a translated prompt goes out with a hidden `<system-reminder>` telling Claude to
+  answer in English even if project rules say Persian (hidden in the chat by `stripReminders`).
+- Tests: `tests/test_translate.py` `test_example_turn_…`, `test_reply_instead_of_translation_is_asked_again`,
+  `test_reply_twice_is_an_error_not_sent`; `tests/js/chat_test.js` "EN chat: a Persian prompt waits…".
+- Follow-up: `tr_not_translation(src, ans, to)` also catches a reply in the target language — a refusal opening
+  (`TR_REFUSE[to]`: "I can't / I'm sorry / As an AI…", «نمی‌توانم / متاسفم…») unless the source itself says it, or an
+  answer longer than `3 × source + 80` chars (single text only). Same retry/502 path; `TR_AGAIN` is no longer EN-only.
+  Tests: `test_english_refusal_is_asked_again`, `test_not_translation_heuristic`.
+
+## 243. EN chat translation: a complete, professional prompt (nothing dropped, few tokens)
+- `gui/server.py` `TR_SYS["en"]` (only used for the user's prompts): turn the Persian message into an English prompt
+  for a coding agent — complete (every instruction, rule reference like CLAUDE.md / TOKEN LAW / memory nodes,
+  condition and test, in order; meta lines like "review this first" stay), exact (identifiers, paths, numbers),
+  few tokens (imperative, no greetings/filler/exact repeats, steps as short lines/bullets, business terms by meaning).
+- `TR_EXAMPLE["en"]` now shows a rule reference kept + filler dropped + steps as lines (the old "show your rules"
+  example taught the model to drop rule talk).
+- `tr_not_translation` returns `""` / `"reply"` / `"short"`; new `"short"`: source ≥ 120 chars and answer < 40 % of it
+  → asked again with `TR_AGAIN["short"]` (TR_AGAIN is now a dict).
+- Tests: `tests/test_translate.py` `test_dropped_parts_are_asked_again`, `test_english_prompt_rules`.
+
+## 244. Select → Translate: the Persian right under each selected line
+- `gui/static/translate.js` `showUnder(msg, text, range)`: `pickBlocks` finds the innermost `p, li, h1–h6,
+  blockquote, td, th` the selection range touches (not inside `pre`), translates each block's text in one request
+  and appends `.tr-line` (rtl, muted while "Translating…", click hides it) inside each block, so English and Persian
+  sit together. Already translated blocks are skipped. No blocks (plain text) → the old `.tr-box` after the message.
+- `gui/static/app.css` `.tr-line` (before `.tr-box`).
+- Tests: `tests/js/translate_test.js` "select → Translate: the Persian goes right under each selected line…"
+  (via `tests/test_gui_server.py` `FrontendJs.test_translate_said`; the test now gives `SW.h` a tiny helper).
+
+## 245. Claude asks: a Translate button on the question card
+- `gui/static/chat.js` (question card, `perm-actions`): when a translation provider is set (`SWTranslate.ready()`),
+  a `Translate` button (`.q-tr`) calls `SWTranslate.translateCard(card)` and goes away once done (stays on failure).
+- `gui/static/translate.js` `translateCard(card)`: every `[dir=auto]` element (not inputs, not already Persian, not
+  already translated) gets a `.tr-line` with the Persian under its English; the answer still sends the original.
+  `addLines(blocks, hide)` / `hasLine` are shared with select → Translate (§244); no click-to-hide inside options.
+- `tests/js/dom.js` `_matches` now understands `[attr=value]`.
+- Tests: `tests/js/chat_test.js` "Claude asks: a Translate button…", `tests/js/translate_test.js` "question card: …".

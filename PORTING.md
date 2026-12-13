@@ -2550,3 +2550,11 @@ User view: Settings → This machine → "Open the window in": Automatic / Syste
 - Include the fold icon and app.css project navigator rules. Keep issues visible when collapsed and
   use the header overflow menu for both states. The sticky toolbar remains inside the list scroller.
 - No new API. Include the version bump, tests/js/app_test.js project card and Git filter cases.
+
+## 253. Codex default model (1.99.3, 06c4f3c)
+
+- Port DEFAULT_CODEX_MODEL and new_codex_defaults in gui/server.py for fresh build_chat
+  and build_agent_chat sessions. Leave resume paths and other agents unchanged.
+- Distinguish the explicit Settings selection (defaultModel in agents_list, agents_save
+  and gui/static/agents.js) from last session model and probe results. Test with
+  tests/test_codex.py and tests/test_agents.py. Include the version bump.

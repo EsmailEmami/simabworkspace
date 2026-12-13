@@ -1095,6 +1095,31 @@ const tests = {
     global.apiImpl = () => Promise.resolve({});
   },
 
+  'Codex preserves answers for identical question texts'() {
+    const { tab, feed, ws } = newTab();
+    tab.codex = true;
+    const questions = ['local', 'remote'].map(id => ({ id, question: 'Where?', options: [{ label: 'A' }, { label: 'B' }] }));
+    feed({ t: 'e', e: { type: 'control_request', request_id: 'pair', request: { subtype: 'can_use_tool',
+      tool_name: 'AskUserQuestion', input: { questions } } } });
+    const card = byClass(tab.msgs, 'q-card')[0];
+    byClass(card, 'q-opt')[0].click();
+    byClass(card, 'q-opt')[3].click();
+    card.querySelector('.q-next').click();
+    assert.deepStrictEqual(ws.sent.pop().input, { answers: { local: 'A', remote: 'B' }, byQuestionId: true });
+  },
+  'Codex can remove a queued message without stopping the turn'() {
+    const { tab, feed, ws } = newTab();
+    ws.onopen();
+    tab.codex = true;
+    tab.applyInit({ projectRules: ['AGENTS.md'] });
+    assert.deepStrictEqual(tab.projectRules, ['AGENTS.md']);
+    feed({ t: 'e', e: { type: 'user', queueKey: 'key', message: { content: [{ type: 'text', text: 'later' }] } } });
+    const row = byClass(tab.msgs, 'steer-row')[0];
+    row.lastChild.click();
+    assert.deepStrictEqual(ws.sent.pop(), { t: 'drop_queued', key: 'key' });
+    feed({ t: 'e', e: { type: '_codex_queue', key: 'key', state: 'removed' } });
+    assert.strictEqual(byClass(tab.msgs, 'umsg').length, 0);
+  },
   'Steer targets the selected queued Codex message and keeps rejected messages available'() {
     const { tab, feed, ws } = newTab();
     ws.onopen();

@@ -59,7 +59,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.99.10"
+VERSION = "1.99.11"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -574,6 +574,16 @@ class Store:
             if effort in CHAT_EFFORTS:
                 pp["chatEffort"] = effort
                 self.data["settings"]["chatEffort"] = effort
+            self.save()
+
+    def set_codex_prefs(self, project, agent, mode=None, effort=None):
+        # Permission modes must not leak between the PC, server and Claude.
+        with self.lock:
+            pp = self.data["projects"].setdefault(project or "", {})
+            if mode in CHAT_MODES:
+                pp[agent + "Mode"] = mode
+            if effort in CHAT_EFFORTS:
+                pp[agent + "Effort"] = effort
             self.save()
 
     def set_chat_pc(self, project: str, conv: str, dev: str):
@@ -4699,10 +4709,10 @@ class ChatSession:
                 self._log({"type": "_error", "text": "message not sent — Claude is not running"})
                 return
             self._ask_title(content)
-        elif t == "steer" and self.agent in ("codex", "codex-server"):
+        elif t in ("steer", "drop_queued") and self.agent in ("codex", "codex-server"):
             key = m.get("key")
             if isinstance(key, str) and re.fullmatch(r"[a-f0-9]{32}", key):
-                self._write({"type": "_steer", "key": key})
+                self._write({"type": "_" + t, "key": key})
         elif t == "perm":
             self.answer_permission(m.get("id"), m.get("allow") is True, m.get("always") is True,
                                    m.get("message") if isinstance(m.get("message"), str) else "",
@@ -5145,6 +5155,13 @@ def agent_argv(a: dict, cwd: str, mode="", model="", resume="", effort="") -> li
 DEFAULT_CODEX_MODEL = "gpt-6.3-astra"
 
 
+def codex_prefs(spec, pp):
+    agent = spec["agent"]
+    mode = spec.get("mode") or pp.get(agent + "Mode")
+    effort = spec.get("effort") or pp.get(agent + "Effort")
+    return mode if mode in CHAT_MODES else "default", effort if effort in CHAT_EFFORTS else "low"
+
+
 def new_codex_defaults(spec, preferred=None):
     """New chats use the requested launch options or Astra Low, independent of Claude preferences."""
     model = spec.get("model")
@@ -5206,7 +5223,9 @@ def build_agent_chat(spec: dict, app) -> dict:
 
         def make_argv(mode_, model_, resume_, effort_="", relay=None, pc=""):
             return agent_argv(a, cwd, mode_, model_, resume_, effort_)
-    effort = chat_effort(app.store.settings.get("chatEffort")) if aid == "codex" else ""
+    effort = ""
+    if aid == "codex":
+        mode, effort = codex_prefs(spec, pp)
     if aid == "codex" and not resume:
         model, effort = new_codex_defaults(spec, (a or {}).get("defaultModel"))
     title = spec.get("title") if isinstance(spec.get("title"), str) and spec.get("title").strip() else f"{name} · {pname or 'home'}"
@@ -5238,6 +5257,8 @@ def build_chat(spec: dict, conf: ServerConf, store: Store, projects: list, prefe
     model = chat_model(pp["chatModel"] if "chatModel" in pp else s.get("chatModel", ""))
     effort = chat_effort(pp["chatEffort"] if "chatEffort" in pp else s.get("chatEffort", ""))
     codex = spec.get("agent") == "codex-server"
+    if codex:
+        mode, effort = codex_prefs(spec, pp)
     if codex and not resume:
         model, effort = new_codex_defaults(spec)
     elif codex:
@@ -14033,6 +14054,9 @@ class App:
                 if built.get("agent") and "model" in k:
                     self.store.update_settings({"codexModel": k["model"]})
                     return
+                if built.get("agent") == "codex-server":
+                    self.store.set_codex_prefs(a[0], "codex-server", **k)
+                    return
                 self.store.set_chat_prefs(*a, **k)
                 self.layout_changed(settings=("chatMode", "chatModel", "chatEffort"))
             c.remember = remember
@@ -16346,11 +16370,11 @@ class App:
         aid = built["agent"]
 
         def remember(project, mode=None, model=None, effort=None):
-            if mode is not None:
+            if aid == "codex" and (mode is not None or effort is not None):
+                self.store.set_codex_prefs(project, aid, mode, effort)
+            elif mode is not None:
                 self.store.set_chat_prefs(project, mode=mode)
                 self.layout_changed(settings=("chatMode",))
-            if effort is not None and aid == "codex":
-                self.store.set_chat_prefs(project, effort=effort)
             if model is not None and not self.web:
                 self.agents_save({"op": "model", "id": aid, "model": model, "sessionOnly": True})
         c.remember = remember

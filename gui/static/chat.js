@@ -998,6 +998,7 @@
 
   P.applyInit = function (init) {
     var self = this;
+    if (this.codex) this.projectRules = init.projectRules || [];
     if (Array.isArray(init.commands)) this.commands = init.commands.map(function (c) { return typeof c === 'string' ? { name: c } : c; });
     if (Array.isArray(init.models) && init.models.length) {
       var cur = this.model || this.modelSel.value || (this.agent ? '' : 'opus');
@@ -1581,9 +1582,13 @@
     var self = this;
     var btn = h('button', { class: 'btn sm steer', title: 'Send into the current Codex turn instead of waiting',
       onclick: function () {
-        if (self.send({ t: 'steer', key: key })) { btn.disabled = true; btn.textContent = 'Steering…'; }
+        if (self.send({ t: 'steer', key: key })) { btn.disabled = drop.disabled = true; btn.textContent = 'Steering…'; }
       } }, '↪ Steer');
-    var row = h('div', { class: 'qlabel steer-row', dir: 'ltr' }, 'Queued', btn);
+    var drop = h('button', { class: 'btn sm', title: 'Remove from queue', 'aria-label': 'Remove from queue',
+      onclick: function () {
+        if (self.send({ t: 'drop_queued', key: key })) btn.disabled = drop.disabled = true;
+      } }, '×');
+    var row = h('div', { class: 'qlabel steer-row', dir: 'ltr' }, 'Queued', btn, drop);
     bubble.append(row);
     if (!this.steerRows) this.steerRows = new Map();
     this.steerRows.set(key, row);
@@ -1594,13 +1599,14 @@
     if (!row) return;
     if (e.state === 'queued') {
       var btn = row.querySelector('button');
-      btn.disabled = false;
+      row.lastChild.disabled = btn.disabled = false;
       btn.textContent = '↪ Steer';
       if (!this.replaying) toast('Could not steer. Message is still queued.', 'warn');
       return;
     }
     this.steerRows.delete(e.key);
-    if (e.state === 'started') row.remove();
+    if (e.state === 'removed') row.parentNode.remove();
+    else if (e.state === 'started') row.remove();
     else if (e.state === 'steered') row.textContent = '↪ Steered';
     else row.textContent = 'Delivery unconfirmed · Check the conversation before resending';
   };
@@ -2086,12 +2092,13 @@
     }
     function submit() {
       var answers = {};
+      var byId = self.codex && qs.every(function (q) { return !!q.id; });
       for (var i = 0; i < qs.length; i++) {
         var v = value(i);
         if (!v) { toast('Answer every question (or Skip)', 'warn'); go(i); return; }
-        answers[qs[i].question] = v;
+        answers[byId ? qs[i].id : qs[i].question] = v;
       }
-      self.answer(rid, true, false, '', { answers: answers });
+      self.answer(rid, true, false, '', byId ? { answers: answers, byQuestionId: true } : { answers: answers });
     }
     function done(qi) { if (qi >= last) submit(); else go(qi + 1); }   // one choice made: on to the next step
 
@@ -2916,6 +2923,9 @@
     }
     SW.showMenu(x, y, read.concat([
       { label: 'Rename…', action: function () { SW.renameTab(self); } },
+      this.codex && this.projectRules ? { label: 'Project rules · ' + this.projectRules.length, action: function () {
+        toast(self.projectRules.length ? 'Found at chat start: ' + self.projectRules.join(' · ') : 'No project rules found in the working folder at chat start.', 'ok');
+      } } : null,
       { label: 'New conversation', action: function () { self.newChat(); } },
       this.agent ? null : { label: 'Continue in a new chat (with a summary)', action: function () { self.handoff(); } },
       this.agent ? null : { label: 'Compact this conversation', action: function () { self.compact(); } },

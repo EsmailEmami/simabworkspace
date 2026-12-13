@@ -651,8 +651,13 @@ class CodexBridge(Bridge):
             instructions = ("When you need the user to choose between options, use request_user_input "
                             "if available instead of listing choices in chat. Group related questions, "
                             "use distinct question texts in the user's language and wait for the answers.")
-            if os.path.isfile(os.path.join(self.cwd, "CLAUDE.md")):
-                instructions += " Read and follow the project's CLAUDE.md before working."
+            self.rules = [name for name in ("AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "CLAUDE.local.md")
+                          if os.path.isfile(os.path.join(self.cwd, name))]
+            if self.rules:
+                effective = [n for n in self.rules if n != "AGENTS.md" or "AGENTS.override.md" not in self.rules]
+                instructions += (" Before working, review the project rules in " + ", ".join(effective) +
+                                 ". Follow applicable project rules, including referenced memory instructions. "
+                                 "Prefer the applicable Codex AGENTS instructions if project files disagree.")
             args["developerInstructions"] = instructions
             if self.want_model:
                 args["model"] = self.want_model
@@ -697,6 +702,9 @@ class CodexBridge(Bridge):
                 inputs.append({"type": "image", "url": "data:%s;base64,%s" % (src["media_type"], src["data"])})
         return inputs
 
+    def init_answer(self):
+        return dict(super().init_answer(), projectRules=self.rules)
+
     def steer(self, key):
         # Serialize with dequeue. A successful steer consumes the queued turn.
         with self.queue_lock:
@@ -718,6 +726,12 @@ class CodexBridge(Bridge):
             out({"type": "_codex_queue", "key": key, "state": state})
 
     def from_panel(self, m):
+        if m.get("type") == "_drop_queued":
+            key = m["key"]
+            with self.queue_lock:
+                if self.queued.pop(key, None) is not None:
+                    out({"type": "_codex_queue", "key": key, "state": "removed"})
+            return
         if m.get("type") == "_steer":
             self.steer(m["key"])
             return
@@ -805,8 +819,10 @@ class CodexBridge(Bridge):
         allow = (resp or {}).get("behavior") == "allow"
         result = {"decision": "accept" if allow else "decline"}
         if questions:
-            answers = (resp.get("updatedInput") or {}).get("answers", {}) if allow else {}
-            result = {"answers": {q["id"]: {"answers": [answers[q["question"]]]} for q in questions if q["question"] in answers}}
+            data = (resp.get("updatedInput") or {}) if allow else {}
+            answers = data.get("answers", {})
+            field = "id" if data.get("byQuestionId") else "question"
+            result = {"answers": {q["id"]: {"answers": [answers[q[field]]]} for q in questions if q[field] in answers}}
         self.send({"id": jid, "result": result})
 
     def item(self, item, done):

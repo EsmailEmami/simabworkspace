@@ -92,6 +92,8 @@ for line in sys.stdin:
     def test_resume_and_stream(self):
         b = self.b
         Path(self.cwd, "CLAUDE.md").write_text("Project rules")
+        for name in ("AGENTS.md", "AGENTS.override.md", "CLAUDE.local.md"):
+            Path(self.cwd, name).write_text("private rule body")
         b.resume = "c1"
         b.call = Mock(side_effect=[{}, {"account": {"type": "chatgpt"}},
                       {"data": [{"model": "gpt-test"}]},
@@ -101,7 +103,13 @@ for line in sys.stdin:
         b.setup()
         self.assertEqual(b.ready_error, "")
         self.assertEqual(b.call.call_args.args[0], "thread/resume")
-        self.assertIn("CLAUDE.md", b.call.call_args.args[1]["developerInstructions"])
+        rules = b.call.call_args.args[1]["developerInstructions"]
+        self.assertIn("CLAUDE.md", rules)
+        self.assertIn("CLAUDE.local.md", rules)
+        self.assertIn("AGENTS.override.md", rules)
+        self.assertNotIn("AGENTS.md", rules)
+        self.assertIn("AGENTS.md", b.init_answer()["projectRules"])
+        self.assertNotIn("private rule body", str(b.init_answer()))
         self.assertEqual([x["message"]["content"][0]["text"] for x in self.events], ["سلام", "old"])
         b.started = 0
         def event(method, **params):
@@ -183,6 +191,33 @@ for line in sys.stdin:
                 session._write.assert_not_called()
             else:
                 session._write.assert_called_once_with({"type": "_steer", "key": "a" * 32})
+
+    def test_drop_queued(self):
+        b = self.b
+        b.from_panel({"type": "user", "message": {"content": "later"}})
+        key = self.events[-1]["queueKey"]
+        b.from_panel({"type": "_drop_queued", "key": key})
+        self.assertEqual(self.events[-1]["state"], "removed")
+        b.prompts.get = Mock(side_effect=[key, StopIteration])
+        with self.assertRaises(StopIteration):
+            b._prompt_loop()
+        b.send.assert_not_called()
+
+    def test_duplicate_question_text(self):
+        qs = [{"id": k, "question": "Which?"} for k in ("pc", "server")]
+        self.b._agent_request({"id": 13, "method": "item/tool/requestUserInput", "params": {"questions": qs}})
+        self.b.answer_ask(self.events[-1]["request_id"], {"behavior": "allow", "updatedInput": {
+            "byQuestionId": True, "answers": {"pc": "A", "server": "B"}}})
+        self.b.send.assert_called_once_with({"id": 13, "result": {"answers": {
+            "pc": {"answers": ["A"]}, "server": {"answers": ["B"]}}}})
+
+    def test_separate_project_preferences(self):
+        self.store.set_chat_prefs("p", mode="auto", effort="high")
+        self.store.set_codex_prefs("p", "codex", "plan", "xhigh")
+        pp = self.store.data["projects"]["p"]
+        self.assertEqual(sw.codex_prefs({"agent": "codex-server"}, pp), ("default", "low"))
+        self.assertEqual(sw.codex_prefs({"agent": "codex"}, pp), ("plan", "xhigh"))
+        self.assertEqual((pp["chatMode"], pp["chatEffort"]), ("auto", "high"))
 
     def test_plan_and_image(self):
         b = self.b
@@ -283,7 +318,7 @@ for line in sys.stdin:
         self.assertEqual(b["spec"]["agent"], "codex-server")
         self.assertEqual((b["model"], b["effort"]), ("gpt-6.3-astra", "low"))
         self.store.update_settings({"codexModel": "gpt-test", "chatEffort": "high"})
-        for resume, expected in [("", ("gpt-6.3-astra", "low")), ("12345678-1234-1234-1234-123456789abc", ("gpt-test", "high"))]:
+        for resume, expected in [("", ("gpt-6.3-astra", "low")), ("12345678-1234-1234-1234-123456789abc", ("gpt-test", "low"))]:
             chat = sw.build_chat({"agent": "codex-server", "resume": resume},
                                  sw.ServerConf("u", "host", "22", ""), self.store, [])
             self.assertEqual((chat["model"], chat["effort"]), expected)

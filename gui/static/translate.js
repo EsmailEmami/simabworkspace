@@ -96,15 +96,46 @@
     var node = sel.anchorNode && (sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement);
     var msg = node && node.closest && node.closest('.amsg, .umsg');
     if (!msg) return;
-    var r = sel.getRangeAt(0).getBoundingClientRect();
+    var range = sel.getRangeAt(0), r = range.getBoundingClientRect();
     var h = SW().h;
     btn = h('button', { class: 'btn sm tr-pop', style: 'top:' + Math.max(4, r.top - 34) + 'px;left:' + Math.max(4, r.left) + 'px',
       onmousedown: function (e) { e.preventDefault(); },
-      onclick: function () { hideBtn(); showUnder(msg, text); } }, 'Translate');
+      onclick: function () { hideBtn(); showUnder(msg, text, range); } }, 'Translate');
     document.body.append(btn);
   }
-  function showUnder(msg, text) {
+  // the paragraphs / list items / headings the selection touches (innermost only; code blocks stay as they are)
+  var BLOCKS = 'p,li,h1,h2,h3,h4,h5,h6,blockquote,td,th';
+  function pickBlocks(msg, range) {
+    if (!range || !range.intersectsNode) return [];
+    var all = Array.prototype.slice.call(msg.querySelectorAll(BLOCKS)).filter(function (b) {
+      return range.intersectsNode(b) && !b.closest('pre, .tr-line') && blockText(b);
+    });
+    return all.filter(function (b) { return !all.some(function (o) { return o !== b && b.contains(o); }); });
+  }
+  function blockText(b) {
+    return Array.prototype.map.call(b.childNodes, function (c) {
+      return c.classList && c.classList.contains('tr-line') ? '' : c.textContent;
+    }).join('').trim();
+  }
+  function showUnder(msg, text, range) {
     var h = SW().h;
+    // the Persian right under each selected line, so the English and its translation sit together
+    var picked = pickBlocks(msg, range);
+    var blocks = picked.filter(function (b) {   // already translated: not again
+      return !Array.prototype.some.call(b.childNodes, function (c) { return c.classList && c.classList.contains('tr-line'); });
+    });
+    if (picked.length) {
+      if (!blocks.length) return;
+      var outs = blocks.map(function (b) {
+        var o = h('div', { class: 'tr-line muted', dir: 'rtl', title: 'Click to hide', onclick: function () { o.remove(); } }, 'Translating…');
+        b.append(o);
+        return o;
+      });
+      translate(blocks.map(blockText), 'fa').then(function (t) {
+        outs.forEach(function (o, i) { o.textContent = t[i] || ''; o.classList.remove('muted'); });
+      }).catch(function (e) { outs.forEach(function (o) { o.textContent = 'Translate failed: ' + e.message; }); });
+      return;
+    }
     var lines = text.split('\n').map(function (l) { return l.trim(); }).filter(Boolean);
     var box = h('div', { class: 'tr-box' }, h('div', { class: 'muted' }, 'Translating…'));
     msg.after(box);

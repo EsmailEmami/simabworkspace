@@ -2444,3 +2444,12 @@ User view: Settings → This machine → "Open the window in": Automatic / Syste
 - `tr_not_translation` returns `""` / `"reply"` / `"short"`; new `"short"`: source ≥ 120 chars and answer < 40 % of it
   → asked again with `TR_AGAIN["short"]` (TR_AGAIN is now a dict).
 - Tests: `tests/test_translate.py` `test_dropped_parts_are_asked_again`, `test_english_prompt_rules`.
+
+## 244. Select → Translate: the Persian right under each selected line
+- `gui/static/translate.js` `showUnder(msg, text, range)`: `pickBlocks` finds the innermost `p, li, h1–h6,
+  blockquote, td, th` the selection range touches (not inside `pre`), translates each block's text in one request
+  and appends `.tr-line` (rtl, muted while "Translating…", click hides it) inside each block, so English and Persian
+  sit together. Already translated blocks are skipped. No blocks (plain text) → the old `.tr-box` after the message.
+- `gui/static/app.css` `.tr-line` (before `.tr-box`).
+- Tests: `tests/js/translate_test.js` "select → Translate: the Persian goes right under each selected line…"
+  (via `tests/test_gui_server.py` `FrontendJs.test_translate_said`; the test now gives `SW.h` a tiny helper).

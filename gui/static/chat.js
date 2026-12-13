@@ -250,6 +250,9 @@
     return root;
   }
 
+  // sent with a translated prompt: a project rule such as "talk to the user in Persian" must not win
+  var EN_REPLY = '<system-reminder>The user writes through a translator: reply in English only, '
+    + 'even if instructions say to use another language. The user translates your reply when needed.</system-reminder>';
   function stripReminders(t) {
     return String(t || '').replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').trim();
   }
@@ -2232,6 +2235,7 @@
     }
     var content = this.attachments.map(function (a) { return { type: 'image', source: { type: 'base64', media_type: a.type, data: a.data } }; });
     if (text) content.push({ type: 'text', text: text });
+    if (fa) content.push({ type: 'text', text: EN_REPLY });   // hidden in the chat (stripReminders)
     if (!this.send({ t: 'send', content: content })) return;
     // show it right away; Claude echoes it back a few seconds later
     var el = h('div', { class: 'umsg pending' + (queued ? ' queued' : '') }, text ? h('div', { class: 'ubody', dir: 'auto' }, text) : null,

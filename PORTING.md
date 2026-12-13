@@ -2418,3 +2418,18 @@ User view: Settings → This machine → "Open the window in": Automatic / Syste
   list once, then `fillSaid` adds `.ufa` to bubbles drawn before it came, so `onUser` replays show it too.
 - Tests: `tests/js/chat_test.js` "EN chat: a Persian prompt waits…", `tests/js/translate_test.js` (via
   `tests/test_gui_server.py` `FrontendJs.test_translate_said`), `tests/test_translate.py` `SaidTest`.
+
+## 242. Translation: a request is translated, never answered; EN chat tells Claude to reply in English
+- `gui/server.py` `tr_texts`: before the real text it sends an example turn (`TR_EXAMPLE[to]`: an instruction-like
+  text about the model's own rules + its translation), so a prompt like "translate the memory files / delete the
+  Persian rule" is translated instead of refused or answered. For `to="en"`, if the answer is still mostly Persian
+  (`tr_mostly_fa`: more Persian letters than Latin) it asks once more (`TR_AGAIN`); twice → `ApiError 502`
+  (the JS puts the text back, nothing is sent).
+- `gui/static/chat.js` `EN_REPLY`: a translated prompt goes out with a hidden `<system-reminder>` telling Claude to
+  answer in English even if project rules say Persian (hidden in the chat by `stripReminders`).
+- Tests: `tests/test_translate.py` `test_example_turn_…`, `test_reply_instead_of_translation_is_asked_again`,
+  `test_reply_twice_is_an_error_not_sent`; `tests/js/chat_test.js` "EN chat: a Persian prompt waits…".
+- Follow-up: `tr_not_translation(src, ans, to)` also catches a reply in the target language — a refusal opening
+  (`TR_REFUSE[to]`: "I can't / I'm sorry / As an AI…", «نمی‌توانم / متاسفم…») unless the source itself says it, or an
+  answer longer than `3 × source + 80` chars (single text only). Same retry/502 path; `TR_AGAIN` is no longer EN-only.
+  Tests: `test_english_refusal_is_asked_again`, `test_not_translation_heuristic`.

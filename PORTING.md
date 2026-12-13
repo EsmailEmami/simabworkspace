@@ -2620,3 +2620,7 @@ In gui/acp_bridge.py main enable features.default_mode_request_user_input via pr
 ## 260. Codex Steer (1.99.10, 200e0f8)
 
 Queued user bubbles gain Steer until dequeue. gui/static/chat.js steerButton/queueState and app.css .steer-row use bridge queue IDs. gui/server.py ChatSession.handle forwards validated keys for both Codex providers and restores busy at dequeue. gui/acp_bridge.py CodexBridge.steer serializes turn/steer with dequeue using expectedTurnId and shared text/image conversion. Rejection retains queue position, uncertain delivery after timeout suppresses automatic resend. No other agents changed. Test test_codex, BashScript syntax and tests/js/chat_test.js.
+
+## 261. Codex project rules and chat review (1.99.11, f39ae77)
+
+In gui/acp_bridge.py setup and init_answer list root rule filenames only. AGENTS.override replaces AGENTS for instructions. Include CLAUDE.local alongside CLAUDE. gui/static/chat.js menu shows discovered names, questionCard keys answers by Codex ID with legacy bridge fallback, and queue rows can remove pending messages. gui/server.py ChatSession.handle routes drop_queued using the bridge queue lock. Store.set_codex_prefs and codex_prefs keep mode and resume effort per project and execution target, independent of Claude. Default to asking and Low, new chats still use Astra Low unless overridden. Tests test_codex, ChatProtocol, ChatHelpers, BashScript syntax and tests/js/chat_test.js.

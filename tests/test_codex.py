@@ -130,6 +130,18 @@ for line in sys.stdin:
         b.from_panel({"type": "control_request", "request_id": "stop", "request": {"subtype": "interrupt"}})
         self.assertEqual(b.send.call_args.args[0]["method"], "turn/interrupt")
 
+    def test_choice_card_round_trip(self):
+        questions = [{"id": key, "question": key + "?", "options": [{"label": "A"}, {"label": "B"}]}
+                     for key in ("first", "second")]
+        self.b._agent_request({"id": 12, "method": "item/tool/requestUserInput", "params": {"questions": questions}})
+        card = self.events[-1]
+        self.assertEqual(card["request"]["tool_name"], "AskUserQuestion")
+        self.assertEqual(card["request"]["input"]["questions"], questions)
+        self.b.answer_ask(card["request_id"], {"behavior": "allow", "updatedInput": {
+            "answers": {"second?": "custom", "first?": "B"}}})
+        self.b.send.assert_called_once_with({"id": 12, "result": {"answers": {
+            "first": {"answers": ["B"]}, "second": {"answers": ["custom"]}}}})
+
     def test_plan_and_image(self):
         b = self.b
         b.mode = "plan"
@@ -179,6 +191,7 @@ for line in sys.stdin:
         exe = Path(self.cwd, "codex")
         exe.write_text("#!" + sys.executable + "\n" + r'''
 import json, sys
+assert sys.argv[1:] == ["-c", "features.default_mode_request_user_input=true", "app-server"]
 def emit(**obj):
     print(json.dumps(obj), flush=True)
 for line in sys.stdin:
@@ -186,6 +199,8 @@ for line in sys.stdin:
     method = msg.get("method")
     if method == "initialized":
         continue
+    if method == "thread/start":
+        assert "request_user_input" in msg["params"]["developerInstructions"]
     results = {"initialize": {}, "account/read": {"account": {"type": "chatgpt"}},
                "model/list": {"data": [{"model": "gpt-test"}]},
                "thread/start": {"thread": {"id": "test-thread"}, "model": "gpt-test"},

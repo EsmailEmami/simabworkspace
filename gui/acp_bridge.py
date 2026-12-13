@@ -648,8 +648,12 @@ class CodexBridge(Bridge):
                            for m in models if not m.get("hidden")]
             self.cwd = os.path.abspath(self.cwd)
             args = {"cwd": self.cwd, "approvalPolicy": "on-request", "sandbox": "read-only"}
+            instructions = ("When you need the user to choose between options, use request_user_input "
+                            "if available instead of listing choices in chat. Group related questions, "
+                            "use distinct question texts in the user's language and wait for the answers.")
             if os.path.isfile(os.path.join(self.cwd, "CLAUDE.md")):
-                args["developerInstructions"] = "Read and follow the project's CLAUDE.md before working."
+                instructions += " Read and follow the project's CLAUDE.md before working."
+            args["developerInstructions"] = instructions
             if self.want_model:
                 args["model"] = self.want_model
             if self.resume:
@@ -825,6 +829,8 @@ class CodexBridge(Bridge):
 def main(argv):
     o, cmd = parse(argv)
     cls = CodexBridge if cmd[1:] == ["app-server"] and o["name"] == "Codex" else Bridge
+    if cls is CodexBridge and not o["probe"]:
+        cmd = [cmd[0], "-c", "features.default_mode_request_user_input=true", *cmd[1:]]
     b = cls(cmd, o["cwd"], o["name"], o["resume"], o["model"], o["mode"])
     b.effort = o["effort"]
     if o["probe"]:

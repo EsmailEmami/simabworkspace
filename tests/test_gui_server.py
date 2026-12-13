@@ -1708,6 +1708,16 @@ def find_node():
 class FrontendJs(unittest.TestCase):
     """Runs the browser code (chat.js, app.js) under node with a tiny fake DOM."""
 
+    def test_workspace_frames(self):
+        css = (ROOT / "gui" / "static" / "app.css").read_text()
+        self.assertIn("#layout, .group { background: transparent; }", css)
+        self.assertIn(".group { gap: var(--frame-gap); }", css)
+        frame = css.split("#rail, #sidebar, .gbar, .gpanes, #empty {", 1)[1].split("}", 1)[0]
+        self.assertIn("border-radius: var(--frame-radius)", frame)
+        self.assertIn("overflow: hidden", frame)
+        self.assertIn("body.compact.side-open #rail", css)
+        self.assertIn(".gpanes .pane, .pane.colored::after { border-radius:", css)
+
     def test_workspace_fonts(self):
         static = ROOT / "gui" / "static"
         css = (static / "app.css").read_text()
@@ -2720,7 +2730,7 @@ class BashScript(unittest.TestCase):
         self.assertEqual(subprocess.run(["bash", "-n", str(script)]).returncode, 0)
         text = script.read_text()
         self.assertIn("gui)", text)
-        self.assertIn('VERSION="1.99.0"', text)
+        self.assertIn('VERSION="1.99.1"', text)
 
 
 if __name__ == "__main__":

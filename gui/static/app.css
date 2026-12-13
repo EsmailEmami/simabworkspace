@@ -1657,22 +1657,37 @@ body.compact #sidebar > .update-note { height: 36px; }
 .tr-prov .row { gap: 6px; margin: 4px 0; }
 .tr-prov .row > .inp { flex: 1; }
 
-/* Quiet frames around the workspace, with separate surfaces for each split. */
+/* Keep the gutters transparent so square parent backgrounds cannot fill the corners. */
+#app { --frame-gap: 5px; --frame-radius: 11px; background: var(--bg); }
+#layout, .group { background: transparent; }
+.group { gap: var(--frame-gap); }
+#rail, #sidebar, .gbar, .gpanes, #empty {
+  border: 1px solid var(--line); border-radius: var(--frame-radius);
+  background: var(--bg2); overflow: hidden;
+}
+#rail { overflow-y: auto; scrollbar-width: none; }
+#rail > button { flex-shrink: 0; }
+#rail .rbtn:is(:hover,:focus-visible) { background: var(--line); }
+#workspace { margin: var(--frame-gap); }
+.group.focused > :is(.gbar,.gpanes) { border-color: var(--line2); }
+.gpanes .pane, .pane.colored::after { border-radius: calc(var(--frame-radius) - 1px); }
+.gutter:not(:hover):not(.drag) { background: transparent; }
+.gutter.h { width: var(--frame-gap); }
+.gutter.v { height: var(--frame-gap); }
+.gbar { padding: 3px; height: 38px; }
+.gtabs { gap: 3px; }
+.gtabs .tab { color: var(--muted); border: 1px solid transparent; border-radius: 7px; overflow: hidden; }
+.gtabs .tab:hover { background: var(--bg3); }
+.gtabs .tab.active { color: var(--text); background: var(--bg3); border-color: var(--line2); }
+.gtools { opacity: .68; }
+body:not(.compact) #rail { margin: var(--frame-gap) 0 var(--frame-gap) var(--frame-gap); }
+body:not(.compact) #sidebar { margin: var(--frame-gap) 0 var(--frame-gap) var(--frame-gap); }
+body:not(.compact) #resizer { margin: var(--frame-gap) 0; width: var(--frame-gap); border-radius: 4px; }
+body:not(.compact):not(.work-mode) #workspace { margin-left: 0; }
+body.compact.side-open #rail { margin: var(--frame-gap); background: var(--bg2); }
+body.compact.side-open #sidebar { left: calc(54px + 2 * var(--frame-gap)); margin-block: var(--frame-gap);
+  width: min(400px, calc(100vw - 54px - 3 * var(--frame-gap))); }
 @media (min-width: 901px) {
-  #app { background: #0e1013; }
-  #sidebar { margin: 5px 0 5px 4px; border: 1px solid #303338; border-radius: 9px; background: #181a1e; overflow: hidden; }
-  #workspace { margin: 5px 5px 5px 0; }
-  .group { border: 1px solid #303338; border-radius: 9px; overflow: hidden; background: #15171a; }
-  .group.focused { border-color: #444951; }
-  .gutter:not(:hover):not(.drag) { background: transparent; }
-  .gutter.h { width: 5px; }
-  .gutter.v { height: 5px; }
-  .gbar { background: #1d1f23; border-bottom-color: #303338; padding: 3px 3px 0; height: 35px; }
-  .gtabs .tab { color: #a4a9b2; border: 1px solid transparent; border-bottom: 0; border-radius: 7px 7px 0 0; }
-  .gtabs .tab:hover { background: #272a30; }
-  .gtabs .tab.active { color: #eef0f4; background: #15171a; border-color: #353940; }
-  .gtools { opacity: .68; }
-  .pane:has(.chat-body), .chat-body { background: #15171a; }
   .chat-msgs { max-width: 990px; padding: 30px 26px; gap: 16px; }
   .chat-composer { max-width: 1010px; }
 }
@@ -1745,9 +1760,9 @@ body.touch .menu .action-section :is(button, summary) { min-height: 42px; }
   --bg: #070808; --bg2: #101113; --bg3: #191b1d; --line: #525960; --line2: #79838d;
   --text: white; --muted: #d5d9df; --faint: #abb2bb; --accent: #95d5ff;
 }
-[data-theme] :is(.group,.pane:has(.chat-body),.chat-body,.gtabs .tab.active) { background: var(--bg2); border-color: var(--line); }
-[data-theme] :is(.gbar,.chat-body .ubody,.chat-body .cbox,.gtabs .tab:hover) { background: var(--bg3); border-color: var(--line); }
-[data-theme] .group.focused { border-color: var(--line2); box-shadow: 0 3px 14px #0002; }
+[data-theme] :is(.pane:has(.chat-body),.chat-body) { background: var(--bg2); border-color: var(--line); }
+[data-theme] :is(.chat-body .ubody,.chat-body .cbox) { background: var(--bg3); border-color: var(--line); }
+
 [data-theme] .chat-body .cbox { border-color: var(--line2); box-shadow: 0 4px 16px #0002; }
 [data-theme] .chat-body .cbox:focus-within { border-color: color-mix(in srgb,var(--accent) 62%,var(--line)); }
 .chat-welcome { margin: auto; width: min(390px,92%); min-height: 94%; padding: 28px 0; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 8px; }

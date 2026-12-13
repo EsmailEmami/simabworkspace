@@ -681,7 +681,57 @@ class CodexBridge(Bridge):
     def set_mode(self, mode):
         self.mode = mode
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.queue_lock = threading.Lock()
+        self.queued = {}
+
+    @staticmethod
+    def inputs(content):
+        inputs = []
+        for block in content:
+            if block["type"] == "text":
+                inputs.append({"type": "text", "text": block["text"]})
+            elif block["type"] == "image":
+                src = block["source"]
+                inputs.append({"type": "image", "url": "data:%s;base64,%s" % (src["media_type"], src["data"])})
+        return inputs
+
+    def steer(self, key):
+        # Serialize with dequeue. A successful steer consumes the queued turn.
+        with self.queue_lock:
+            if key not in self.queued:
+                return
+            turn = self.turn
+            state = "queued"
+            if turn and not self.interrupted and not self.finished.is_set():
+                try:
+                    self.call("turn/steer", {"threadId": self.sid, "expectedTurnId": turn,
+                                            "input": self.inputs(self.queued[key])}, timeout=15)
+                    state = "steered"
+                except AgentError:
+                    pass  # Rejected, e.g. turn already finished. Keep the ordinary queue.
+                except RuntimeError:
+                    state = "unknown"  # No acknowledgement. Never replay a possibly accepted action.
+                if state != "queued":
+                    del self.queued[key]
+            out({"type": "_codex_queue", "key": key, "state": state})
+
     def from_panel(self, m):
+        if m.get("type") == "_steer":
+            self.steer(m["key"])
+            return
+        if m.get("type") == "user":
+            content = m["message"]["content"]
+            if isinstance(content, str):
+                content = [{"type": "text", "text": content}]
+            key = uuid.uuid4().hex
+            with self.queue_lock:
+                self.queued[key] = content
+                out({"type": "user", "message": {"role": "user", "content": content},
+                     "session_id": self.sid, "isReplay": True, "queueKey": key})
+                self.prompts.put(key)
+            return
         req = m.get("request") or {}
         if m.get("type") == "control_request" and req.get("subtype") == "apply_flag_settings":
             self.effort = req["settings"]["effortLevel"]
@@ -697,7 +747,12 @@ class CodexBridge(Bridge):
 
     def _prompt_loop(self):
         while True:
-            content = self.prompts.get()
+            key = self.prompts.get()
+            with self.queue_lock:
+                content = self.queued.pop(key, None)
+                if content is None:
+                    continue
+                out({"type": "_codex_queue", "key": key, "state": "started"})
             self.started = started = time.time()
             self.ready.wait()
             self.turn_diff = ""
@@ -706,13 +761,7 @@ class CodexBridge(Bridge):
             try:
                 if self.ready_error:
                     raise RuntimeError(self.ready_error)
-                inputs = []
-                for block in content:
-                    if block["type"] == "text":
-                        inputs.append({"type": "text", "text": block["text"]})
-                    elif block["type"] == "image":
-                        src = block["source"]
-                        inputs.append({"type": "image", "url": "data:%s;base64,%s" % (src["media_type"], src["data"])})
+                inputs = self.inputs(content)
                 plan = self.mode == "plan"
                 if plan:
                     inputs.insert(0, {"type": "text", "text": "Plan only. Do not modify anything."})

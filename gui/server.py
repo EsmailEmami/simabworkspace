@@ -59,7 +59,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.99.9"
+VERSION = "1.99.10"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -4602,6 +4602,9 @@ class ChatSession:
         elif t == "control_cancel_request":
             with self.lock:
                 self.pending.pop(ev.get("request_id"), None)
+        elif t == "_codex_queue" and ev.get("state") == "started" and not self.busy:
+            self.busy = True
+            self._broadcast({"t": "busy", "busy": True})
         elif t == "user" and ev.get("isReplay") and not self.busy and time.time() - self._linked_at > 5:
             self.busy = True              # a message not sent from here (send_chat of the parent chat)
             self._broadcast({"t": "busy", "busy": True})
@@ -4696,6 +4699,10 @@ class ChatSession:
                 self._log({"type": "_error", "text": "message not sent — Claude is not running"})
                 return
             self._ask_title(content)
+        elif t == "steer" and self.agent in ("codex", "codex-server"):
+            key = m.get("key")
+            if isinstance(key, str) and re.fullmatch(r"[a-f0-9]{32}", key):
+                self._write({"type": "_steer", "key": key})
         elif t == "perm":
             self.answer_permission(m.get("id"), m.get("allow") is True, m.get("always") is True,
                                    m.get("message") if isinstance(m.get("message"), str) else "",

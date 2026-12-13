@@ -142,13 +142,56 @@ for line in sys.stdin:
         self.b.send.assert_called_once_with({"id": 12, "result": {"answers": {
             "first": {"answers": ["B"]}, "second": {"answers": ["custom"]}}}})
 
+    def test_steer_only_selected_message_once(self):
+        b = self.b
+        b.sid, b.turn, b.finished = "session", "active", threading.Event()
+        b.call = Mock(return_value={})
+        for text in ("later", "now"):
+            b.from_panel({"type": "user", "message": {"content": text}})
+        first, second = [e["queueKey"] for e in self.events]
+        for _ in range(2):
+            b.from_panel({"type": "_steer", "key": second})
+        b.call.assert_called_once_with("turn/steer", {"threadId": "session", "expectedTurnId": "active",
+                                      "input": [{"type": "text", "text": "now"}]}, timeout=15)
+        self.assertEqual(list(b.queued), [first])
+        self.assertEqual(self.events[-1]["state"], "steered")
+        b.prompts.get = Mock(side_effect=[second, StopIteration])
+        with self.assertRaises(StopIteration):
+            b._prompt_loop()
+        self.assertEqual(b.call.call_count, 1)
+
+    def test_steer_rejection_and_uncertain_delivery(self):
+        b = self.b
+        b.sid, b.turn, b.finished = "session", "active", threading.Event()
+        b.from_panel({"type": "user", "message": {"content": "wait"}})
+        key = self.events[-1]["queueKey"]
+        b.call = Mock(side_effect=[bridge.AgentError(1, "ended"), RuntimeError("timeout")])
+        b.steer(key)
+        self.assertIn(key, b.queued)
+        self.assertEqual(self.events[-1]["state"], "queued")
+        b.steer(key)
+        self.assertNotIn(key, b.queued)
+        self.assertEqual(self.events[-1]["state"], "unknown")
+
+    def test_steer_transport(self):
+        for agent in ("codex", "codex-server", "claude"):
+            session = Mock(agent=agent)
+            sw.ChatSession.handle(session, {"t": "steer", "key": "bad"})
+            session._write.assert_not_called()
+            sw.ChatSession.handle(session, {"t": "steer", "key": "a" * 32})
+            if agent == "claude":
+                session._write.assert_not_called()
+            else:
+                session._write.assert_called_once_with({"type": "_steer", "key": "a" * 32})
+
     def test_plan_and_image(self):
         b = self.b
         b.mode = "plan"
         b.ready.set()
         b.finished = threading.Event()
         b.finished.set()
-        b.prompts.get = Mock(side_effect=[[{"type": "image", "source": {"media_type": "image/png", "data": "AA=="}}], StopIteration])
+        b.queued["first"] = [{"type": "image", "source": {"media_type": "image/png", "data": "AA=="}}]
+        b.prompts.get = Mock(side_effect=["first", StopIteration])
         def start(method, args, timeout):
             self.assertEqual(method, "turn/start")
             b.finished.set()

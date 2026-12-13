@@ -971,6 +971,7 @@
     this.cards = {}; this.perms = {}; this.groups = {}; this.draft = null; this.stderr = [];
     this.lastUser = null;
     this.echoes = [];
+    this.steerRows = new Map();
     this.histStart = 0;
     this.topEl = null;
     this.agents = {};
@@ -1310,6 +1311,7 @@
           : e.allow ? (e.always ? '✓ allowed (always)' : '✓ allowed') : '✗ denied' + (e.message ? ': ' + e.message : ''));
         break;
       case '_context': if (e.used > 0) this.setCtx(e.used, e.limit); break;
+      case '_codex_queue': this.queueState(e); break;
       case '_codex_limits': if (!this.replaying && (!e.at || Date.now() - e.at * 1000 < 60000)) this.showLimits(e.limits); break;
       case '_file_changes': this.recordCodexChanges(e.changes); break;
       case '_turn_diff': this.turnDiff = e.diff || ''; this.diffCut = e.truncated; break;
@@ -1574,6 +1576,35 @@
     });
   };
 
+  P.steerButton = function (bubble, key) {
+    if (!this.codex || !key) return;
+    var self = this;
+    var btn = h('button', { class: 'btn sm steer', title: 'Send into the current Codex turn instead of waiting',
+      onclick: function () {
+        if (self.send({ t: 'steer', key: key })) { btn.disabled = true; btn.textContent = 'Steering…'; }
+      } }, '↪ Steer');
+    var row = h('div', { class: 'qlabel steer-row', dir: 'ltr' }, 'Queued', btn);
+    bubble.append(row);
+    if (!this.steerRows) this.steerRows = new Map();
+    this.steerRows.set(key, row);
+  };
+
+  P.queueState = function (e) {
+    var row = this.steerRows && this.steerRows.get(e.key);
+    if (!row) return;
+    if (e.state === 'queued') {
+      var btn = row.querySelector('button');
+      btn.disabled = false;
+      btn.textContent = '↪ Steer';
+      if (!this.replaying) toast('Could not steer. Message is still queued.', 'warn');
+      return;
+    }
+    this.steerRows.delete(e.key);
+    if (e.state === 'started') row.remove();
+    else if (e.state === 'steered') row.textContent = '↪ Steered';
+    else row.textContent = 'Delivery unconfirmed · Check the conversation before resending';
+  };
+
   P.onUser = function (e) {
     var self = this;
     if (e.parent_tool_use_id) return;
@@ -1628,12 +1659,14 @@
         echo.el.classList.remove('pending', 'queued');
         var ql = echo.el.querySelector('.qlabel');
         if (ql) ql.remove();
+        this.steerButton(echo.el, e.queueKey);
         return;
       }
       var said = window.SWTranslate && window.SWTranslate.original ? window.SWTranslate.original(texts.join('\n\n').trim()) : '';
       var bubble = h('div', { class: 'umsg' }, h('div', { class: 'ubody', dir: 'auto' }, texts.join('\n\n')),
         said ? h('div', { class: 'ufa', dir: 'auto', title: 'What you wrote' }, said) : null,
         srcs.length ? thumbs(srcs) : images ? h('div', { class: 'uimg' }, images + (images === 1 ? ' image' : ' images')) : null);
+      this.steerButton(bubble, e.queueKey);
       this.add(bubble);
       this.lastUser = bubble;
       if (!this.replaying) { this.stick = true; this.scrollEnd(); }

@@ -659,6 +659,8 @@ select.inl-sel { font-size: 12px; padding: 1px 4px; border: 1px solid var(--line
 
 /* queued messages, running agents */
 .umsg.queued .ubody { border-style: dashed; }
+.qlabel.steer-row { display: flex; justify-content: flex-end; align-items: center; gap: 9px; margin-top: 6px; }
+.steer-row .steer { color: var(--accent); border-radius: 7px; padding: 3px 9px; }
 .qlabel { font: 10px var(--mono); color: var(--warn); text-align: right; margin-top: 2px; }
 .agents { margin: 0 0 6px; border: 1px solid var(--line2); border-radius: 8px; background: var(--bg2); padding: 4px 6px; }
 .ag-head { font: 10.5px var(--mono); color: var(--faint); text-transform: uppercase; letter-spacing: .5px; padding: 2px 4px 4px; }

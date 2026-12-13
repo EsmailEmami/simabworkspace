@@ -1095,6 +1095,26 @@ const tests = {
     global.apiImpl = () => Promise.resolve({});
   },
 
+  'Steer targets the selected queued Codex message and keeps rejected messages available'() {
+    const { tab, feed, ws } = newTab();
+    ws.onopen();
+    tab.codex = true;
+    tab.codexState('ready');
+    tab.setBusy(true);
+    tab.ta.value = 'change course';
+    tab.submit();
+    feed({ t: 'e', e: { type: 'user', isReplay: true, queueKey: 'key', message: { content: [{ type: 'text', text: 'change course' }] } } });
+    const button = byClass(tab.msgs, 'steer')[0];
+    button.click();
+    assert.deepStrictEqual(ws.sent.pop(), { t: 'steer', key: 'key' });
+    assert.ok(button.disabled);
+    feed({ t: 'e', e: { type: '_codex_queue', key: 'key', state: 'queued' } });
+    assert.ok(!button.disabled);
+    feed({ t: 'e', e: { type: '_codex_queue', key: 'key', state: 'steered' } });
+    assert.match(tab.msgs.textContent, /Steered/);
+    assert.strictEqual(byClass(tab.msgs, 'umsg').length, 1);
+    assert.strictEqual(tab.steerRows.size, 0);
+  },
   'a message sent while Claude works is queued, then picked up'() {
     const { tab, feed, ws } = newTab();
     ws.onopen();

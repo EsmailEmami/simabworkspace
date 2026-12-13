@@ -59,7 +59,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.99.2"
+VERSION = "1.99.3"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -5131,6 +5131,18 @@ def agent_argv(a: dict, cwd: str, mode="", model="", resume="", effort="") -> li
             "--model", model, "--resume", resume, "--effort", chat_effort(effort), "--"] + list(a["cmd"])
 
 
+DEFAULT_CODEX_MODEL = "gpt-6.3-astra"
+
+
+def new_codex_defaults(spec, preferred=None):
+    """New chats use the requested launch options or Astra Low, independent of Claude preferences."""
+    model = spec.get("model")
+    if not isinstance(model, str) or not model or not AGENT_MODEL_RE.fullmatch(model):
+        model = preferred or DEFAULT_CODEX_MODEL
+    effort = spec.get("effort")
+    return model, effort if effort in CHAT_EFFORTS else "low"
+
+
 def build_agent_chat(spec: dict, app) -> dict:
     """A chat with an AI agent of the user's computer. In the app: it runs here, in the project's folder on this
     computer. In the web version: on the chosen computer through the Computers link (onpc --agent), with a
@@ -5183,9 +5195,12 @@ def build_agent_chat(spec: dict, app) -> dict:
 
         def make_argv(mode_, model_, resume_, effort_="", relay=None, pc=""):
             return agent_argv(a, cwd, mode_, model_, resume_, effort_)
+    effort = chat_effort(app.store.settings.get("chatEffort")) if aid == "codex" else ""
+    if aid == "codex" and not resume:
+        model, effort = new_codex_defaults(spec, (a or {}).get("defaultModel"))
     title = spec.get("title") if isinstance(spec.get("title"), str) and spec.get("title").strip() else f"{name} · {pname or 'home'}"
     return {"make_argv": make_argv, "cwd": cwd, "title": title.strip()[:80], "resume": resume, "mode": mode, "model": model,
-            "effort": chat_effort(app.store.settings.get("chatEffort")) if aid == "codex" else "", "agent": aid, "relay": "", "conf": None, "rpath": "",
+            "effort": effort, "agent": aid, "relay": "", "conf": None, "rpath": "",
             "spec": {"kind": "chat", "project": pname, "where": "server", "cmdId": "", "claudeMode": "new", "slot": 0,
                      "agent": aid, "agentName": name, **extra, **({"resume": resume} if resume else {}),
                      **({"named": spec["named"]} if spec.get("named") in CHAT_NAMED else {})}}
@@ -5212,7 +5227,9 @@ def build_chat(spec: dict, conf: ServerConf, store: Store, projects: list, prefe
     model = chat_model(pp["chatModel"] if "chatModel" in pp else s.get("chatModel", ""))
     effort = chat_effort(pp["chatEffort"] if "chatEffort" in pp else s.get("chatEffort", ""))
     codex = spec.get("agent") == "codex-server"
-    if codex:
+    if codex and not resume:
+        model, effort = new_codex_defaults(spec)
+    elif codex:
         model = s.get("codexModel") or ""
         if not AGENT_MODEL_RE.fullmatch(model):
             model = ""
@@ -16269,7 +16286,7 @@ class App:
             if effort is not None and aid == "codex":
                 self.store.set_chat_prefs(project, effort=effort)
             if model is not None and not self.web:
-                self.agents_save({"op": "model", "id": aid, "model": model})
+                self.agents_save({"op": "model", "id": aid, "model": model, "sessionOnly": True})
         c.remember = remember
         c.on_notify = self.push_notify
         c.start()
@@ -16312,6 +16329,7 @@ class App:
             x.update({k: v for k, v in (st.get(a["id"]) or {}).items() if k in ("on", "models", "model", "agent", "version", "error", "checked")})
             if x["id"] == "codex":
                 x["cmd"] = [codex_executable(), "app-server"]
+                x["defaultModel"] = (st.get("codex") or {}).get("defaultModel") or DEFAULT_CODEX_MODEL
             x["installed"] = bool(shutil.which(x["cmd"][0]))
             x["command"] = " ".join(shlex.quote(y) for y in a["cmd"])
             out.append(x)
@@ -16350,6 +16368,8 @@ class App:
                 if not isinstance(b.get("model"), str) or not AGENT_MODEL_RE.fullmatch(b["model"]):
                     raise ApiError(400, "invalid model")
                 st[aid] = dict(st.get(aid) or {}, model=b["model"])
+                if aid == "codex" and not b.get("sessionOnly"):
+                    st[aid]["defaultModel"] = b["model"]
             elif op != "connect":
                 raise ApiError(400, "bad request")
             self.store.db.put("agents", {"state": st, "custom": custom})

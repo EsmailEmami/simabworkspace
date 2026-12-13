@@ -158,7 +158,12 @@ for line in sys.stdin:
         sw.App._create_session(app, spec, ready=True)
         local = sw.build_agent_chat(app._agent_chat.call_args.args[1], app)
         self.assertEqual(local["cwd"], self.cwd)
+        self.assertEqual((local["model"], local["effort"]), ("gpt-6.3-astra", "low"))
+        override = sw.build_agent_chat(dict(spec, agent="codex", model="gpt-test", effort="high"), app)
+        self.assertEqual((override["model"], override["effort"]), ("gpt-test", "high"))
         self.assertEqual(local["make_argv"]("default", "", "")[-2:], ["codex", "app-server"])
+        app.agents_list.return_value = {"agents": [{"id": "codex", "name": "Codex", "defaultModel": "gpt-custom"}]}
+        self.assertEqual(sw.build_agent_chat(dict(spec, agent="codex"), app)["model"], "gpt-custom")
         with patch.object(sw, "build_chat", side_effect=RuntimeError("Claude selected")) as build:
             for body in [dict(spec, resume="old"), dict(spec, provider="claude")]:
                 with self.assertRaisesRegex(RuntimeError, "Claude selected"):
@@ -218,7 +223,12 @@ for line in sys.stdin:
         b = sw.build_chat({"agent": "codex-server", "project": "p"}, sw.ServerConf("u", "host", "22", ""),
                           self.store, [{"name": "p", "remote": "/srv/p"}])
         self.assertEqual(b["spec"]["agent"], "codex-server")
-        self.assertEqual(b["model"], "")
+        self.assertEqual((b["model"], b["effort"]), ("gpt-6.3-astra", "low"))
+        self.store.update_settings({"codexModel": "gpt-test", "chatEffort": "high"})
+        for resume, expected in [("", ("gpt-6.3-astra", "low")), ("12345678-1234-1234-1234-123456789abc", ("gpt-test", "high"))]:
+            chat = sw.build_chat({"agent": "codex-server", "resume": resume},
+                                 sw.ServerConf("u", "host", "22", ""), self.store, [])
+            self.assertEqual((chat["model"], chat["effort"]), expected)
         cmd = b["make_argv"]("default", "gpt-test", "", "high", relay=("start", b["relay"], 0))[-1]
         self.assertIn("codex app-server", cmd)
         self.assertIn("gpt-test", cmd)

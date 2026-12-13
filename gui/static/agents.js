@@ -76,7 +76,7 @@
         if (a.on && a.models && a.models.length) {
           var sel = h('select', { class: 'inp mini', title: 'Default model of new chats', onchange: function () { save({ op: 'model', id: a.id, model: sel.value }); } },
             a.models.map(function (m) { return h('option', { value: m.value }, m.displayName || m.value); }));
-          sel.value = a.model || '';
+          sel.value = a.defaultModel || a.model || '';
           more.append(h('label', { class: 'muted' }, 'Default model '), sel);
         }
         if (!a.on && a.error) more.append(h('div', { class: 'add-err', dir: 'auto' }, a.error));

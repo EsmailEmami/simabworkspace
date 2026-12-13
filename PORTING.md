@@ -2487,3 +2487,16 @@ User view: Settings → This machine → "Open the window in": Automatic / Syste
   watch, relay and child chats remain on Claude. No session migration or extra login sharing.
 - tests/test_codex.py and tests/js/app_test.js cover both choices with Codex as default. The existing
   Claude watch and window restore tests also run with Codex as default.
+
+## 248. Codex setup, grouped project actions and framed workspace (1.98.0, fc77a07)
+
+- gui/acp_bridge.py emits _codex_setup on login, CLI or connection failure. gui/server.py ChatSession
+  records the issue, blocks Codex sends until initialized and clears the issue on retry.
+- gui/static/chat.js codexState keeps one inline setup card with location-specific commands, copy,
+  terminal and retry. Keep drafts and attachments unsent after failed login. computers.js decorate and
+  bashWhere distinguish server Codex from desktop agents. No credential transfer or custom auth endpoint.
+- gui/static/app.js projectMenu and showMenu group actions into native details. Keep starred items once
+  in their own draggable section. chatMenu and tabEl share offline icons. app.css styles framed panes,
+  composer, chat bubbles, menus and the setup card. Keep the existing touch and split behaviors.
+- Targeted tests in tests/test_codex.py, tests/js/chat_test.js and tests/js/app_test.js cover login
+  gating, retry, queued drafts, provider badges, project groups and starred actions.

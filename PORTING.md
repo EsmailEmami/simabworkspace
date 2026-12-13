@@ -2569,3 +2569,13 @@ User view: Settings → This machine → "Open the window in": Automatic / Syste
   run actions from tunnels, shares and dev servers. Keep alerts available when collapsed.
 - renderProjectToggle animates only user actions and respects reduced motion. No API additions.
   Include version updates and tests/js/app_test.js coverage for pinning, motion and services.
+
+## 255. Responsive chat composer (1.99.5, 4bd1ec5)
+
+- Copy ChatTab controls, fitBar and codexState from gui/static/chat.js. Preserve native selects,
+  the file input, keyboard shortcuts and send/stop behavior. Idle setup completion clears stale
+  work timers while pending prompts, permission requests and running turns retain their status.
+- In gui/static/app.css scope composer styles to .pane.chat. The message area and composer
+  are siblings. Keep the provider icon, focus tint, compact selector and narrow toolbar layout.
+- Port the version bump with tests/js/chat_test.js and tests/js/web_test.js for accessible controls,
+  status transitions and mobile history/new chat icons. No API changes.

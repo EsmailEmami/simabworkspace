@@ -643,7 +643,7 @@
   // ------------------------------------------------------------------ state
   var S = {
     settings: {}, server: {}, projects: [], projectsKey: '', tabs: [], active: null,
-    open: new Set(JSON.parse(localStorage.getItem('sw-open') || '[]')),
+    open: new Set(JSON.parse(localStorage.getItem('sw-open') || '[]').slice(-1)), projectView: 'all',
     cmdsOpen: new Set(JSON.parse(localStorage.getItem('sw-cmds-open') || '[]')),   // projects whose folded run commands are shown
     filter: '', status: {}, wsl: false, lastTabs: [], version: '', git: {}, docker: {}, tunnels: [], usage: null
   };
@@ -856,6 +856,7 @@
   function serverReady() { return !!(S.server && S.server.configured); }
   // Inline paths keep menu icons sharp at every scale and available offline.
   var iconPaths = {
+    fold: 'M6 3l6 6 6-6M6 21l6-6 6 6',
     attach: 'M20 11L11 20a6 6 0 0 1-8-8L13 2a4 4 0 0 1 6 6L9 18a2 2 0 0 1-3-3L15 6',
     codex: 'M8 3h8l6 9-6 9H8l-6-9z M8 9l3 3-3 3m5 0h3',
     claude: 'M12 2v20M2 12h20M5 5l14 14M5 19L19 5M8 3l8 18M3 16l18-8',
@@ -4152,7 +4153,42 @@
       return !cur || p.group === cur;
     });
     root._list.style.setProperty('--gc', cur ? groupColor(cur) : 'transparent');
-    root._list.replaceChildren.apply(root._list, list.map(projEl).concat([h('button', { class: 'add-link', style: 'margin:6px 2px', onclick: addManualProject }, '+ add project')]));
+    var tabs = new Map();
+    S.tabs.forEach(function (t) {
+      var name = t.info.spec.project;
+      if (name && !t.gone) tabs.set(name, (tabs.get(name) || 0) + 1);
+    });
+    var views = {
+      all: list,
+      tabs: list.filter(function (p) { return tabs.has(p.name); }),
+      git: list.filter(function (p) {
+        var g = S.git[p.name];
+        return g && (g.changes || g.conflicts || g.ahead || g.behind);
+      })
+    };
+    var shown = views[S.projectView];
+    function choice(key, label, title) {
+      return h('button', { class: 'pv-' + key, title: title, 'aria-pressed': String(S.projectView === key),
+        onclick: function () { S.projectView = key; root._list.scrollTop = 0; renderProjects(); } },
+        label, h('span', null, String(views[key].length)));
+    }
+    var tools = h('div', { class: 'project-views' },
+      choice('all', 'All', 'All matching projects'), choice('tabs', 'Tabs', 'Projects with open tabs'),
+      choice('git', 'Git', 'Changes, conflicts or commits to push or pull'),
+      h('button', { class: 'pv-fold', title: 'Collapse all projects', 'aria-label': 'Collapse all projects',
+        disabled: !S.open.size, onclick: function () { saveProjectOpen(null); renderProjects(); } }, actionIcon('fold')));
+    var rows = shown.map(function (p) { return projEl(p, tabs.get(p.name) || 0); });
+    if (!shown.length) rows.push(h('div', { class: 'side-note' }, S.projectView === 'tabs' ? 'No matching projects with tabs.' :
+      S.projectView === 'git' ? 'No matching Git changes.' : 'No matching projects.'));
+    rows.push(h('button', { class: 'add-link', style: 'margin:6px 2px', onclick: addManualProject }, '+ add project'));
+    root._list.replaceChildren.apply(root._list, [tools].concat(rows));
+  }
+
+  function saveProjectOpen(name, keep, close) {
+    if (!keep && !close) S.open.clear();
+    if (name && close) S.open.delete(name);
+    else if (name) S.open.add(name);
+    localStorage.setItem('sw-open', JSON.stringify(Array.from(S.open)));
   }
 
   // ---- project groups: a vertical tab strip beside the list — All (every project) + one tab per group
@@ -4363,9 +4399,9 @@
       }).join('\n') + ' — Sync → Computers' }, '⚒↑') : null);
   }
 
-  function projEl(p) {
+  function projEl(p, count) {
     var open = S.open.has(p.name);
-    var count = S.tabs.filter(function (t) { return t.info.spec.project === p.name && !t.gone; }).length;
+
     var sync = p.sync;
     var dot = sync ? sync.state : (p.localExists || p.remote ? 'ok' : '');
     var pcSt = p.localOnly && window.SWComputers && window.SWComputers.fresh() ? window.SWComputers.buildState(p.name) : null;
@@ -4375,11 +4411,24 @@
       sync ? 'sync: ' + sync.label + (sync.conflicts ? ', ' + plural(sync.conflicts, 'conflict') : '') : '',
       p.sharedFrom ? 'from: ' + p.sharedFrom + ' (shared between devices)' : ''].filter(Boolean).join('\n');
     el.dataset.proj = p.name;
-    el.append(h('div', { class: 'proj-head', draggable: 'true', title: tip, onclick: function () {
-      if (S.open.has(p.name)) S.open.delete(p.name); else S.open.add(p.name);
-      localStorage.setItem('sw-open', JSON.stringify(Array.from(S.open)));
-      el.classList.toggle('open');
-    } }, h('i', { class: 'dot ' + dot }), h('span', { class: 'proj-name', dir: 'auto' }, pTitle(p), branchLabel(p)), runningBadge(p), window.SWComputers ? window.SWComputers.badge(p) : null, open || !window.SWComputers ? null : window.SWComputers.devBadge(p), open ? null : gitBadges(p.name, true),
+    function toggle(e) {
+      saveProjectOpen(p.name, e.shiftKey, open);
+      renderProjects();
+      var list = $('#projects')._list;
+      var row = Array.from(list.children).find(function (x) { return x.dataset.proj === p.name; });
+      if (!row) return;
+      var head = row.querySelector('.proj-head');
+      var y = head.getBoundingClientRect().top - list.getBoundingClientRect().top;
+      if (y < list.firstChild.offsetHeight || y + head.offsetHeight > list.clientHeight)
+        list.scrollTop += y - list.firstChild.offsetHeight;
+      if (e.type === 'keydown') head.focus();
+    }
+    el.append(h('div', { class: 'proj-head', draggable: 'true', tabindex: '0', 'aria-expanded': String(open),
+      title: tip + '\nShift-click to keep other projects open', onclick: toggle,
+      onkeydown: function (e) {
+        if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); toggle(e); }
+      } }, h('i', { class: 'proj-caret', 'aria-hidden': 'true' }), h('i', { class: 'dot ' + dot }), h('span', { class: 'proj-name', dir: 'auto' }, pTitle(p), branchLabel(p)),
+      count ? h('span', { class: 'proj-tabs', title: plural(count, 'open tab') }, String(count)) : null, runningBadge(p), window.SWComputers ? window.SWComputers.badge(p) : null, open || !window.SWComputers ? null : window.SWComputers.devBadge(p), open ? null : gitBadges(p.name, true),
       sync && sync.conflicts ? h('span', { class: 'gb conflict', title: plural(sync.conflicts, 'sync conflict') + ' — click to resolve', onclick: function (e) { e.stopPropagation(); syncDetails(p); } }, '⇅' + sync.conflicts) : null,
       S.docker[p.name] && S.docker[p.name].bad ? h('span', { class: 'gb conflict', title: plural(S.docker[p.name].bad, 'container') + ' with problems — click', onclick: function (e) { e.stopPropagation(); dockerDialog(p); } }, '▣' + S.docker[p.name].bad) : null,
       more));
@@ -4795,7 +4844,7 @@
         api('POST', 'pc/local', { name: name.value.trim(), local: local.value.trim() }).then(function (d) {
           md.close();
           var n = d.project.name;
-          S.open.add(n); localStorage.setItem('sw-open', JSON.stringify(Array.from(S.open)));
+          S.projectView = 'all'; saveProjectOpen(n);
           if (d.mount && d.mount !== 'ok') toast(n + ': the server could not open it yet — ' + d.mount, 'warn', { timeout: 12000 });
           else toast(n + ': added — Claude works on it while this computer is connected', 'ok');
           refreshProjects();
@@ -4810,7 +4859,7 @@
         if (!name.value.trim()) { name.focus(); errBox.textContent = 'Give it a name.'; errBox.classList.remove('hidden'); return; }
         api('POST', 'manual', { name: name.value.trim(), local: S.web ? '' : local.value, remote: rp }).then(function () {
           md.close();
-          S.open.add(name.value.trim()); localStorage.setItem('sw-open', JSON.stringify(Array.from(S.open)));
+          S.projectView = 'all'; saveProjectOpen(name.value.trim());
           refreshProjects();
         }).catch(fail2);
         return;
@@ -4825,7 +4874,7 @@
         ignores: ign.value.split(/[\n,]/).map(function (x) { return x.trim(); }).filter(Boolean) })
         .then(function (d) {
           md.close();
-          if (d.project) { S.open.add(d.project); localStorage.setItem('sw-open', JSON.stringify(Array.from(S.open))); }
+          if (d.project) { S.projectView = 'all'; saveProjectOpen(d.project); }
           toast((d.project || 'Project') + ': ' + (mode === 'download' ? 'downloading' : 'uploading') + ' in the background — progress shows under the project', 'ok', { timeout: 7000 });
           refreshProjects();
         }).catch(fail2);
@@ -7185,7 +7234,7 @@
     $('#show-side').addEventListener('click', function () { setWorkMode(false); });
     if ($('#side-files-btn')) $('#side-files-btn').addEventListener('click', function () { var p = filesBtnProject(); if (p) openFiles(p); });
     $('#st-ssh').addEventListener('click', function () { refreshStatus(true); });
-    $('#proj-filter').addEventListener('input', function (e) { S.filter = e.target.value; renderProjects(); });
+    $('#proj-filter').addEventListener('input', function (e) { S.filter = e.target.value; S.projectView = 'all'; renderProjects(); });
     // an extra window starts with the sidebar hidden: it is for the tabs
     var wk = localStorage.getItem(wkey('sw-work'));
     if (WID ? wk !== '0' : wk === '1') setWorkMode(true);

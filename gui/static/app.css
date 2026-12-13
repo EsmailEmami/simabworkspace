@@ -1808,3 +1808,49 @@ body.touch .menu .action-section :is(button, summary) { min-height: 42px; }
 .tab-label { color: var(--accent); max-width: 7em; background: var(--bg); border-radius: 4px; padding: 1px 5px; font: 10px var(--ui); }
 .tab.pinned .ttl::before { content: '◆'; margin-right: 5px; color: var(--accent); font-size: 9px; }
 .starter-list { display: grid; width: 100%; gap: 7px; }
+
+/* Project navigator */
+.pg-list { container-type: inline-size; scroll-padding-top: 40px; }
+.project-views {
+  position: sticky; top: 0; z-index: 4; display: flex; gap: 3px; align-items: center;
+  background: var(--bg2); padding: 2px 0 6px; margin-bottom: 2px;
+}
+.project-views button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  min-width: 0; flex: 1; height: 27px; padding: 0 3px; background: transparent;
+  border: 1px solid transparent; border-radius: 7px; color: var(--muted); font: 12px var(--ui);
+}
+.project-views button span { font: 10px var(--mono); opacity: .8; }
+.project-views button[aria-pressed=true] { color: var(--accent); background: var(--bg3); border-color: var(--line2); }
+.project-views button:hover:not(:disabled) { background: var(--line); color: var(--text); }
+.project-views .pv-fold { flex: 0 0 26px; }
+.pv-fold:disabled { opacity: .4; }
+.pg-list .proj { margin: 0 1px 4px; border: 1px solid var(--line); border-radius: 9px; background-color: var(--bg2); }
+.pg-list .proj.open { background-color: var(--bg3); border-color: color-mix(in srgb,var(--pc) 38%,var(--line)); }
+.pg-list .proj-head { min-height: 33px; border: 0; gap: 6px; border-radius: 8px; padding: 4px 5px 4px 8px; }
+.pg-list .proj-head:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+.proj-caret { width: 6px; height: 6px; border: solid var(--muted); border-width: 0 1.5px 1.5px 0; flex: none; transform: rotate(-45deg); margin-right: 2px; }
+.open > .proj-head .proj-caret { transform: rotate(45deg); border-color: var(--pc); }
+.pg-list .proj-name { min-width: 4em; font: 500 13px var(--ui); }
+.pg-list .proj-head .icon-btn { opacity: .65; }
+.pg-list .proj-head .icon-btn:hover { opacity: 1; }
+.proj-tabs { color: var(--accent); font: 10px var(--mono); padding: 1px 4px; border-radius: 4px; background: var(--bg); }
+.pg-list .proj:not(.open) :is(.pcb.ok,.pcb.chk,.pbranch) { display: none; }
+.pg-list .proj-body { padding: 0 7px 7px; }
+.pg-list .acts { margin-top: 0; flex-wrap: wrap; }
+.pg-list .acts .act { flex: 1 1 auto; }
+.pg-list .acts .act.more { display: none; } /* The same menu stays in the card header. */
+.pg-list .proj-head { flex-wrap: wrap; row-gap: 3px; }
+.pg-list .proj-head > .icon-btn { margin-left: auto; }
+body.compact .proj-head .proj-tabs { order: 3; }
+.pg-list .cmd { padding: 4px 5px; }
+.pg-list .cmd:hover { background: var(--line); }
+.pg-list .proj-head .pcb.bad { max-width: 35%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+body.touch .project-views button { height: 36px; }
+@container (max-width: 260px) {
+  .pg-list .proj-head .proj-name { flex: 1 1 40%; }
+}
+@container (max-width: 190px) {
+  .project-views button span { display: none; }
+  .pg-list .proj-head .proj-tabs { display: none; }
+}

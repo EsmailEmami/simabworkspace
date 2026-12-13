@@ -393,6 +393,24 @@ const tests = {
     assert.strictEqual(document.body.querySelector('#empty').classList.contains('hidden'), false, 'empty state shown');
   },
 
+  async 'Project cards open one at a time, Shift keeps others and filters combine with search'() {
+    const expanded = () => q('.proj').filter(x => x.classList.contains('open')).length;
+    q('.proj-head')[0].click();
+    q('.proj-head')[1].click();
+    assert.strictEqual(expanded(), 1);
+    q('.proj-head')[0].dispatch('click', { shiftKey: true });
+    assert.strictEqual(expanded(), 2);
+    q('.pv-fold')[0].click();
+    assert.strictEqual(expanded(), 0);
+    q('.pv-tabs')[0].click();
+    assert.strictEqual(q('.proj').length, 0);
+    const input = document.body.querySelector('#proj-filter');
+    input.value = 'cheshmeh'; input.dispatch('input');
+    assert.strictEqual(q('.proj').length, 1);
+    input.value = ''; input.dispatch('input');
+    assert.strictEqual(q('.proj').length, 2);
+  },
+
   async 'project actions open tabs; Terminal goes to the server'() {
     q('.proj-head')[0].dispatch('click');
     assert.deepStrictEqual(q('.act', q('.proj')[0]).map((b) => b.textContent.replace(/[0-9↑↓!✓⟳⏸✕?%]+$/, '')), ['Chat', 'Git', 'Sync', '⋯'], 'Chat, Git and Sync as buttons');
@@ -662,6 +680,10 @@ const tests = {
     // a collapsed project shows the badges on its row too; a clean one shows nothing there
     const heads = q('.proj-head');
     assert.strictEqual(q('.gb', heads[1]).length, 0);
+    q('.pv-git')[0].click();
+    assert.deepStrictEqual(q('.proj').map(row => row.dataset.proj), ['cheshmeh']);
+    q('.pv-all')[0].click();
+    assert.strictEqual(q('.proj').length, 2);
   },
 
   async 'docker: the project shows its containers; logs, restart and a crash notice'() {

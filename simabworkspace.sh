@@ -79,6 +79,7 @@
 #    1.95.0  2026-12-12  Settings → Claude: shared login card with a live dot, which login your chats use, switch Auto/Mine/Shared
 #    1.94.0  2026-12-12  Shared Claude login in the installed app too: an admin saves the token, one sudo line puts it on the server for every user
 #    1.96.0  2026-12-12  Translate connections: chats in English, Claude's questions in Persian, select → Translate, voice via the provider
+#    1.99.2  2026-12-13  Compact project cards, single expansion, tab and Git filters
 #    1.99.1  2026-12-13  Separate rounded frames for tools, projects, tabs and split panes
 #    1.99.0  2026-12-13  Chat workbench, account limits, turn diffs, appearance, history and tab groups
 #    1.98.1  2026-12-13  Offline Geist and Geist Mono with Noto Sans Arabic UI for Persian text
@@ -484,7 +485,7 @@
 
 set -u -o pipefail
 
-VERSION="1.99.1"
+VERSION="1.99.2"
 APP="simabworkspace"
 LABEL="simabworkspace=managed"
 

@@ -47,6 +47,16 @@ function newTab() {
 const byClass = (el, c) => el.querySelectorAll('.' + c);
 
 const tests = {
+  'Codex: same composer, model and effort, local and server'() {
+    for (const agent of ['codex', 'codex-server']) {
+      const tab = new ChatTab({ id: agent, title: 'Codex', spec: { kind: 'chat', agent, agentName: 'Codex' }, alive: true });
+      assert(tab.ta.getAttribute('placeholder').includes('Codex'));
+      assert(!tab.effortSel.classList.contains('hidden'));
+      tab.applyInit({ models: [{ value: 'gpt-test', displayName: 'GPT Test' }] });
+      assert(tab.modelSel.textContent.includes('GPT Test'));
+      assert(!tab.modelSel.textContent.includes('Opus'));
+    }
+  },
   'running sessions: parent first, its chats under it'() {
     const L = [
       { sessionId: 'c1', relay: 'k1', parent: 'p' }, { sessionId: 'lone', relay: '', parent: '' },

@@ -696,7 +696,7 @@
     }
     var md = openModal({ title: 'Starter message — ' + p.name, body: [
       h('div', { class: 'muted', style: 'font-size:12.5px;margin-bottom:8px' },
-        'Every new Claude chat in this project starts with this text in the message box — you add your request after it and send. Not used when you continue a conversation.'),
+        'Every new chat in this project starts with this text in the message box — you add your request after it and send. Not used when you continue a conversation.'),
       ta],
       foot: [p.starter ? h('button', { class: 'btn danger', onclick: function () { save(''); } }, 'Remove') : null, h('span', { class: 'grow' }),
         h('button', { class: 'btn', onclick: function () { md.close(); } }, 'Cancel'),
@@ -2009,7 +2009,7 @@
     var go = function () { removeTab(tab, true); };
     if (!force && tab.isChat && tab.busy && !tab.gone && !tab.watching) {
       // Claude is working: closing the tab need not stop it (it may be open on another device too)
-      var md = openModal({ title: 'Claude is still working', size: 'sm',
+      var md = openModal({ title: 'Chat is still working', size: 'sm',
         body: h('div', null, '“' + tab.info.title + '” is still working. Close only this tab and let it finish, or stop it?'),
         foot: [h('button', { class: 'btn', onclick: function () { md.close(); } }, 'Cancel'),
           h('button', { class: 'btn danger', onclick: function () { md.close(); tab.interrupt(); setTimeout(go, 400); } }, 'Stop it'),
@@ -2028,7 +2028,7 @@
   function openSession(spec, opts) {
     opts = opts || {};
     if (compact()) closeDrawer();
-    if (spec.kind === 'chat' && spec.resume && !spec.watch && !spec.force) {
+    if (spec.kind === 'chat' && !spec.agent && spec.resume && !spec.watch && !spec.force) {
       var other = runningConv(spec.project, spec.resume);
       var mine = S.tabs.some(function (t) { return t.isChat && !t.gone && !t.info.spec.watch && (t.sessionId === spec.resume || t.info.spec.resume === spec.resume); });
       if (other && other.owner !== 'simab' && !other.tab && !mine) {
@@ -2210,7 +2210,19 @@
   // ------------------------------------------------------------------ project actions
   function sessionTitle(c) { return (c.title || c.first || c.last || c.id).replace(/\s+/g, ' ').slice(0, 70); }
 
+  function claudeOn() { return !S.settings.chatProvider || S.settings.chatProvider === 'claude'; }
+  function chatName() { return claudeOn() ? 'Claude' : 'Codex'; }
+
   function resumeLatest(name) {
+    if (!claudeOn()) {
+      api('GET', 'activity?all=1&limit=2000').then(function (d) {
+        var agent = S.web ? 'codex-server' : S.settings.chatProvider;
+        var last = (d.items || []).find(function (x) { return x.agent === agent && x.session && x.project === name && (agent !== 'codex' || isHere(x)); });
+        if (last) historyActions(last)[0].fn();
+        else openSession({ kind: 'chat', project: name });
+      }).catch(fail);
+      return;
+    }
     api('GET', 'claude-sessions/' + encodeURIComponent(name || '')).then(function (d) {
       var c = d.sessions[0];
       if (!c) { openSession({ kind: 'chat', project: name }); return; }
@@ -2249,6 +2261,7 @@
   function runningConv(name, conv) { return runningOf(name).find(function (x) { return x.sessionId === conv; }) || null; }
 
   function refreshRunning(force) {
+    if (!claudeOn()) { S.running = {}; return Promise.resolve(); }
     if (!serverReady()) return Promise.resolve();
     return api('GET', 'claude-running' + (force ? '?force=1' : '')).then(function (d) {
       var key = JSON.stringify(Object.keys(d.projects).sort().map(function (k) {
@@ -2783,14 +2796,14 @@
     var sync = p.source === 'mutagen';
     var r = hasRemote(p);
     menuAt(anchor, webItems([
-      { header: 'Claude' },
+      { header: chatName() },
       { label: 'New chat', disabled: !r, action: function () { openSession({ kind: 'chat', project: p.name }); } },
       { label: 'Continue last chat', disabled: !r, action: function () { resumeLatest(p.name); } },
-      { label: 'Sessions — running and past…', disabled: !r, k: runningOf(p.name).length ? runningOf(p.name).length + ' running' : '', action: function () { claudeSessionsDialog(p); } },
+      !claudeOn() ? { label: 'Past chats…', action: function () { historyDialog(p.name); } } : { label: 'Sessions — running and past…', disabled: !r, k: runningOf(p.name).length ? runningOf(p.name).length + ' running' : '', action: function () { claudeSessionsDialog(p); } },
       { label: 'Starter message…', disabled: !r, k: p.starter ? 'on' : '', action: function () { starterDialog(p); } },
       { label: 'Commands run on…', disabled: !r, k: window.SWComputers ? window.SWComputers.menuLabel(p.name) : '', action: function () { if (window.SWComputers) window.SWComputers.open(p.name); } },
-      { label: 'Claude text terminal (TUI)', disabled: !r || !!p.localOnly, action: function () { openSession({ kind: 'claude', where: 'server', project: p.name }); } },
-      { header: 'Other AI' }].concat(agentItems(p, ''), [
+      !claudeOn() ? null : { label: 'Claude text terminal (TUI)', disabled: !r || !!p.localOnly, action: function () { openSession({ kind: 'claude', where: 'server', project: p.name }); } },
+      { header: 'Other AI' }].filter(Boolean).concat(agentItems(p, ''), [
       { header: 'Open' },
       { label: 'Files', disabled: !r && !p.localExists, action: function () { openFiles(p); } },
       { label: 'Changes — review, commit', disabled: !r && !p.localExists, action: function () { openSession({ kind: 'changes', project: p.name }); } },
@@ -2826,9 +2839,16 @@
   function chatMenu(p, anchor) {
     var r = !p || hasRemote(p);
     var items = [{ header: 'New chat' + (p ? ' · ' + p.name : ' (no project)') },
-      { label: 'Claude', k: 'server', disabled: !r, action: function () { openSession(p ? { kind: 'chat', project: p.name } : { kind: 'chat' }); } }];
+      { label: chatName(), k: S.web || S.settings.chatProvider !== 'codex' ? 'server' : '⌂ this computer',
+        disabled: S.web || S.settings.chatProvider !== 'codex' ? !r : !!p && !p.localExists,
+        action: function () { openSession(p ? { kind: 'chat', project: p.name } : { kind: 'chat' }); } }];
+    if (!S.web && S.settings.chatProvider !== 'codex-server' && r)
+      items.push({ label: 'Codex', k: 'server', action: function () { openSession({ kind: 'chat', agent: 'codex-server', project: p && p.name }); } });
+    if (!S.web && S.settings.chatProvider !== 'codex' && (!p || p.localExists))
+      items.push({ label: 'Codex', k: '⌂ this computer', action: function () { openSession({ kind: 'chat', agent: 'codex', project: p && p.name }); } });
     agentItems(p, '').forEach(function (it) {
       var m = /^New chat: (.*)$/.exec(it.label || '');
+      if (!S.web && m && m[1] === 'Codex') return;
       items.push(m ? Object.assign({}, it, { label: m[1], k: it.k || (it.disabled ? it.k : '⌂ this computer') }) : it);
     });
     if (window.SWAgents && SWAgents.list().some(function (a) { return a.on; })) items.push('-', { label: 'Other AI settings…', action: function () { try { localStorage.setItem('sw-set-tab', 'AI'); } catch (e) { /* private mode */ } settingsDialog(); } });
@@ -2913,11 +2933,12 @@
     var p = project(it.project);
     var out = [];
     var claude = it.kind === 'prompt' || it.kind === 'chat' || it.kind === 'claude-tui';
+    if (claude && !it.agent && !claudeOn()) return out;
     if (claude && it.session) {
       out.push({ label: 'Open', title: 'Open this conversation here, with its messages, and continue it', fn: function () {
-        openSession({ kind: 'chat', project: it.project, resume: it.session, title: 'Claude · ' + (it.title || it.text).slice(0, 40) });
+        openSession({ kind: 'chat', project: it.project, resume: it.session, agent: it.agent, dev: it.dev, title: (it.agent ? (/^codex/.test(it.agent) ? 'Codex' : it.agent) : 'Claude') + ' · ' + (it.title || it.text).slice(0, 40) });
       } });
-    } else if (claude && p && hasRemote(p)) {
+    } else if (claude && !it.agent && p && hasRemote(p)) {
       out.push({ label: 'Open', title: 'Continue the last conversation of this project', fn: function () { resumeLatest(it.project); } });
     }
     if ((it.kind === 'run' || it.kind === 'run-exit') && it.cmdId && p && p.commands.some(function (c) { return c.id === it.cmdId; }))
@@ -2938,7 +2959,7 @@
       : f.web ? 'Done on the web version (on the server)' : 'Done on the computer ' + f.name }, f.here ? 'here' : label);
   }
 
-  function historyDialog(onlyProject) {
+  function historyDialog(onlyProject, agent) {
     var list = h('div', { class: 'hist' }, h('div', { class: 'muted' }, 'Loading…'));
     var q = h('input', { class: 'inp', placeholder: 'Search what you did…', dir: 'auto', autofocus: true });
     var proj = h('select', { class: 'inp', style: 'width:180px;flex:none' }, h('option', { value: '' }, 'All projects'),
@@ -2949,7 +2970,7 @@
     function render() {
       var text = q.value.trim().toLowerCase();
       var shown = items.filter(function (it) {
-        return (!proj.value || it.project === proj.value) &&
+        return (!agent || (it.agent === agent && it.session)) && (!proj.value || it.project === proj.value) &&
           (!text || (it.text + ' ' + it.project + ' ' + (it.cmd || '') + ' ' + (it.repo || '') + ' ' + (titles[it.session] || '')).toLowerCase().indexOf(text) >= 0);
       });
       if (!shown.length) { list.replaceChildren(h('div', { class: 'muted', style: 'padding:10px' }, items.length ? 'Nothing matches' : 'Nothing yet — what you do from now on shows up here.')); return; }
@@ -2957,7 +2978,7 @@
       shown.slice(0, 400).forEach(function (it) {
         var day = dayLabel(it.t);
         if (day !== lastDay) { out.push(h('div', { class: 'hday' }, day)); lastDay = day; }
-        var k = HIST_KIND[it.kind] || ['•', it.kind];
+        var k = it.agent ? ['✳', /^codex/.test(it.agent) ? 'Codex' : it.agent] : HIST_KIND[it.kind] || ['•', it.kind];
         var ok = it.kind !== 'run-exit' ? null : it.code === 0;
         var detail = it.kind === 'run-exit' ? (ok ? 'ok' : 'exit ' + it.code) + ' · ' + (it.seconds < 60 ? it.seconds + 's' : Math.round(it.seconds / 60) + 'm')
           : it.kind === 'run' ? it.cmd : it.repo ? it.repo : it.images ? it.images + ' image(s)' : '';
@@ -3029,6 +3050,7 @@
     }
     q.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); searchChats(); } });
     var inChats = h('button', { class: 'btn', style: 'flex:none', title: 'Search the text of every Claude conversation (Enter)', onclick: searchChats }, 'Search in chats');
+    if (agent || !claudeOn()) inChats.classList.add('hidden');
     var md = openModal({ title: 'History', size: 'wide', body: [h('div', { class: 'row', style: 'flex:none' }, q, inChats, proj, clearBtn), list] });
     api('GET', 'activity?all=1&limit=2000').then(function (d) { items = d.items || []; render(); loadTitles(); })
       .catch(function (e) { list.replaceChildren(h('div', { class: 'muted' }, e.message)); });
@@ -3036,7 +3058,7 @@
     function loadTitles() {
       var names = [];
       items.forEach(function (it) {
-        if (it.session && /^(prompt|chat|claude-tui)$/.test(it.kind) && names.indexOf(it.project || '') < 0 &&
+        if (!it.agent && it.session && /^(prompt|chat|claude-tui)$/.test(it.kind) && names.indexOf(it.project || '') < 0 &&
             (!it.project || hasRemote(project(it.project) || {}))) names.push(it.project || '');
       });
       names.slice(0, 15).forEach(function (n) {
@@ -4164,7 +4186,7 @@
     var r = hasRemote(p);
     var body = h('div', { class: 'proj-body' });
     body.append(h('div', { class: 'acts' },
-      h('button', { class: 'act', title: 'New chat in this project: Claude (on the server) or another AI on your computer', onclick: function (e) { e.stopPropagation(); chatMenu(p, e.currentTarget); } }, 'Chat'),
+      h('button', { class: 'act', title: 'New chat in this project', onclick: function (e) { e.stopPropagation(); chatMenu(p, e.currentTarget); } }, 'Chat'),
       h('button', { class: 'act git', disabled: !r && !p.localExists, title: 'Changes, commit, pull, push', onclick: function () { gitDialog(p); } }, 'Git', gitBadges(p.name)),
       sync ? h('button', { class: 'act git sync', title: 'Sync: ' + syncBadgeInfo(p)[2] + ' — click for everything about the sync', onclick: function () { syncDetails(p); } }, 'Sync', syncBadge(p)) : null,
       h('button', { class: 'act more', title: 'Terminal, VS Code, Docker, ports, history…', onclick: function (e) { e.stopPropagation(); projectMenu(p, e.currentTarget); } }, '⋯')));
@@ -4615,6 +4637,13 @@
     function chk(k, label, help) { f[k] = h('input', { type: 'checkbox', checked: !!s[k] }); return h('label', { class: 'check' }, f[k], h('span', null, label, help ? h('small', null, help) : null)); }
     function field(label, el) { return h('div', { class: 'field' }, h('label', null, label), el); }
 
+    function providerField() {
+      var options = [['codex', S.web ? 'Codex · server' : 'Codex · this computer'], ['claude', 'Claude · server']];
+      if (!S.web) options.splice(1, 0, ['codex-server', 'Codex · server']);
+      else if (s.chatProvider === 'codex-server') options[0][0] = 'codex-server';
+      return field('Default chat (choosing Codex disables Claude)', sel('chatProvider', options));
+    }
+
     // --- server connection (what `simabworkspace setup` asked in the terminal)
     var cUser = h('input', { class: 'inp mono', placeholder: 'user' });
     var cHost = h('input', { class: 'inp mono', placeholder: 'server.example.com' });
@@ -4715,7 +4744,7 @@
       h('div', { class: 'row' }, field('Auto-compact while working at (k tokens, 0 = off)', inp('autoCompactWorkK', { type: 'number', min: 0, max: 1000, class: 'inp mono', title: 'As soon as an answer ends with this much context, the chat is compacted (cheap while cached)' }))),
       chk('keepComposer', 'Keep the message box shown', 'A chat no longer hides it a few seconds after you leave the tab.'),
       h('div', { class: 'sec' }, 'AI'),
-      window.SWAgents ? SWAgents.rows() : null,
+      providerField(), window.SWAgents ? SWAgents.rows() : null,
       h('div', { class: 'sec' }, 'Terminal'),
       h('div', { class: 'row' }, field('Font size', inp('fontSize', { type: 'number', min: 9, max: 32, class: 'inp mono' }))),
       chk('copyOnSelect', 'Copy on select'),
@@ -4840,7 +4869,7 @@
       h('div', { class: 'row' }, field('Auto-compact while working at (k tokens, 0 = off)', inp('autoCompactWorkK', { type: 'number', min: 0, max: 1000, class: 'inp mono', title: 'As soon as an answer ends with this much context, the chat is compacted (cheap while cached)' }))),
         chk('keepComposer', 'Keep the message box shown', 'A chat no longer hides it a few seconds after you leave the tab.'),
         h('div', { class: 'sec' }, 'AI'),
-        window.SWAgents ? SWAgents.rows() : null,
+        providerField(), window.SWAgents ? SWAgents.rows() : null,
         h('div', { class: 'sec' }, 'Terminal'),
         h('div', { class: 'row' },
           field('Font size', inp('fontSize', { type: 'number', min: 9, max: 32, class: 'inp mono' })),
@@ -4885,6 +4914,7 @@
 
 
   function applySettings() {
+    refreshRunning(); refreshUsage();
     S.tabs.forEach(function (t) { if (t.term) t.term.options.fontSize = S.settings.fontSize; });
     fitAll();
     renderProjects();
@@ -5989,6 +6019,8 @@
   }
 
   function refreshUsage() {
+    $('#btn-usage').classList.toggle('hidden', !claudeOn());
+    if (!claudeOn()) { $('#usage').classList.add('hidden'); return Promise.resolve(); }
     return api('GET', 'usage').then(function (u) { S.usage = u; renderUsage(); }).catch(function () {});
   }
 
@@ -6218,12 +6250,12 @@
     S.projects.forEach(function (p) {
       var n = p.name;
       if (hasRemote(p)) {
-        items.push({ label: n + ': Claude', grp: n, action: function () { openSession({ kind: 'chat', project: n }); } });
-        items.push({ label: n + ': Claude, continue last chat', grp: n, action: function () { resumeLatest(n); } });
-        items.push({ label: n + ': Claude sessions — running and past', grp: n, action: function () { claudeSessionsDialog(p); } });
-        items.push({ label: n + ': starter message for new Claude chats', grp: n, action: function () { starterDialog(p); } });
+        items.push({ label: n + ': ' + chatName(), grp: n, action: function () { openSession({ kind: 'chat', project: n }); } });
+        items.push({ label: n + ': ' + chatName() + ', continue last chat', grp: n, action: function () { resumeLatest(n); } });
+        if (claudeOn()) items.push({ label: n + ': Claude sessions — running and past', grp: n, action: function () { claudeSessionsDialog(p); } });
+        items.push({ label: n + ': starter message for new chats', grp: n, action: function () { starterDialog(p); } });
         agentItems(p, n + ': ').forEach(function (it) { if (!it.disabled) items.push(Object.assign({ grp: n }, it)); });
-        items.push({ label: n + ': Claude, past chats…', grp: n, action: function () { pickClaudeSession(n, function (sid, title) { openSession({ kind: 'chat', project: n, resume: sid, title: 'Claude · ' + title }); }); } });
+        if (claudeOn()) items.push({ label: n + ': Claude, past chats…', grp: n, action: function () { pickClaudeSession(n, function (sid, title) { openSession({ kind: 'chat', project: n, resume: sid, title: 'Claude · ' + title }); }); } });
         items.push({ label: n + ': server terminal', grp: n, action: function () { openSession({ kind: 'shell', where: 'server', project: n }); } });
         items.push({ label: n + ': VS Code on server', grp: n, action: function () { openEditor(p, 'server'); } });
         items.push({ label: n + ': docker containers — logs, restart, ports', grp: n, action: function () { dockerDialog(p); } });
@@ -6250,9 +6282,9 @@
     });
     items.push({ label: 'Tasks — your to-do list', grp: 'app', action: function () { openTasks(); } });
     items.push({ label: 'Go to file…', grp: 'app', action: function () { setTimeout(function () { quickOpen(); }, 0); } });
-    items.push({ label: 'Claude (no project, home folder)', grp: 'app', action: function () { openSession({ kind: 'chat' }); } });
+    items.push({ label: chatName() + ' (no project, home folder)', grp: 'app', action: function () { openSession({ kind: 'chat' }); } });
     agentItems(null, '').forEach(function (it) { items.push(Object.assign({ grp: 'app' }, it, { label: it.label + ' (no project)' })); });
-    items.push({ label: 'Claude sessions — all projects', grp: 'app', action: function () { claudeSessionsDialog(null); } });
+    if (claudeOn()) items.push({ label: 'Claude sessions — all projects', grp: 'app', action: function () { claudeSessionsDialog(null); } });
     items.push({ label: 'Server terminal (home)', grp: 'app', action: function () { openSession({ kind: 'shell', where: 'server' }); } });
     items.push({ label: 'Local terminal (home)', grp: 'app', action: function () { openSession({ kind: 'shell', where: 'local' }); } });
     items.push({ label: 'Grid: all tabs side by side', grp: 'layout', action: gridAll });
@@ -6266,7 +6298,7 @@
     var notHere = (S.projects || []).filter(notSyncedHere);
     if (notHere.length) items.push({ label: 'Sync all projects to this computer… (' + notHere.length + ')', grp: 'app', action: function () { syncHereDialog(notHere); } });
     items.push({ label: 'History — what you did', grp: 'app', action: function () { historyDialog(); } });
-    items.push({ label: 'Claude usage — limits and cost', grp: 'app', action: usageDialog });
+    if (claudeOn()) items.push({ label: 'Claude usage — limits and cost', grp: 'app', action: usageDialog });
     items.push({ label: 'Settings', grp: 'app', action: settingsDialog });
     if (S.web && !standalone()) items.push({ label: 'Install as an app', grp: 'app', action: installApp });
     if (S.web) items.push({ label: 'Sign out', grp: 'app', action: logout });
@@ -6526,7 +6558,7 @@
     var cur = S.active && S.active.info.spec.project ? project(S.active.info.spec.project) : project(L.lastProject || '');
     if (cur) {
       items.push({ header: cur.name });
-      if (hasRemote(cur)) items.push({ label: 'Claude', action: function () { openSession({ kind: 'chat', project: cur.name }); } });
+      if (hasRemote(cur)) items.push({ label: chatName(), action: function () { openSession({ kind: 'chat', project: cur.name }); } });
       if (hasRemote(cur) || cur.localExists) items.push({ label: 'Files', action: function () { openFiles(cur); } });
       if (hasRemote(cur)) items.push({ label: 'Server terminal', action: function () { openSession({ kind: 'shell', where: 'server', project: cur.name }); } });
       if (cur.localExists) items.push({ label: 'Local terminal', action: function () { openSession({ kind: 'shell', where: 'local', project: cur.name }); } });
@@ -6884,7 +6916,7 @@
     claudeInTerminal: claudeInTerminal, fullLocal: fullLocal, projectColor: projectColor, openTasks: openTasks, serverTerminal: serverTerminal, serverFiles: serverFiles,
     pushedNotice: pushedNotice, pendingWork: pendingWork, quitApp: quitApp, gitCode: gitCode, diffEl: diffEl, parseConflicts: parseConflicts, mergeText: mergeText, gitDialog: gitDialog, branchPicker: branchPicker, serverFolderDialog: serverFolderDialog, starterDialog: starterDialog,
     claudeSessionsDialog: claudeSessionsDialog, claudeStop: claudeStop, claudeTakeOver: claudeTakeOver, runningConv: runningConv, refreshRunning: refreshRunning,
-    settingsDialog: function () { settingsDialog(); }, healthDialog: function () { return healthDialog(); },
+    historyDialog: historyDialog, settingsDialog: function () { settingsDialog(); }, healthDialog: function () { return healthDialog(); },
     moveToNewWindow: moveToNewWindow, moveToWindow: moveToWindow, syncTabs: syncTabs, wid: function () { return WID; }, heartbeat: heartbeat, reportError: function (m, w, st) { reportClientError(m, w, st); }, saveLayout: function () { saveLayout(); }
   };
 
@@ -6911,7 +6943,7 @@
     if (btk) btk.addEventListener('click', function () { openTasks(); });
     $('#btn-settings').addEventListener('click', function (e) {
       menuAt(e.currentTarget, webItems([
-        { label: 'Claude sessions — all projects…', k: runningTotal() ? runningTotal() + ' running' : '', action: function () { claudeSessionsDialog(null); } },
+        !claudeOn() ? null : { label: 'Claude sessions — all projects…', k: runningTotal() ? runningTotal() + ' running' : '', action: function () { claudeSessionsDialog(null); } },
         { label: 'History…', action: function () { historyDialog(); } },
         { label: 'Check for updates', action: function () { checkUpdate(true); } },
         { label: 'Settings…', action: settingsDialog },

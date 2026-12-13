@@ -54,7 +54,7 @@
         });
         return;
       }
-      box.append(h('div', { class: 'muted' }, 'AI tools on this computer, used in chats beside Claude. They work in the project’s folder here; Claude stays on the server.'));
+      box.append(h('div', { class: 'muted' }, 'Local chats use this computer’s project folder. Run codex login where Codex runs. Connect checks the local installation.'));
       list.forEach(function (a) {
         var btns = h('span', { class: 'ag-btns' });
         var go = h('button', { class: 'btn sm' + (a.on ? '' : ' primary'), disabled: !a.installed && !a.custom }, a.on ? 'Check again' : 'Connect');

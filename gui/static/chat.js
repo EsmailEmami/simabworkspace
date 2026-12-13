@@ -367,6 +367,7 @@
     this.isChat = true;
     // another AI agent (opencode, …) on the user's computer instead of Claude (agents.js, acp_bridge.py)
     this.agent = (info.spec && info.spec.agent) || '';
+    this.codex = /^codex(-server)?$/.test(this.agent);
     this.who = this.agent ? (info.spec.agentName || this.agent) : 'Claude';
     this.opened = true;
     this.faOpen = false;
@@ -429,7 +430,7 @@
     var touch = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
     this.touch = touch;
     this.ta = h('textarea', { rows: 1, dir: 'auto', enterkeyhint: touch ? 'enter' : 'send',
-      placeholder: touch ? 'Message Claude  ·  @ file  / command' : 'Message Claude   ·   @ file   / command   Esc stop' });
+      placeholder: touch ? 'Message ' + this.who + '  ·  @ file  / command' : 'Message ' + this.who + '   ·   @ file   / command   Esc stop' });
     this.ta.addEventListener('keydown', function (e) { self.key(e); });
     this.ta.addEventListener('input', function () { self.autosize(); self.slashPopup(); self._updateActionBtn(); });
     this.ta.addEventListener('click', function () { self.slashPopup(); });
@@ -455,13 +456,17 @@
     if (window.SWTranslate) window.SWTranslate.loaded().then(function (on) { self.english = on; self.enBtn.classList.toggle('on', on); });
     this.slashEl = h('div', { class: 'slash hidden' });
     this.modeSel = h('select', { class: 'mini-sel mode', title: 'Permission mode (Shift+Tab)', onchange: function () { self.send({ t: 'mode', mode: self.modeSel.value }); } },
-      MODES.map(function (m) { return h('option', { value: m[0], title: m[2] }, m[1]); }));
+      MODES.map(function (m, i) {
+        var hint = ['Read only until approved', 'Allow workspace writes and ask for broader access',
+          'Plan in read-only mode', 'Allow workspace writes without requesting broader access'];
+        return h('option', { value: m[0], title: self.codex ? hint[i] : m[2] }, m[1]);
+      }));
     this.modelSel = h('select', { class: 'mini-sel model', title: 'Model', onchange: function () { self.send({ t: 'model', model: self.modelSel.value }); } },
       MODELS.map(function (m) { return h('option', { value: m[0] }, m[1]); }));
     this.effortSel = h('select', { class: 'mini-sel effort', title: 'Thinking effort', onchange: function () { self.send({ t: 'effort', effort: self.effortSel.value }); } },
-      EFFORTS.map(function (e) { return h('option', { value: e }, e); }));
+      EFFORTS.filter(function (e) { return !self.codex || e !== 'max'; }).map(function (e) { return h('option', { value: e }, e); }));
     this.effortSel.value = 'medium';
-    if (this.agent) { this.effortSel.classList.add('hidden'); this.modelSel.replaceChildren(); }
+    if (this.agent) { if (!this.codex) this.effortSel.classList.add('hidden'); this.modelSel.replaceChildren(); }
     // phones: the three selects fold into one chip ("auto · Opus 5.5 · medium") that opens a menu
     this.optsBtn = h('button', { class: 'cb-opts', title: 'Mode, model and effort', onclick: function () { self.optsMenu(); } });
     [this.modeSel, this.modelSel, this.effortSel].forEach(function (sel) { sel.addEventListener('change', function () { self.paintOpts(); }); });
@@ -473,12 +478,12 @@
     this.stExtra = h('span', { class: 'st-extra' });
     // stuck? (Claude silent for a long time while working, or messages waiting in the queue)
     this.stuckEl = h('span', { class: 'stuck hidden' },
-      h('button', { class: 'link', title: 'Stop what Claude is doing now — the conversation stays', onclick: function () { self.interrupt(); toast('Interrupt sent', 'ok'); } }, 'Interrupt'),
-      h('button', { class: 'link', title: 'Start Claude again on the same conversation (queued messages are dropped — send them again)', onclick: function () {
-        SW.confirmDlg('Restart Claude on the same conversation? Use this when it is stuck. Queued messages are dropped — send them again after.', 'Restart').then(function (ok) {
+      h('button', { class: 'link', title: 'Stop what ' + this.who + ' is doing now — the conversation stays', onclick: function () { self.interrupt(); toast('Interrupt sent', 'ok'); } }, 'Interrupt'),
+      h('button', { class: 'link', title: 'Start ' + this.who + ' again on the same conversation (queued messages are dropped — send them again)', onclick: function () {
+        SW.confirmDlg('Restart ' + self.who + ' on the same conversation? Use this when it is stuck. Queued messages are dropped — send them again after.', 'Restart').then(function (ok) {
           if (ok) { self.echoes = []; self.restart(); }
         });
-      } }, 'Restart Claude'));
+      } }, 'Restart ' + this.who));
     this.statusEl = h('div', { class: 'cstatus', title: 'Live status' }, this.stDot, this.stText, this.stExtra, this.stuckEl);
     this.conn = 'connecting';
     this.timer = setInterval(function () {
@@ -590,7 +595,7 @@
         } finally { self.replaying = false; }
         var st = m.state || {};
         if (Object.keys(self.perms).length) self.setPhase('wait', 'waiting for you');
-        else if (st.linking) self.setPhase('work', 'reconnecting to Claude on the server…');
+        else if (st.linking) self.setPhase('work', 'reconnecting to ' + self.who + ' on the server…');
         else if (st.busy) self.setPhase('work', 'working…');
         else if (!st.alive) self.setPhase('idle', 'not started — send a message');
         else self.setPhase('idle', 'ready');
@@ -836,12 +841,12 @@
     this.optsBtn.replaceChildren(
       h('span', { class: 'o-mode' }, selText(this.modeSel)),
       h('span', { class: 'o-model' }, selText(this.modelSel)),
-      this.agent ? null : h('span', { class: 'o-effort' }, selText(this.effortSel)), h('span', { class: 'o-car' }, '▾'));
+      this.agent && !this.codex ? null : h('span', { class: 'o-effort' }, selText(this.effortSel)), h('span', { class: 'o-car' }, '▾'));
   };
   P.optsMenu = function () {
     var self = this;
     var items = [];
-    [['Mode', this.modeSel, 'mode'], ['Model', this.modelSel, 'model'], ['Effort', this.effortSel, 'effort']].slice(0, this.agent ? 2 : 3).forEach(function (g, i) {
+    [['Mode', this.modeSel, 'mode'], ['Model', this.modelSel, 'model'], ['Effort', this.effortSel, 'effort']].slice(0, this.agent && !this.codex ? 2 : 3).forEach(function (g, i) {
       if (i) items.push('-');
       items.push({ header: g[0] });
       Array.prototype.forEach.call(g[1].children, function (o) {
@@ -1057,7 +1062,7 @@
       if ((this.echoes || []).length) { this.turnStart = 0; this.setPhase('work', 'next: your queued message…'); return; }
       this.setPhase('idle', e.is_error || (e.subtype && e.subtype !== 'success') ? 'stopped' : 'ready');
     } else if (t === '_exit') {
-      this.setPhase('idle', 'Claude is not running — your next message starts it');
+      this.setPhase('idle', (this.who || 'Claude') + ' is not running — your next message starts it');
     } else if (t === '_error') {
       this.setPhase('idle', 'error');
     }
@@ -1086,6 +1091,7 @@
           if (e.permissionMode) this.setMode(e.permissionMode);
           if (Array.isArray(e.slash_commands) && !this.commands.length) this.commands = e.slash_commands.map(function (n) { return { name: n }; });
           if (e.model) this.modelName = e.model;
+          if (this.codex && e.model) { this.model = e.model; this.setModelValue(e.model); }
         } else if (/^task_(started|progress|notification)$/.test(e.subtype || '')) {
           this.onTask(e);
         } else if (e.subtype === 'compact_boundary') {
@@ -1116,11 +1122,11 @@
       case '_bridge_note': this.system(e.text, e.err ? 'err' : ''); break;
       case '_restart': this.system('— restarted —', 'mark'); break;
       case '_autocompact': this.system(e.working ? '— ' + e.k + 'k tokens: compacting now, while it is cheap —' : '— quiet ' + e.min + ' min with ' + e.k + 'k tokens: compacting before the cache expires —', 'mark'); break;
-      case '_reattached': this.system(e.busy ? '— Claude kept working on the server; following it again —' : '— reconnected to the same Claude —', 'mark'); break;
+      case '_reattached': this.system(e.busy ? '— ' + this.who + ' kept working on the server; following it again —' : '— reconnected to the same ' + this.who + ' —', 'mark'); break;
       case '_reconnect':
         if (this.replaying) break;
-        this.system('Connection to the server lost — Claude keeps working there. Reconnecting…', 'mark');
-        this.setPhase('work', 'reconnecting to Claude on the server…');
+        this.system('Connection to the server lost — ' + this.who + ' keeps working there. Reconnecting…', 'mark');
+        this.setPhase('work', 'reconnecting to ' + this.who + ' on the server…');
         break;
       case '_reconnected':
         if (this.replaying) break;
@@ -1132,7 +1138,7 @@
         this.clearAgents(true);
         this.setBusy(false);
         if (e.code !== 0 && e.code !== null) {
-          var box = this.system('Claude stopped (exit ' + e.code + '). Your next message starts it again and continues the conversation.', 'err');
+          var box = this.system((this.who || 'Claude') + ' stopped (exit ' + e.code + '). Your next message starts it again and continues the conversation.', 'err');
           if (this.stderr.length) box.append(h('details', null, h('summary', null, 'details'), preBox(this.stderr.slice(-40).join('\n'))));
           if (e.code === 96) box.append(h('div', null, 'This project lives on your computer and the server cannot reach its folder: the link dropped, or the computer is off, asleep or not connected. Make sure Simab Workspace is open there and connected (⚙ → Computers), then send again.'));
           if (e.code === 97) box.append(h('div', null, 'The project folder was not found on the server.'));
@@ -1513,7 +1519,7 @@
     else if (!err && !this.replaying) this.suggestFresh(line);
     if (speech.trim() && window.SWSound && window.speechSynthesis) line.append(this.readBtn(speech));
     if (err && e.result) {
-      var hint = apiErrorHint(String(e.result));
+      var hint = !this.agent && apiErrorHint(String(e.result));
       line.append(h('div', { dir: 'auto' }, String(e.result).slice(0, 500)));
       if (hint) line.append(h('div', { class: 'rl-hint' }, hint));
       var again = (this.history || [])[this.history.length - 1];
@@ -1527,8 +1533,8 @@
     if (!Object.keys(this.perms).length) this.el.classList.remove('bell');      // nothing waits for you any more
     if (this.mark('done')) {
       var self = this;
-      toast('Claude finished in ' + this.info.title, err ? 'err' : 'ok', { onclick: function () { SW.activate(self); } });
-      SW.notify('Claude finished', this.info.title);
+      toast((this.who || 'Claude') + ' finished in ' + this.info.title, err ? 'err' : 'ok', { onclick: function () { SW.activate(self); } });
+      SW.notify((this.who || 'Claude') + ' finished', this.info.title);
       if (SW.sound) SW.sound(err ? 'error' : 'done', this);
     }
   };
@@ -1756,7 +1762,7 @@
     var back = h('button', { class: 'btn sm q-back', onclick: function () { go(cur - 1); } }, '‹ Back');
     var next = h('button', { class: 'btn primary sm q-next', onclick: function () { if (cur >= last) submit(); else go(cur + 1); } }, 'Next ›');
     var card = h('div', { class: 'perm-card q-card', tabindex: '-1' },
-      h('div', { class: 'perm-title' }, 'Claude asks', many ? h('span', { class: 'q-count' }) : null), stepsEl);
+      h('div', { class: 'perm-title' }, (this.who || 'Claude') + ' asks', many ? h('span', { class: 'q-count' }) : null), stepsEl);
 
     function value(i) {
       var vals = state[i].sel.slice();
@@ -2246,7 +2252,7 @@
     var el = h('div', { class: 'umsg pending' + (queued ? ' queued' : '') }, text ? h('div', { class: 'ubody', dir: 'auto' }, text) : null,
       fa ? h('div', { class: 'ufa', dir: 'auto', title: 'What you wrote' }, fa) : null,
       thumbs(this.attachments.map(function (a) { return a.url; })),
-      queued ? h('div', { class: 'qlabel', title: 'Claude reads it as soon as it can — usually right after the current step' }, 'queued') : null);
+      queued ? h('div', { class: 'qlabel', title: this.who + ' reads it as soon as it can — usually right after the current step' }, 'queued') : null);
     this.add(el);
     (this.echoes = this.echoes || []).push({ text: text, el: el });
     if (text) { this.history.push(text); this.histPos = -1; }
@@ -2557,12 +2563,13 @@
   P.newChat = function () {
     var self = this;
     var go = function () { api('POST', 'sessions/' + self.id + '/new-chat').then(function (info) { self.info = info; self.focus(); }).catch(fail); };
-    if (this.busy) SW.confirmDlg('Claude is working. Start a new conversation anyway?', 'New conversation', true).then(function (ok) { if (ok) go(); });
+    if (this.busy) SW.confirmDlg((this.who || 'Claude') + ' is working. Start a new conversation anyway?', 'New conversation', true).then(function (ok) { if (ok) go(); });
     else go();
   };
 
   P.historyMenu = function (anchor) {
     var self = this;
+    if (this.agent) return SW.historyDialog(this.info.spec.project, this.agent);
     SW.pickClaudeSession(this.info.spec.project, function (sid, title) {
       SW.openSession({ kind: 'chat', project: self.info.spec.project, resume: sid, title: title ? 'Claude · ' + title : '' });
     }, anchor);
@@ -2582,7 +2589,7 @@
       this.agent ? null : { label: 'Continue in a new chat (with a summary)', action: function () { self.handoff(); } },
       this.agent ? null : { label: 'Compact this conversation', action: function () { self.compact(); } },
       this.agent ? null : { label: 'Add token-saving rules to CLAUDE.md', action: function () { self.leanRules(); } },
-      this.agent ? null : { label: 'Past conversations…', action: function () { self.historyMenu(); } },
+      { label: 'Past conversations…', action: function () { self.historyMenu(); } },
       this.agent ? null : { label: 'Chat tree…', action: function () { self.treeMenu(self.treeEl && !self.treeEl.classList.contains('hidden') ? self.treeEl : null); } },
       { label: 'Restart ' + this.who + ' (same conversation)', action: function () { self.restart(); } },
       { label: 'Copy whole conversation', action: function () { navigator.clipboard.writeText(self.msgs.innerText).then(function () { toast('Copied', 'ok'); }).catch(fail); } },

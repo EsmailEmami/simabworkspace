@@ -59,7 +59,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.96.5"
+VERSION = "1.97.0"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -332,6 +332,8 @@ SHARED_PROJECT_FIELDS = {"starter": 20000, "title": 80, "color": 20}     # per p
 DEFAULT_SETTINGS = {
     "fontSize": 14,
     "fontFamily": "",
+    "chatProvider": "codex",
+    "codexModel": "",
     "claudeCmd": "claude",
     "editorCmd": "code",
     "localShell": "",            # empty = $SHELL
@@ -372,6 +374,7 @@ SETTING_CHOICES = {
     "persianView": ("auto", "off"),
     "ownCopy": ("never", "always"),
     "composer": ("always", "claude", "never"),
+    "chatProvider": ("codex", "codex-server", "claude"),
     "chatMode": ("default", "acceptEdits", "plan", "auto"),
     "chatEffort": ("low", "medium", "high", "xhigh", "max"),
     "copyPull": ("notify", "auto", "off"),
@@ -2528,7 +2531,8 @@ def helper_name(kind: str, src: str) -> str:
 
 
 def chat_helpers() -> dict:
-    return {helper_name("relay", CHAT_RELAY_PY): CHAT_RELAY_PY, helper_name("chats", CHATS_MCP_PY): CHATS_MCP_PY}
+    src = (HERE / "acp_bridge.py").read_text(encoding="utf-8")
+    return {helper_name("codex", src): src, helper_name("relay", CHAT_RELAY_PY): CHAT_RELAY_PY, helper_name("chats", CHATS_MCP_PY): CHATS_MCP_PY}
 
 
 def install_helpers(conf, multiplex=True, run=None) -> bool:
@@ -4208,6 +4212,8 @@ class ChatSession:
         self.agent = built.get("agent") or ""      # another AI agent (opencode, …) instead of Claude
         self.model = (built.get("model") or "") if self.agent else chat_model(built.get("model"))
         self.effort = chat_effort(built.get("effort"))
+        if self.agent in ("codex", "codex-server") and self.effort == "max":
+            self.effort = "xhigh"
         self.busy = False
         self.init = None              # answer to our "initialize" request
         self.pending = {}             # permission requests waiting for the user
@@ -4516,6 +4522,10 @@ class ChatSession:
         if isinstance(sid, str) and sid and (AGENT_SID_RE.fullmatch(sid) if self.agent else UUID_RE.fullmatch(sid)) and sid != self.session_id:
             self.session_id = sid
             self.spec["resume"] = sid
+            if getattr(self, "_early_prompt", None):
+                self.log("prompt", self.spec.get("project"), self._early_prompt, session=sid,
+                         agent=self.agent, dev=self.spec.get("dev"))
+                self._early_prompt = ""
             if self.relay_on:
                 self._write({"type": "_sw_relay_conv", "id": sid})
             if self.spec.get("pc") and getattr(self, "remember_pc", None):    # chosen before the first message
@@ -4595,6 +4605,8 @@ class ChatSession:
             self._broadcast({"t": "u", "u": ev.get("rate_limit_info")})
             return
         elif t == "system" and ev.get("subtype") == "init":
+            if self.agent in ("codex", "codex-server") and ev.get("model"):
+                self.model = ev["model"]
             if ev.get("permissionMode") in CHAT_MODES:
                 self.mode = ev["permissionMode"]
         elif t == "system" and ev.get("subtype") == "session_title_changed":
@@ -4649,7 +4661,12 @@ class ChatSession:
             if getattr(self, "log", None):
                 txt = " ".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text").strip()
                 imgs = sum(1 for b in content if isinstance(b, dict) and b.get("type") == "image")
-                self.log("prompt", self.spec.get("project"), txt or f"[{imgs} image(s)]", session=self.session_id, images=imgs or None)
+                summary = txt or f"[{imgs} image(s)]"
+                if not self.session_id and self.agent in ("codex", "codex-server"):
+                    self._early_prompt = summary[:500]
+                else:
+                    self.log("prompt", self.spec.get("project"), summary, session=self.session_id,
+                             images=imgs or None, agent=self.agent, dev=self.spec.get("dev"))
             if not self._write({"type": "user", "session_id": self.session_id or "",
                                 "message": {"role": "user", "content": content}, "parent_tool_use_id": None}):
                 self.busy = False
@@ -4998,12 +5015,12 @@ class WatchSession:
 
 
 # ---- other AI agents (opencode, Gemini CLI, Codex, …) beside Claude
-# They run on the user's computer, never on the server (gui/acp_bridge.py: ACP ↔ the chat panel's stream-json).
+# Local agents use ACP or native Codex. codex-server uses the same adapter via build_chat.
 # The commands are kept only on that computer: the server / web version names an agent by id, never a command.
 AGENT_PRESETS = (
     {"id": "opencode", "name": "opencode", "cmd": ["opencode", "acp"], "login": "opencode auth login"},
     {"id": "gemini", "name": "Gemini CLI", "cmd": ["gemini", "--experimental-acp"], "login": "gemini"},
-    {"id": "codex", "name": "Codex", "cmd": ["codex-acp"], "login": "codex login"},
+    {"id": "codex", "name": "Codex", "cmd": ["codex", "app-server"], "login": "codex login"},
     {"id": "qwen", "name": "Qwen Code", "cmd": ["qwen", "--experimental-acp"], "login": "qwen"},
 )
 AGENT_ID_RE = re.compile(r"[a-z][a-z0-9-]{1,30}")
@@ -5015,12 +5032,22 @@ def agent_public(a: dict) -> dict:
     return {k: a.get(k) for k in ("id", "name", "on", "models", "model", "agent", "version")}
 
 
-def agent_argv(a: dict, cwd: str, mode="", model="", resume="") -> list:
+def codex_executable():
+    exe = which("codex")
+    if exe:
+        return exe
+    # Graphical launchers often lack the VS Code extension's private PATH.
+    candidates = [p for p in Path.home().glob(".vscode/extensions/openai.chatgpt-*/bin/*/codex*")
+                  if p.name in ("codex", "codex.exe") and p.is_file() and os.access(p, os.X_OK)]
+    return str(max(candidates, key=lambda p: p.stat().st_mtime)) if candidates else "codex"
+
+
+def agent_argv(a: dict, cwd: str, mode="", model="", resume="", effort="") -> list:
     mode = mode if mode in CHAT_MODES else "default"
     model = model if isinstance(model, str) and AGENT_MODEL_RE.fullmatch(model) else ""
     resume = resume if isinstance(resume, str) and AGENT_SID_RE.fullmatch(resume) else ""
     return [sys.executable, "-I", str(HERE / "acp_bridge.py"), "--cwd", cwd, "--name", a["name"], "--mode", mode,
-            "--model", model, "--resume", resume, "--"] + list(a["cmd"])
+            "--model", model, "--resume", resume, "--effort", chat_effort(effort), "--"] + list(a["cmd"])
 
 
 def build_agent_chat(spec: dict, app) -> dict:
@@ -5058,13 +5085,13 @@ def build_agent_chat(spec: dict, app) -> dict:
                 t = r.get("ticket") or "" if isinstance(r, dict) else ""
             except ApiError:
                 pass
-            body = {"project": pname, "agent": aid, "mode": mode_, "model": model_ or "", "resume": resume_ or "", "ticket": t}
+            body = {"project": pname, "agent": aid, "mode": mode_, "effort": chat_effort(effort_), "model": model_ or "", "resume": resume_ or "", "ticket": t}
             script = 'exec python3 "$HOME/.local/bin/onpc" --agent ' + shlex.quote(dev) + " " + shlex.quote(json.dumps(body))
             return ssh_base(c, multiplex=multiplex) + ["-T", c.target, posix_sh(script)]
         cwd = os.path.expanduser("~")
     else:
         a = next((x for x in app.agents_list()["agents"] if x["id"] == aid), None)
-        if not a or not a.get("on"):
+        if not a or (not a.get("on") and aid != "codex"):
             raise ApiError(400, f"{(a or {}).get('name') or aid} is not set up on this computer — Settings → AI → Connect")
         if project and not project.get("localExists"):
             raise ApiError(400, f"{pname} has no folder on this computer — {a['name']} works on this computer's copy")
@@ -5074,10 +5101,10 @@ def build_agent_chat(spec: dict, app) -> dict:
         extra = {"dev": app.pc.cfg()["id"]}           # the web version follows this tab onto the same computer
 
         def make_argv(mode_, model_, resume_, effort_="", relay=None, pc=""):
-            return agent_argv(a, cwd, mode_, model_, resume_)
+            return agent_argv(a, cwd, mode_, model_, resume_, effort_)
     title = spec.get("title") if isinstance(spec.get("title"), str) and spec.get("title").strip() else f"{name} · {pname or 'home'}"
     return {"make_argv": make_argv, "cwd": cwd, "title": title.strip()[:80], "resume": resume, "mode": mode, "model": model,
-            "effort": "", "agent": aid, "relay": "", "conf": None, "rpath": "",
+            "effort": chat_effort(app.store.settings.get("chatEffort")) if aid == "codex" else "", "agent": aid, "relay": "", "conf": None, "rpath": "",
             "spec": {"kind": "chat", "project": pname, "where": "server", "cmdId": "", "claudeMode": "new", "slot": 0,
                      "agent": aid, "agentName": name, **extra, **({"resume": resume} if resume else {}),
                      **({"named": spec["named"]} if spec.get("named") in CHAT_NAMED else {})}}
@@ -5103,6 +5130,11 @@ def build_chat(spec: dict, conf: ServerConf, store: Store, projects: list, prefe
     mode = spec.get("mode") if spec.get("mode") in CHAT_MODES else (pp.get("chatMode") or s.get("chatMode", "default"))
     model = chat_model(pp["chatModel"] if "chatModel" in pp else s.get("chatModel", ""))
     effort = chat_effort(pp["chatEffort"] if "chatEffort" in pp else s.get("chatEffort", ""))
+    codex = spec.get("agent") == "codex-server"
+    if codex:
+        model = s.get("codexModel") or ""
+        if not AGENT_MODEL_RE.fullmatch(model):
+            model = ""
     claude_cmd = s.get("claudeCmd") or "claude"
     multiplex = bool(s.get("sshMultiplex"))
     pc = spec.get("pc") if isinstance(spec.get("pc"), str) and PC_CHOICE_RE.fullmatch(spec.get("pc")) else \
@@ -5116,7 +5148,22 @@ def build_chat(spec: dict, conf: ServerConf, store: Store, projects: list, prefe
         """relay: (start|attach|kill, key, offset) — Claude kept running on the server (see CHAT_RELAY_PY).
         pc: the computer chosen in this chat (onpc runs its commands there). auth: a shared-login line comes first."""
         inst = IS_WIN and (not relay or relay[0] == "start") and install_helpers(c, multiplex)   # Windows: short ssh line
-        script = chat_remote_script(rpath, claude_cmd, chat_args(mode_, model_, resume_, effort_), relay[1] if relay else "", pc, prefer,
+        if codex:
+            script = ""
+            if not relay or relay[0] == "start":
+                src = (HERE / "acp_bridge.py").read_text(encoding="utf-8")
+                bridge = '"$HOME/' + HELPERS_DIR + "/" + helper_name("codex", src) + '"' if inst else "-c " + shlex.quote(src)
+                opts = ["--name", "Codex", "--cwd", ".", "--mode", mode_, "--model", model_, "--resume", resume_,
+                        "--effort", chat_effort(effort_), "--", "codex", "app-server"]
+                inner = ('unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY; '
+                         'for d in "$HOME/.local/bin" "$HOME/.npm-global/bin" "$HOME"/.nvm/versions/node/*/bin '
+                         '"$HOME"/.vscode-server/extensions/openai.chatgpt-*/bin/*; do '
+                         'if ! command -v codex >/dev/null && [ -x "$d/codex" ]; then export PATH="$d:$PATH"; fi; done; '
+                         'exec python3 -I ' + bridge + ' ' + " ".join(map(shlex.quote, opts)))
+                script = f'cd {remote_path_expr(rpath)} || exit 97; exec "${{SHELL:-/bin/bash}}" -lc ' + shlex.quote("exec sh -c " + shlex.quote(inner))
+            auth = False
+        else:
+            script = chat_remote_script(rpath, claude_cmd, chat_args(mode_, model_, resume_, effort_), relay[1] if relay else "", pc, prefer,
                                     store.settings.get("treeBudget", 0) if store else 0, inst,
                                     store.settings.get("chatsMaxKids", 0) if store else 0)
         if relay:
@@ -5127,11 +5174,14 @@ def build_chat(spec: dict, conf: ServerConf, store: Store, projects: list, prefe
     relay = spec.get("relay") if isinstance(spec.get("relay"), str) and RELAY_KEY_RE.fullmatch(spec.get("relay")) else ""
 
     title = spec.get("title") if isinstance(spec.get("title"), str) and spec.get("title").strip() else f"Claude · {pname or 'home'}"
-    return {"make_argv": make_argv, "cwd": os.path.expanduser("~"), "title": title.strip()[:80],
+    provider = {"agent": "codex-server", "agentName": "Codex"} if codex else {}
+    if codex:
+        title = title.replace("Claude · ", "Codex · ", 1)
+    return {**provider, "make_argv": make_argv, "cwd": os.path.expanduser("~"), "title": title.strip()[:80],
             "resume": resume, "mode": mode, "model": model, "effort": effort, "conf": c, "rpath": rpath,
             "relay": relay or secrets.token_hex(8), "relay_restored": bool(relay) and spec.get("spawn") is not True,
             "spec": {"kind": "chat", "project": pname, "where": "server", "cmdId": "", "claudeMode": "new",
-                     "slot": 0, **({"resume": resume} if resume else {}),
+                     **provider, "slot": 0, **({"resume": resume} if resume else {}),
                      **({"named": spec["named"]} if spec.get("named") in CHAT_NAMED else {}),
                      **({"pc": pc} if pc else {}), **({"prefer": prefer} if prefer else {}),
                      **({"parentRelay": spec["parentRelay"]} if isinstance(spec.get("parentRelay"), str)
@@ -10880,7 +10930,7 @@ class PcHub:
         if not u:
             self.audit("agent-refused", f"{a['name']} without an unlock" + (" in " + b["project"] if b.get("project") else ""))
             return h._json(403, {"error": f"unlock {c['name']} with your MFA code first (Computers in the web version)"})
-        argv = agent_argv(a, cwd, b.get("mode"), b.get("model"), b.get("resume"))
+        argv = agent_argv(a, cwd, b.get("mode"), b.get("model"), b.get("resume"), b.get("effort"))
         try:
             proc = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                     env=dict(os.environ, PATH=tool_path()), start_new_session=True)
@@ -13318,7 +13368,7 @@ class App:
             seen = set() if first else self._share_seen
             rems = {x["name"]: x.get("remote") or "" for x in self.projects(max_age=10)}
             add = [] if first else [
-                {"key": k, "title": s.title, "spec": dict({x: s.spec.get(x) for x in ("kind", "project", "resume", "named") if s.spec.get(x)},
+                {"key": k, "title": s.title, "spec": dict({x: s.spec.get(x) for x in ("kind", "project", "resume", "named", "agent", "agentName", "dev") if s.spec.get(x)},
                                                           **({"remote": rems[s.spec["project"]]} if s.spec.get("kind") == "chat"
                                                              and rems.get(s.spec.get("project") or "") else {}))}
                 for k, s in mine.items() if k not in seen]
@@ -13394,7 +13444,7 @@ class App:
                 if (sp.get("kind") == "chat" and not self.web and t.get("by") not in ("", None, me)
                         and isinstance(by, dict) and by.get("name") != "Web"):
                     continue                   # a chat belongs to the computer it was opened on: only web / phone follow it
-                body = {x: sp.get(x) for x in ("kind", "project", "resume", "mode", "model", "effort", "named") if sp.get(x)}
+                body = {x: sp.get(x) for x in ("kind", "project", "resume", "mode", "model", "effort", "named", "agent", "agentName", "dev") if sp.get(x)}
                 if body.get("kind") == "chat":
                     body["where"] = "server"
                 body["title"] = str(t.get("title") or "")[:80]
@@ -13776,12 +13826,20 @@ class App:
         if not ready:
             self._restored.wait(60)
         sid = sid or secrets.token_hex(6)
+        provider = self.store.settings.get("chatProvider", "claude")
+        if provider != "claude":
+            if body.get("kind") == "claude":
+                raise ApiError(400, "Claude is off. Enable it in Settings → AI.")
+            if body.get("kind") == "chat" and not body.get("agent"):
+                if any(body.get(k) for k in ("resume", "watch", "relay", "spawn", "adopt")):
+                    raise ApiError(400, "Claude is off. Enable it in Settings → AI to reopen this chat.")
+                body = dict(body, agent="codex-server" if self.web else provider)
         if body.get("kind") == "chat" and isinstance(body.get("resume"), str) and body["resume"]:
             same = next((x for x in list(self.sessions.values()) if isinstance(x, ChatSession) and not x.closed
-                         and body["resume"] in (x.session_id, x.spec.get("resume"))), None)
+                         and x.agent == (body.get("agent") or "") and body["resume"] in (x.session_id, x.spec.get("resume"))), None)
             if same:
                 return same.info()          # already open (maybe in another window): that tab, not a second Claude
-        if body.get("kind") == "chat" and body.get("watch") is True:
+        if body.get("kind") == "chat" and not body.get("agent") and body.get("watch") is True:
             conv = body.get("resume") if isinstance(body.get("resume"), str) else ""
             if not UUID_RE.fullmatch(conv):
                 raise ApiError(400, "which conversation?")
@@ -13807,9 +13865,9 @@ class App:
                 self.sessions[sid] = w
             self._remember()
             return w.info()
-        if body.get("kind") == "chat" and body.get("agent"):
+        if body.get("kind") == "chat" and body.get("agent") and body["agent"] != "codex-server":
             return self._agent_chat(sid, body)
-        if body.get("kind") == "chat" and body.get("spawn") is True:
+        if body.get("kind") == "chat" and not body.get("agent") and body.get("spawn") is True:
             # a chat another chat started (start_chat): one tab per key, even when two devices see the call
             k = body.get("relay") if isinstance(body.get("relay"), str) else ""
             if not RELAY_KEY_RE.fullmatch(k):
@@ -13828,14 +13886,14 @@ class App:
             built = build_chat(body, self.conf, self.store, self.projects(max_age=10),
                                prefer="" if self.web else self.pc.cfg()["id"])
             adopt = body.get("adopt")
-            if built["resume"] and isinstance(adopt, str) and re.fullmatch(r"-[A-Za-z0-9-]{1,250}", adopt) \
+            if not built.get("agent") and built["resume"] and isinstance(adopt, str) and re.fullmatch(r"-[A-Za-z0-9-]{1,250}", adopt) \
                     and UUID_RE.fullmatch(built["resume"]):
                 try:          # another computer's (or the shared folder's) conversation: a copy here, then resume
                     remote_python(built["conf"], ADOPT_PY, [claude_project_dir(built["rpath"]), built["resume"], adopt],
                                   multiplex=bool(self.store.settings.get("sshMultiplex")))
                 except ApiError as e:
                     log_line(f"adopt {built['resume']}: {e.message}")
-            if built["resume"]:
+            if not built.get("agent") and built["resume"]:
                 try:
                     built["history"] = remote_python(built["conf"], REMOTE_HISTORY_PY,
                                                      [claude_project_dir(built["rpath"]), built["resume"], "", str(HISTORY_PAGE)],
@@ -13845,7 +13903,7 @@ class App:
                     built["history_error"] = e.message
             pn = built["spec"]["project"]
             built["prepare"] = lambda force=False: self.pc.ensure_mount(pn, force) if pn else None
-            if self.chat_auth(built["conf"]):
+            if not built.get("agent") and self.chat_auth(built["conf"]):
                 built["auth"] = self.chat_auth(built["conf"])
             card = body.get("spawnCard") if body.get("spawn") is True else None
             if card:
@@ -13853,6 +13911,9 @@ class App:
             c = ChatSession(sid, built, on_change=self._changed)
             c.log = self.activity.add
             def remember(*a, **k):
+                if built.get("agent") and "model" in k:
+                    self.store.update_settings({"codexModel": k["model"]})
+                    return
                 self.store.set_chat_prefs(*a, **k)
                 self.layout_changed(settings=("chatMode", "chatModel", "chatEffort"))
             c.remember = remember
@@ -13864,7 +13925,7 @@ class App:
             c.start()
             if card and isinstance(card.get("prompt"), str) and card["prompt"].strip():
                 c.handle({"t": "send", "content": [{"type": "text", "text": card["prompt"].strip() + CHATS_REPORT}]})
-            self.activity.add("chat", built["spec"]["project"], c.title, session=built.get("resume") or "")
+            self.activity.add("chat", built["spec"]["project"], c.title, session=built.get("resume") or "", agent=built.get("agent"), dev=built["spec"].get("dev"))
             with self.lock:
                 self.sessions[sid] = c
             self._remember()
@@ -16127,12 +16188,14 @@ class App:
             if mode is not None:
                 self.store.set_chat_prefs(project, mode=mode)
                 self.layout_changed(settings=("chatMode",))
+            if effort is not None and aid == "codex":
+                self.store.set_chat_prefs(project, effort=effort)
             if model is not None and not self.web:
                 self.agents_save({"op": "model", "id": aid, "model": model})
         c.remember = remember
         c.on_notify = self.push_notify
         c.start()
-        self.activity.add("chat", built["spec"]["project"], c.title, session=built.get("resume") or "")
+        self.activity.add("chat", built["spec"]["project"], c.title, session=built.get("resume") or "", agent=built.get("agent"), dev=built["spec"].get("dev"))
         with self.lock:
             self.sessions[sid] = c
         self._remember()
@@ -16154,7 +16217,9 @@ class App:
         for a in list(AGENT_PRESETS) + custom:
             x = dict(a, custom=a in custom, on=False)
             x.update({k: v for k, v in (st.get(a["id"]) or {}).items() if k in ("on", "models", "model", "agent", "version", "error", "checked")})
-            x["installed"] = bool(shutil.which(a["cmd"][0]))
+            if x["id"] == "codex":
+                x["cmd"] = [codex_executable(), "app-server"]
+            x["installed"] = bool(shutil.which(x["cmd"][0]))
             x["command"] = " ".join(shlex.quote(y) for y in a["cmd"])
             out.append(x)
         return {"agents": out}

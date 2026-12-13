@@ -37,6 +37,7 @@ def J(o):
 class RunningOnServer(base.TmpHome):
     def setUp(self):
         super().setUp()
+        self.store.update_settings({"chatProvider": "claude"})
         self.home = Path(self.tmp.name) / "home"
         self.sess = self.home / ".claude" / "sessions"
         self.sess.mkdir(parents=True)

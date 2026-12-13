@@ -297,7 +297,7 @@
       body: [text, h('div', { class: 'tk-fields' }, field('Status', stSel), field('Project', pjSel), field('Priority', prSel)), err],
       foot: [
         t ? h('button', { class: 'btn danger left', onclick: function () { md.close(); self.remove(t); } }, 'Delete') : null,
-        t ? h('button', { class: 'btn', title: 'A new Claude chat with this task in its message box', onclick: function () { md.close(); self.askClaude(t).catch(fail); } }, 'Ask Claude') : null,
+        t ? h('button', { class: 'btn', title: 'A new chat with this task in its message box', onclick: function () { md.close(); self.askClaude(t).catch(fail); } }, (SW.S.settings.chatProvider && SW.S.settings.chatProvider !== 'claude' ? 'Ask Codex' : 'Ask Claude')) : null,
         h('button', { class: 'btn', onclick: function () { md.close(); } }, 'Cancel'),
         h('button', { class: 'btn primary', onclick: save }, t ? 'Save' : 'Add task')],
       onclose: function () { self.dialog = null; } });
@@ -310,7 +310,7 @@
     var col = this.visible(st), i = col.indexOf(t);
     SW.showMenu(x, y, [
       { label: 'Edit…', action: function () { self.openDialog(t); } },
-      { label: 'Ask Claude', action: function () { self.askClaude(t).catch(fail); } },
+      { label: (SW.S.settings.chatProvider && SW.S.settings.chatProvider !== 'claude' ? 'Ask Codex' : 'Ask Claude'), action: function () { self.askClaude(t).catch(fail); } },
       { header: 'Move to' }].concat(
       COLS.filter(function (c) { return c.id !== st; }).map(function (c) { return { label: c.name, action: function () { self.setStatus(t, c.id); } }; }),
       [{ header: 'Priority' }],

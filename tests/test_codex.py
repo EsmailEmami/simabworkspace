@@ -1,0 +1,160 @@
+"""Codex v2 fixtures. Never invoke a real account or SSH server."""
+import os
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "gui"))
+import acp_bridge as bridge
+import server as sw
+
+
+class Codex(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.cwd = tmp.name
+        self.b = bridge.CodexBridge(["codex", "app-server"], self.cwd, "Codex")
+        self.events = []
+        output = patch.object(bridge, "out", self.events.append)
+        output.start()
+        self.addCleanup(output.stop)
+        self.b.send = Mock()
+        self.store = sw.Store(Path(self.cwd) / "gui.json")
+
+    def test_resume_and_stream(self):
+        b = self.b
+        Path(self.cwd, "CLAUDE.md").write_text("Project rules")
+        b.resume = "c1"
+        b.call = Mock(side_effect=[{}, {"account": {"type": "chatgpt"}},
+                      {"data": [{"model": "gpt-test"}]},
+                      {"model": "gpt-test", "thread": {"id": "c1", "turns": [{"items": [
+                          {"type": "userMessage", "content": [{"type": "text", "text": "سلام"}]},
+                          {"type": "agentMessage", "text": "old"}]}]}}])
+        b.setup()
+        self.assertEqual(b.ready_error, "")
+        self.assertEqual(b.call.call_args.args[0], "thread/resume")
+        self.assertIn("CLAUDE.md", b.call.call_args.args[1]["developerInstructions"])
+        self.assertEqual([x["message"]["content"][0]["text"] for x in self.events], ["سلام", "old"])
+        b.started = 0
+        def event(method, **params):
+            b.event(method, dict(params, threadId="c1"))
+        item = {"type": "commandExecution", "id": "cmd", "command": "pwd"}
+        event("item/started", item=item)
+        event("item/completed", item=dict(item, aggregatedOutput="/tmp"))
+        event("item/agentMessage/delta", delta="hi")
+        event("item/completed", item={"type": "agentMessage", "text": "hi"})
+        event("turn/completed", turn={"status": "completed"})
+        self.assertTrue(b.finished.is_set())
+        self.assertEqual(self.events[-1]["result"], "hi")
+        self.assertEqual(self.events[2]["message"]["content"][0]["name"], "Bash")
+        self.assertEqual(self.events[3]["message"]["content"][0]["content"], "/tmp")
+        self.assertEqual(sum(e["type"] == "assistant" for e in self.events), 3)
+
+    def test_permissions_questions_and_stop(self):
+        b = self.b
+        b.sid, b.turn = "c1", "t1"
+        b._agent_request({"id": 8, "method": "item/commandExecution/requestApproval", "params": {"command": "pwd"}})
+        b.answer_ask(self.events[-1]["request_id"], {"behavior": "deny"})
+        b.send.assert_called_with({"id": 8, "result": {"decision": "decline"}})
+        b._agent_request({"id": 9, "method": "item/tool/requestUserInput", "params": {"questions": [{"id": "q", "question": "Which?"}]}})
+        b.answer_ask(self.events[-1]["request_id"], {"behavior": "allow", "updatedInput": {"answers": {"Which?": "A"}}})
+        b.send.assert_called_with({"id": 9, "result": {"answers": {"q": {"answers": ["A"]}}}})
+        b.from_panel({"type": "control_request", "request_id": "stop", "request": {"subtype": "interrupt"}})
+        self.assertEqual(b.send.call_args.args[0]["method"], "turn/interrupt")
+
+    def test_plan_and_image(self):
+        b = self.b
+        b.mode = "plan"
+        b.ready.set()
+        b.finished = threading.Event()
+        b.finished.set()
+        b.prompts.get = Mock(side_effect=[[{"type": "image", "source": {"media_type": "image/png", "data": "AA=="}}], StopIteration])
+        def start(method, args, timeout):
+            self.assertEqual(method, "turn/start")
+            b.finished.set()
+            return {"turn": {"id": "t1"}}
+        b.call = Mock(side_effect=start)
+        with self.assertRaises(StopIteration):
+            b._prompt_loop()
+        args = b.call.call_args.args[1]
+        self.assertEqual(args["sandboxPolicy"]["type"], "readOnly")
+        self.assertEqual(args["approvalPolicy"], "never")
+        self.assertEqual(args["input"][-1]["url"], "data:image/png;base64,AA==")
+
+    def test_default_and_explicit_provider(self):
+        app = Mock(store=self.store, web=False, sessions={})
+        app.pc.cfg.return_value = {"id": "test-pc"}
+        app.projects.return_value = [{"name": "p", "local": self.cwd, "localExists": True}]
+        app.agents_list.return_value = {"agents": sw.AGENT_PRESETS}
+        spec = {"kind": "chat", "project": "p"}
+        sw.App._create_session(app, spec, ready=True)
+        local = sw.build_agent_chat(app._agent_chat.call_args.args[1], app)
+        self.assertEqual(local["cwd"], self.cwd)
+        self.assertEqual(local["make_argv"]("default", "", "")[-2:], ["codex", "app-server"])
+        for old in [dict(spec, resume="old"), {"kind": "claude"}]:
+            with self.assertRaisesRegex(sw.ApiError, "Claude is off"):
+                sw.App._create_session(app, old, ready=True)
+        self.store.update_settings({"chatProvider": "claude"})
+        self.assertEqual(self.store.settings["chatProvider"], "claude")
+
+    @unittest.skipIf(os.name == "nt", "fixture uses a Unix executable")
+    def test_stdio_adapter(self):
+        import json
+        import subprocess
+        exe = Path(self.cwd, "codex")
+        exe.write_text("#!" + sys.executable + "\n" + r'''
+import json, sys
+def emit(**obj):
+    print(json.dumps(obj), flush=True)
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method")
+    if method == "initialized":
+        continue
+    results = {"initialize": {}, "account/read": {"account": {"type": "chatgpt"}},
+               "model/list": {"data": [{"model": "gpt-test"}]},
+               "thread/start": {"thread": {"id": "test-thread"}, "model": "gpt-test"},
+               "turn/start": {"turn": {"id": "turn1"}}}
+    emit(id=msg["id"], result=results[method])
+    if method == "turn/start":
+        emit(method="item/agentMessage/delta", params={"threadId": "test-thread", "delta": "answer"})
+        emit(method="turn/completed", params={"threadId": "test-thread", "turn": {"status": "completed"}})
+''')
+        exe.chmod(0o700)
+        argv = sw.agent_argv({"cmd": [str(exe), "app-server"], "name": "Codex"}, self.cwd)
+        with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
+            timer = threading.Timer(10, proc.kill)
+            timer.start()
+            try:
+                def send(obj):
+                    proc.stdin.write(json.dumps(obj) + "\n")
+                    proc.stdin.flush()
+                send({"type": "control_request", "request_id": "init", "request": {"subtype": "initialize"}})
+                self.assertEqual(json.loads(proc.stdout.readline())["response"]["subtype"], "success")
+                self.assertEqual(json.loads(proc.stdout.readline())["session_id"], "test-thread")
+                send({"type": "user", "message": {"content": "hello"}})
+                events = []
+                for line in proc.stdout:
+                    events.append(json.loads(line))
+                    if events[-1]["type"] == "result":
+                        break
+                self.assertEqual(events[-1]["result"], "answer")
+                self.assertIn("stream_event", [e["type"] for e in events])
+            finally:
+                timer.cancel()
+                proc.terminate()
+
+    def test_server_uses_codex_without_claude_args(self):
+        b = sw.build_chat({"agent": "codex-server", "project": "p"}, sw.ServerConf("u", "host", "22", ""),
+                          self.store, [{"name": "p", "remote": "/srv/p"}])
+        self.assertEqual(b["spec"]["agent"], "codex-server")
+        self.assertEqual(b["model"], "")
+        cmd = b["make_argv"]("default", "gpt-test", "", "high", relay=("start", b["relay"], 0))[-1]
+        self.assertIn("codex app-server", cmd)
+        self.assertIn("gpt-test", cmd)
+        self.assertNotIn("--output-format", cmd)
+        self.assertLess(len(os.fsencode(cmd)), 120000)

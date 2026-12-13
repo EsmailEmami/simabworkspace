@@ -1,11 +1,11 @@
 """Other AI agents in the chat panel: opencode, Gemini CLI, Codex, Qwen Code, any ACP agent.
 
-Stdlib only. Runs on the user's computer (never on the server):
+Stdlib only. Codex also runs through the server relay.
     python3 acp_bridge.py [--cwd DIR] [--resume ID] [--model M] [--mode MODE] [--name NAME] -- CMD...
     python3 acp_bridge.py --probe [--cwd DIR] -- CMD...      → one JSON line: works? models, modes, sign-in
 
 The chat panel speaks Claude Code's stream-json (stdin / stdout, one JSON per line); the agent speaks the
-Agent Client Protocol (JSON-RPC 2.0 over its stdin / stdout). This file translates both ways, so the
+Agent Client Protocol or Codex app-server v2 (JSON-RPC over stdio). This file translates both ways, so the
 panel shows the agent like Claude: live text, thinking, tool cards, permission questions, the result line.
 """
 import json
@@ -167,11 +167,10 @@ class Bridge:
             if "method" in m and "id" in m:
                 self._agent_request(m)
             elif "method" in m:
-                if m["method"] == "session/update":
-                    try:
-                        self.on_update((m.get("params") or {}).get("update") or {})
-                    except Exception as e:      # one odd update must not end the chat
-                        sys.stderr.write(f"acp_bridge: update: {e!r}\n")
+                try:
+                    self.event(m["method"], m.get("params") or {})
+                except Exception as e:      # one odd update must not end the chat
+                    sys.stderr.write(f"acp_bridge: update: {e!r}\n")
             elif "id" in m:
                 w = self.waiting.pop(m["id"], None)
                 if w:
@@ -505,6 +504,10 @@ class Bridge:
                 self.tool_done(tid)
         self.tools.clear()
 
+    def event(self, method, params):
+        if method == "session/update":
+            self.on_update(params.get("update") or {})
+
     def on_update(self, u):
         kind = u.get("sessionUpdate")
         if kind == "agent_message_chunk":
@@ -609,7 +612,7 @@ def parse(argv):
     opts, cmd = argv[:i], argv[i + 1:]
     if not cmd:
         raise SystemExit("acp_bridge: no agent command")
-    o = {"cwd": "", "resume": "", "model": "", "mode": "default", "name": cmd[0], "probe": False}
+    o = {"cwd": "", "resume": "", "model": "", "mode": "default", "name": cmd[0], "probe": False, "effort": "medium"}
     k = 0
     while k < len(opts):
         a = opts[k]
@@ -622,9 +625,182 @@ def parse(argv):
     return o, cmd
 
 
+class CodexBridge(Bridge):
+    """Codex app-server v2 over stdio. Keep the panel's usual message and permission protocol."""
+    effort = "medium"
+    turn = ""
+    interrupted = False
+
+    def setup(self):
+        self.finished = threading.Event()
+        try:
+            self.call("initialize", {"clientInfo": {"name": "simabworkspace", "version": "1.0"}}, 30)
+            self.notify("initialized", {})
+            acct = self.call("account/read", {}, 30)
+            if not acct.get("account") and acct.get("requiresOpenaiAuth"):
+                raise RuntimeError("Run codex login in a terminal on this machine first.")
+            models = self.call("model/list", {}, 30).get("data", [])
+            self.models = [{"value": m["model"], "displayName": m.get("displayName") or m["model"]}
+                           for m in models if not m.get("hidden")]
+            self.cwd = os.path.abspath(self.cwd)
+            args = {"cwd": self.cwd, "approvalPolicy": "on-request", "sandbox": "read-only"}
+            if os.path.isfile(os.path.join(self.cwd, "CLAUDE.md")):
+                args["developerInstructions"] = "Read and follow the project's CLAUDE.md before working."
+            if self.want_model:
+                args["model"] = self.want_model
+            if self.resume:
+                args["threadId"] = self.resume
+            res = self.call("thread/resume" if self.resume else "thread/start", args, 90)
+            thread = res["thread"]
+            self.sid, self.model = thread["id"], res["model"]
+            self.loading = True
+            for turn in thread.get("turns") or []:
+                for item in turn.get("items") or []:
+                    self.item(item, True)
+            self.loading = False
+        except Exception as e:
+            self.ready_error = "Codex: " + str(e)
+            if self.resume:
+                self.ready_error += " Check that this thread belongs to the selected machine."
+        finally:
+            self.ready.set()
+
+    def set_model(self, model):
+        self.model = model
+
+    def set_mode(self, mode):
+        self.mode = mode
+
+    def from_panel(self, m):
+        req = m.get("request") or {}
+        if m.get("type") == "control_request" and req.get("subtype") == "apply_flag_settings":
+            self.effort = req["settings"]["effortLevel"]
+        super().from_panel(m)
+
+    def notify(self, method, params):
+        if method != "session/cancel":
+            return super().notify(method, params)
+        self.interrupted = True
+        if self.turn:
+            self.send({"id": "cancel-" + self.turn, "method": "turn/interrupt",
+                       "params": {"threadId": self.sid, "turnId": self.turn}})
+
+    def _prompt_loop(self):
+        while True:
+            content = self.prompts.get()
+            self.started = started = time.time()
+            self.ready.wait()
+            self.finished.clear()
+            self.turn_text, self.turn, self.interrupted = [], "", False
+            try:
+                if self.ready_error:
+                    raise RuntimeError(self.ready_error)
+                inputs = []
+                for block in content:
+                    if block["type"] == "text":
+                        inputs.append({"type": "text", "text": block["text"]})
+                    elif block["type"] == "image":
+                        src = block["source"]
+                        inputs.append({"type": "image", "url": "data:%s;base64,%s" % (src["media_type"], src["data"])})
+                plan = self.mode == "plan"
+                if plan:
+                    inputs.insert(0, {"type": "text", "text": "Plan only. Do not modify anything."})
+                policy = {"type": "workspaceWrite", "writableRoots": [self.cwd], "networkAccess": False} if self.mode in ("acceptEdits", "auto") else {"type": "readOnly"}
+                args = {"threadId": self.sid, "input": inputs, "model": self.model,
+                        "effort": "xhigh" if self.effort == "max" else self.effort,
+                        "approvalPolicy": "never" if plan or self.mode == "auto" else "on-request",
+                        "sandboxPolicy": policy}
+                res = self.call("turn/start", args, timeout=90)
+                self.turn = res["turn"]["id"]
+                if self.interrupted:
+                    self.notify("session/cancel", {})
+                self.finished.wait()
+                self.turn = ""
+            except Exception as e:
+                self.result(started, "error_during_execution", str(e))
+
+    def _agent_request(self, m):
+        method, p = m["method"], m.get("params") or {}
+        if method == "item/commandExecution/requestApproval":
+            name, inp = "Bash", {"command": p.get("command") or "", "description": p.get("reason") or ""}
+        elif method == "item/fileChange/requestApproval":
+            name, inp = "Edit", {"file_path": p.get("grantRoot") or self.cwd, "description": p.get("reason") or ""}
+        elif method == "item/tool/requestUserInput":
+            if any(q.get("isSecret") for q in p["questions"]):
+                self.send({"id": m["id"], "result": {"answers": {}}})
+                return
+            name, inp = "AskUserQuestion", {"questions": p["questions"]}
+        else:
+            return super()._agent_request(m)
+        rid = "codex-" + uuid.uuid4().hex
+        self.asks[rid] = (m["id"], inp.get("questions"))
+        out({"type": "control_request", "request_id": rid, "request": {"subtype": "can_use_tool",
+             "tool_name": name, "input": inp, "tool_use_id": p.get("itemId") or rid}})
+
+    def answer_ask(self, rid, resp):
+        pending = self.asks.pop(rid, None)
+        if not pending:
+            return
+        jid, questions = pending
+        allow = (resp or {}).get("behavior") == "allow"
+        result = {"decision": "accept" if allow else "decline"}
+        if questions:
+            answers = (resp.get("updatedInput") or {}).get("answers", {}) if allow else {}
+            result = {"answers": {q["id"]: {"answers": [answers[q["question"]]]} for q in questions if q["question"] in answers}}
+        self.send({"id": jid, "result": result})
+
+    def item(self, item, done):
+        kind, tid = item["type"], item.get("id")
+        if kind == "userMessage" and self.loading:
+            self.chunk("user", text_of(item.get("content", [])))
+            self.close_block()
+        elif kind in ("agentMessage", "plan") and done:
+            if not self.block_type and item.get("text"):
+                self.chunk("text", item["text"])
+            self.close_block()
+        elif kind == "reasoning" and done:
+            self.close_block()
+        elif kind in ("commandExecution", "fileChange", "mcpToolCall", "webSearch", "collabAgentToolCall"):
+            if tid not in self.tools:
+                changes = item.get("changes") or []
+                t = {"kind": {"commandExecution": "execute", "fileChange": "edit"}.get(kind, "other"),
+                     "title": item.get("tool") or kind, "rawInput": {"command": item.get("command"),
+                     "path": ", ".join(c["path"] for c in changes), "arguments": item.get("arguments") or item.get("query")}}
+                self.tools[tid] = {"t": t, "shown": False, "done": False}
+                self.show_tool(tid)
+            if done:
+                self.tools[tid]["t"].update(status=item.get("status"), rawOutput=item.get("aggregatedOutput") or
+                                             item.get("changes") or item.get("result") or item.get("error") or "")
+                self.tool_done(tid)
+                del self.tools[tid]
+
+    def event(self, method, p):
+        if not self.sid or p.get("threadId") != self.sid:
+            return
+        if method == "item/agentMessage/delta":
+            self.chunk("text", p["delta"])
+        elif method == "item/reasoning/summaryTextDelta":
+            self.chunk("thinking", p["delta"])
+        elif method in ("item/started", "item/completed"):
+            self.item(p["item"], method == "item/completed")
+        elif method == "turn/completed":
+            self.close_block()
+            self.finish_tools()
+            for rid in list(self.asks):
+                self.asks.pop(rid, None)
+                out({"type": "control_cancel_request", "request_id": rid})
+            turn = p["turn"]
+            ok = turn["status"] == "completed"
+            self.result(self.started, "success" if ok else "error_during_execution",
+                        "".join(self.turn_text) if ok else (turn.get("error") or {}).get("message") or turn["status"])
+            self.finished.set()
+
+
 def main(argv):
     o, cmd = parse(argv)
-    b = Bridge(cmd, o["cwd"], o["name"], o["resume"], o["model"], o["mode"])
+    cls = CodexBridge if cmd[1:] == ["app-server"] and o["name"] == "Codex" else Bridge
+    b = cls(cmd, o["cwd"], o["name"], o["resume"], o["model"], o["mode"])
+    b.effort = o["effort"]
     if o["probe"]:
         return probe(b)
     try:

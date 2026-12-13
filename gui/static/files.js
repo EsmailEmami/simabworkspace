@@ -200,7 +200,7 @@
     this.tree.addEventListener('dragover', function (ev) { ev.preventDefault(); if (ev.target === self.tree) self.tree.classList.add('ft-drop'); });
     this.tree.addEventListener('dragleave', function (ev) { if (!self.tree.contains(ev.relatedTarget)) self.tree.classList.remove('ft-drop'); });
     this.tree.addEventListener('drop', function (ev) { ev.preventDefault(); self.tree.classList.remove('ft-drop'); self.uploadFiles(ev.dataTransfer, ''); });
-    this.chatBtn = h('button', { class: 'icon-btn files-chat', title: 'Open Claude chat', onclick: function () { SW.openSession({ kind: 'chat', project: self.project || undefined }); } }, '✳');
+    this.chatBtn = h('button', { class: 'icon-btn files-chat', title: 'Open chat', onclick: function () { SW.openSession({ kind: 'chat', project: self.project || undefined }); } }, '✳');
     this.side = h('div', { class: 'files-side' },
       h('div', { class: 'files-bar' }, this.filter, this.gitBtn, this.chatBtn,
         h('button', { class: 'icon-btn', title: 'New file', onclick: function () { self.create(false); } }, '+'),
@@ -461,7 +461,7 @@
         onclick: function () { self.openFile(f.path, f.mode === 'diff' ? 'file' : 'diff'); } }, f.mode === 'diff' ? 'File' : 'Changes') : null,
       f.editing && f.dirty ? h('button', { class: 'btn sm primary', title: 'Save (Ctrl+S)', onclick: function () { self.save(); } }, 'Save') : null,
       f.editing && f.dirty ? h('button', { class: 'btn sm', title: 'Drop your changes', onclick: function () { self.cancelEdit(); } }, 'Revert') : null,
-      h('button', { class: 'btn sm', disabled: !this.isServer && !(p && p.remote), title: 'Mention this file in a Claude chat', onclick: function () { askClaude(self.project, f.path); } }, 'Ask Claude'),
+      h('button', { class: 'btn sm', disabled: !this.isServer && !(p && p.remote), title: 'Mention this file in a chat', onclick: function () { askClaude(self.project, f.path); } }, (SW.S.settings.chatProvider && SW.S.settings.chatProvider !== 'claude' ? 'Ask Codex' : 'Ask Claude')),
       h('button', { class: 'btn sm', title: 'Copy the path', onclick: function () { copyPath(f.path); } }, 'Copy path'),
       h('button', { class: 'icon-btn files-x', title: 'Close the file', onclick: function () { self.closeFile(); } }, '✕')
     ].filter(Boolean));
@@ -596,7 +596,7 @@
       { label: 'Paste' + (clip ? ' "' + baseOf(clip.path) + '"' : ''), k: 'Ctrl+V', disabled: !this.canPaste(into), action: function () { self.paste(into); } },
       { label: 'Delete…', k: 'Del', action: function () { self.remove(path, isDir); } },
       '-',
-      { label: 'Ask Claude about it', disabled: !this.isServer && !(p && p.remote), action: function () { askClaude(self.project, path + (isDir ? '/' : '')); } },
+      { label: 'Ask AI about it', disabled: !this.isServer && !(p && p.remote), action: function () { askClaude(self.project, path + (isDir ? '/' : '')); } },
       { label: 'Copy path', action: function () { copyPath(path); } },
       { label: 'Refresh', action: function () { self.refresh(); } }
     ]);
@@ -989,7 +989,7 @@
       h('button', { class: 'btn sm', title: 'Open in the Files tab', onclick: function () {
         SW.openSession({ kind: 'files', project: self.project }).then(function (t) { if (t && t.openFile) t.openFile(full.replace(/\/$/, '')); });
       } }, 'Open'),
-      h('button', { class: 'btn sm', title: 'Ask Claude about this file', onclick: function () { askClaude(self.project, full); } }, 'Ask Claude'),
+      h('button', { class: 'btn sm', title: 'Ask AI about this file', onclick: function () { askClaude(self.project, full); } }, (SW.S.settings.chatProvider && SW.S.settings.chatProvider !== 'claude' ? 'Ask Codex' : 'Ask Claude')),
       h('button', { class: 'btn sm danger', onclick: function () { self.discard([x]); } }, 'Discard'));
     this.vbody.replaceChildren(h('div', { class: 'muted files-note' }, 'Loading…'));
     api('GET', 'git/' + enc(this.project) + '/diff?repo=' + enc(x.repo) + '&where=' + enc(x.where || '') + '&path=' + enc(x.f.path) + '&untracked=' + (x.f.untracked ? 1 : 0))
@@ -1005,7 +1005,7 @@
     var self = this;
     SW.showMenu(cx, cy, [
       { label: 'Show the change', action: function () { self.show(x); } },
-      { label: 'Ask Claude about it', action: function () { askClaude(self.project, join(x.repo, x.f.path)); } },
+      { label: 'Ask AI about it', action: function () { askClaude(self.project, join(x.repo, x.f.path)); } },
       '-',
       { label: 'Discard the change…', action: function () { self.discard([x]); } }]);
   };

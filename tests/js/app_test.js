@@ -3382,6 +3382,24 @@ const tests = {
     } finally { body.appendChild = add; global.SWFiles = keep; }
   },
 
+  async 'Codex default: choose either machine and keep Claude off'() {
+    const settings = global.SW.S.settings;
+    const prev = settings.chatProvider;
+    settings.chatProvider = 'codex';
+    try {
+      byText('.act', 'Chat').click();
+      const buttons = q('button', q('.menu').pop());
+      const names = buttons.map((b) => b.textContent).join('|');
+      assert.match(names, /Codex.*this computer/);
+      assert.match(names, /Codex.*server/);
+      assert(!names.includes('Claude'));
+      buttons.find((b) => /^Codex.*server/.test(b.textContent)).click(); await settle();
+      const post = calls.filter((c) => c.url === '/api/sessions' && c.method === 'POST').pop();
+      assert.strictEqual(post.body.agent, 'codex-server');
+      global.SW.closeTab(global.SW.S.tabs.at(-1)); await settle();
+    } finally { settings.chatProvider = prev; }
+  },
+
   async 'other AI: Settings → AI connects opencode, then the project menu opens a chat with it'() {
     document.body.querySelector('#modal-root').replaceChildren();
     await global.SWAgents.load();

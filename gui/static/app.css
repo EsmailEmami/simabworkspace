@@ -271,6 +271,7 @@ html.tear-in body { animation: tear-in .28s ease-out; }
 .jump { position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--line2); background: var(--bg3); z-index: 4; }
 .umsg { align-self: flex-end; max-width: 85%; }
 .umsg .ubody { background: var(--bg3); border: 1px solid var(--line2); border-radius: 10px; padding: 7px 12px; white-space: pre-wrap; word-break: break-word; unicode-bidi: plaintext; font: 14px/1.75 var(--ui); }
+.umsg .ufa { margin-top: 3px; padding: 0 12px; color: var(--muted); font: 12.5px/1.7 var(--ui); white-space: pre-wrap; word-break: break-word; unicode-bidi: plaintext; text-align: right; }
 .umsg .uimg { font-size: 11px; color: var(--faint); margin-top: 3px; text-align: right; }
 .amsg { display: flex; flex-direction: column; gap: 8px; }
 .live-text { white-space: pre-wrap; word-break: break-word; unicode-bidi: plaintext; font: 14px/1.8 var(--ui); }

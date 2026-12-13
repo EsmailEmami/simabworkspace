@@ -79,6 +79,7 @@
 #    1.95.0  2026-12-12  Settings → Claude: shared login card with a live dot, which login your chats use, switch Auto/Mine/Shared
 #    1.94.0  2026-12-12  Shared Claude login in the installed app too: an admin saves the token, one sudo line puts it on the server for every user
 #    1.96.0  2026-12-12  Translate connections: chats in English, Claude's questions in Persian, select → Translate, voice via the provider
+#    1.96.2  2026-12-13  EN chat: a Persian prompt is sent in English once translated, your Persian shown under it on every device
 #    1.96.1  2026-12-12  Translate: check the English before sending; voice stop always stops, no "…" sent, chat-model fallback
 #    1.89.1  2026-12-09  Admin usage works at once after install: one file per admin instead of a group; setup line with full paths
 #    1.89.0  2026-12-09  Admins see every server user's Claude use (projects, cost, who uses the most); Computers link no longer stuck on "connecting" on a slow line
@@ -474,7 +475,7 @@
 
 set -u -o pipefail
 
-VERSION="1.96.1"
+VERSION="1.96.2"
 APP="simabworkspace"
 LABEL="simabworkspace=managed"
 

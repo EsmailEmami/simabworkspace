@@ -53,6 +53,27 @@ class CleanTest(unittest.TestCase):
         self.assertNotIn("sk-1", json.dumps(pub))
 
 
+class SaidTest(unittest.TestCase):
+    """The Persian behind an English prompt is kept on the server, so every device shows it."""
+    def test_add_replace_and_cap(self):
+        a = app()
+        self.assertEqual(a.translate_said(), [])
+        a.translate_said_add({"en": "fix it", "fa": "درستش کن"})
+        a.translate_said_add({"en": "hi", "fa": "سلام"})
+        a.translate_said_add({"en": "fix it", "fa": "درست کن"})
+        self.assertEqual(a.translate_said(), [["hi", "سلام"], ["fix it", "درست کن"]])
+        for i in range(a.SAID_MAX + 5):
+            a.translate_said_add({"en": "e%d" % i, "fa": "ف"})
+        said = a.translate_said()
+        self.assertEqual(len(said), a.SAID_MAX)
+        self.assertEqual(said[-1][0], "e%d" % (a.SAID_MAX + 4))
+
+    def test_bad_input(self):
+        for b in (None, {}, {"en": "x"}, {"en": " ", "fa": "ف"}, {"en": 1, "fa": "ف"}, {"en": "x", "fa": "ف" * server.TR_MAX}):
+            with self.assertRaises(server.ApiError):
+                app().translate_said_add(b)
+
+
 class TranslateTest(unittest.TestCase):
     def setUp(self):
         self.a = app(server.clean_translate({"providers": [P], "active": "a1"}))

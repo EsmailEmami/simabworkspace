@@ -59,7 +59,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.96.1"
+VERSION = "1.96.2"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -13109,6 +13109,24 @@ class App:
             self.store.db.put("translate", cfg)
         return translate_public(cfg)
 
+    # the Persian the user wrote for each prompt sent in English: shown under it on every device
+    SAID_MAX = 300
+
+    def translate_said(self) -> list:
+        with self.store.lock:
+            return self.store.db.get("translate_said") or []
+
+    def translate_said_add(self, body) -> dict:
+        body = body if isinstance(body, dict) else {}
+        en, fa = body.get("en"), body.get("fa")
+        if not isinstance(en, str) or not isinstance(fa, str) or not en.strip() or not fa.strip() or len(en) + len(fa) > TR_MAX:
+            raise ApiError(400, "bad request")
+        with self.store.lock:
+            said = [x for x in (self.store.db.get("translate_said") or []) if x[0] != en]
+            said.append([en, fa])
+            self.store.db.put("translate_said", said[-self.SAID_MAX:])
+        return {"ok": True}
+
     def translate(self, body) -> dict:
         """{texts: [..], to: en|fa, only?: 1} → {texts}; with only, texts already in that language stay as they are."""
         if not isinstance(body, dict) or body.get("to") not in TR_SYS:
@@ -18774,6 +18792,10 @@ class Handler(BaseHTTPRequestHandler):
             return translate_public(app.translate_cfg())
         if route == ("POST", "translate") and len(parts) == 1:
             return app.translate_save(self._body())
+        if route == ("GET", "translate") and parts[1:] == ["said"]:
+            return {"said": app.translate_said()}
+        if route == ("POST", "translate") and parts[1:] == ["said"]:
+            return app.translate_said_add(self._body())
         if route == ("POST", "translate") and parts[1:] == ["text"]:
             return app.translate(self._body())
         if route == ("POST", "translate") and parts[1:] == ["voice"]:

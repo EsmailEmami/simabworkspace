@@ -19,7 +19,7 @@
   function voiceOn() { var p = active(); return !!(p && p.voiceModel); }
   function set(c) { if (c && Array.isArray(c.providers)) cfg = c; return cfg; }
   var loading = null;
-  function load() { return (loading = SW().api('GET', 'translate').then(set).catch(function () { return cfg; })); }
+  function load() { if (!saidLoad) loadSaid(); return (loading = SW().api('GET', 'translate').then(set).catch(function () { return cfg; })); }
   // the global "Chats in English" once the settings are here (a new chat's EN switch)
   function loaded() { return (loading || load()).then(function () { return !!cfg.english && ready(); }); }
 
@@ -32,6 +32,37 @@
     p.catch(function () { delete cache[key]; });
     return p;
   }
+  // the Persian the user wrote for a translated prompt, kept on the server (every device shows it under the English)
+  var said = {}, saidLoad = null;
+  function loadSaid() {
+    return (saidLoad = SW().api('GET', 'translate/said').then(function (d) {
+      (d && d.said || []).forEach(function (x) { said[x[0]] = x[1]; });
+      fillSaid(root.document);
+    }).catch(function () { saidLoad = null; }));
+  }
+  function remember(en, fa) {
+    if (!en || !fa) return;
+    said[en] = fa;
+    SW().api('POST', 'translate/said', { en: en, fa: fa }).catch(function () {});
+  }
+  function original(en) {
+    if (!saidLoad && SW()) loadSaid();
+    return Object.prototype.hasOwnProperty.call(said, en) ? said[en] : '';
+  }
+  // bubbles drawn before the list came: add the Persian now
+  function fillSaid(el) {
+    if (!el || !el.querySelectorAll) return;
+    Array.prototype.forEach.call(el.querySelectorAll('.umsg'), function (m) {
+      var b = m.querySelector('.ubody');
+      if (!b || m.querySelector('.ufa')) return;
+      var fa = said[b.textContent.trim()];
+      if (!fa) return;
+      var d = root.document.createElement('div');
+      d.className = 'ufa'; d.dir = 'auto'; d.title = 'What you wrote'; d.textContent = fa;
+      b.parentNode.insertBefore(d, b.nextSibling);
+    });
+  }
+
   function toEn(text) { return translate([text], 'en').then(function (t) { return t[0]; }); }
 
   // the text of every [dir=auto] element of a question card, shown in Persian (answers keep the original)
@@ -140,5 +171,5 @@
 
   root.SWTranslate = { load: load, loaded: loaded, ready: ready, voiceOn: voiceOn, english: function () { return !!cfg.english && ready(); },
     hasFa: function (t) { return FA_RE.test(t); }, translate: translate, toEn: toEn, localize: localize, pane: pane,
-    showUnder: showUnder, set: set };
+    showUnder: showUnder, set: set, remember: remember, original: original };
 })(typeof window !== 'undefined' ? window : this);

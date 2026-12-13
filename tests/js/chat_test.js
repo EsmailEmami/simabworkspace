@@ -74,6 +74,7 @@ const tests = {
       assert.strictEqual(sent.length, 0, 'second Enter does not send the original');
       await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r));
       assert.deepStrictEqual(sent.map((m) => m.content[0].text), ['fix the bug'], 'the English goes out by itself');
+      assert.match(sent[0].content[1].text, /^<system-reminder>.*reply in English only/, 'Claude is told to answer in English');
       assert.strictEqual(tab.ta.value, '');
       const um = tab.msgs.querySelectorAll('.umsg'); const last = um[um.length - 1];
       assert.strictEqual(last.querySelector('.ubody').textContent, 'fix the bug');

@@ -2540,3 +2540,13 @@ User view: Settings → This machine → "Open the window in": Automatic / Syste
 - Use the same gap for desktop resizers and split gutters. Reserve drawer margins in compact
   mode and keep short tool rails scrollable. No markup changes are needed.
 - Port FrontendJs.test_workspace_frames and the version bump with these CSS changes.
+
+## 252. Compact project navigator (1.99.2, 6ac1ac5)
+
+- Port renderProjects, saveProjectOpen, projEl and project creation handlers in gui/static/app.js.
+  Keep one expanded card by default. Shift-click retains others until reload. Collapse all clears sw-open.
+- Preserve group drag targets and global search. Compute tab counts in one pass. Filter the matching
+  group by open tabs or Git changes, conflicts and outstanding commits. Searching resets the view.
+- Include the fold icon and app.css project navigator rules. Keep issues visible when collapsed and
+  use the header overflow menu for both states. The sticky toolbar remains inside the list scroller.
+- No new API. Include the version bump, tests/js/app_test.js project card and Git filter cases.

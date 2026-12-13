@@ -2612,3 +2612,7 @@ User view: Settings → This machine → "Open the window in": Automatic / Syste
   path, independent of the existing Computers Local only mount feature.
 - gui/static/app.js exposes confirmation in the project menu and Sync folder options. Existing tabs
   keep their connections. Include the version bump, GuardTest, RemoveProject, LocalOnlyApp and app_test.js.
+
+## 259. Codex choice cards (1.99.9, fa7482d)
+
+In gui/acp_bridge.py main enable features.default_mode_request_user_input via process-local -c for Codex app-server only (skip probes). CodexBridge.setup instructs new and resumed threads to ask grouped choices through request_user_input while preserving CLAUDE.md guidance. Default mode otherwise emits plain prose. Existing item/tool/requestUserInput maps to chat.js questionCard via AskUserQuestion, no CSS or route changes. Reopen chats after update. Old prose stays plain. Test tests/test_codex.py and node tests/js/chat_test.js.

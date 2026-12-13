@@ -2477,3 +2477,13 @@ User view: Settings → This machine → "Open the window in": Automatic / Syste
   share the existing UI. Claude usage, tree MCP and automatic compaction remain Claude features.
 - Tests in tests/test_codex.py include fake app-server stdio, reload, approval, image, mode and routing.
   JS menu and panel fixtures cover both locations. Claude restart and watch fixtures explicitly select Claude.
+
+## 247. Choose Claude or Codex per chat (1.97.1, 4b324b6)
+
+- Supersedes the Claude switch in §246. Settings → AI only chooses a default. Keep both services in Chat.
+- gui/static/app.js chatMenu sends provider=claude for explicit Claude launches. Keep server sessions,
+  usage, terminal, and history available. gui/static/chat.js keeps the agent and device on reconnect.
+- gui/server.py App._create_session applies the default only to unspecified new chats. Legacy resume,
+  watch, relay and child chats remain on Claude. No session migration or extra login sharing.
+- tests/test_codex.py and tests/js/app_test.js cover both choices with Codex as default. The existing
+  Claude watch and window restore tests also run with Codex as default.

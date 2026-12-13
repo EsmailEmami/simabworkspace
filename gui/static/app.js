@@ -4693,6 +4693,7 @@
       api('POST', 'login-start', { on: loginStart.checked }).then(function (d) { loginStart.checked = d.loginStart; }).catch(fail);
     });
 
+    var tr = window.SWTranslate ? window.SWTranslate.pane() : { el: null, save: function () {} };
     var webBody = S.web ? [
       h('div', { class: 'sec' }, 'Account'),
       h('div', { class: 'svc' }, h('span', null, 'Signed in as ', h('b', { class: 'mono' }, S.server.user + '@' + S.server.host + (String(S.server.port) !== '22' ? ':' + S.server.port : ''))),
@@ -4723,6 +4724,7 @@
       snd.el,
       chk('dockerWatch', 'Watch the projects’ docker containers', 'Tells you when a container on the server crashes, keeps restarting or turns unhealthy.'),
       chk('shareDevices', 'Same projects and tabs on every device', 'The installed app and the web version show each other’s projects; chats, Files, Changes and Tasks tabs open and close on all of them.'),
+      h('div', { class: 'sec' }, 'Translate'), tr.el,
       h('div', { class: 'sec' }, 'In the installed app'),
       h('div', { class: 'app-only' },
         ['Two-way sync of projects with your computer', 'Terminals and run commands on your computer', 'VS Code (local or Remote-SSH)',
@@ -4852,6 +4854,7 @@
         h('div', { class: 'row' }, field('Own server copy for this computer', sel('ownCopy', [['never', 'Never — one shared folder'], ['always', 'Always (folder@this-computer)']]))),
         h('div', { class: 'muted', style: 'font-size:12px;margin:-4px 0 8px' }, 'When you add a project another computer syncs. With an own copy, changes go across only with git push / pull (Sync → Computers).'),
         h('div', { class: 'row' }, field('When another computer pushes', sel('copyPull', [['notify', 'Tell me (Pull button)'], ['auto', 'Pull by itself when nothing is changed here'], ['off', 'Nothing']]))),
+        h('div', { class: 'sec' }, 'Translate'), tr.el,
         h('div', { class: 'sec' }, 'Uninstall'),
         h('div', { class: 'svc' }, h('span', { class: 'muted' }, 'Stops all syncing (files stay on both sides) and removes settings and this app.'),
           h('button', { class: 'btn sm danger', onclick: uninstallDialog }, 'Uninstall…'))
@@ -4861,6 +4864,7 @@
         h('button', { class: 'btn primary', onclick: function () {
           var patch = {};
           snd.save();
+          tr.save();
           Object.keys(f).forEach(function (k) {
             var el = f[k];
             if (k === 'persianView') patch[k] = el.checked ? 'auto' : 'off';
@@ -6864,6 +6868,15 @@
   // ------------------------------------------------------------------ shared with chat.js
   window.SW = {
     projectFiles: projectFiles, findFiles: findFiles, parseFileQuery: parseFileQuery, markHits: markHits, recentFiles: recentFiles, addRecentFile: addRecentFile,
+    // a recorded piece of voice → text with the active translation provider (voice.js Cloud)
+    voicePost: function (blob, lang) {
+      return fetch('/api/translate/voice?lang=' + encodeURIComponent(lang || ''), { method: 'POST', credentials: 'same-origin',
+        headers: { 'X-Token': token, 'X-SW': '1', 'Content-Type': blob.type || 'audio/webm' }, body: blob })
+        .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) {
+          if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+          return d.text || '';
+        }); });
+    },
     h: h, api: api, toast: toast, fail: fail, S: S, faNum: faNum, token: token, project: project,
     closeTab: closeTab, renderProjects: renderProjects, refreshProjects: refreshProjects, activate: activate, nestTab: nestTab, setupDrag: setupDrag, isGlobalShortcut: isGlobalShortcut,
     confirmDlg: confirmDlg, promptDlg: promptDlg, openModal: openModal, openSession: openSession, showMenu: showMenu, renameTab: renameTab, renderTitle: renderTitle,
@@ -6984,6 +6997,7 @@
   function start() {
     wire();
     // dictation: a mic beside every free-text field, in pages and dialogs (voice.js)
+    if (window.SWTranslate) window.SWTranslate.load();
     if (window.SWVoice) S.voice = window.SWVoice.attachAll(document.body, { notify: function (m) { toast(m, 'warn'); } });
     var take = TAKE.length ? Promise.all(TAKE.map(function (sid) {
       return api('POST', 'sessions/' + sid + '/win', { win: WID }).catch(function () { return null; });

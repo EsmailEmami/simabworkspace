@@ -56,6 +56,38 @@ const tests = {
     assert.deepStrictEqual(t.map(r => r.x.sessionId + ':' + r.depth + ':' + r.kids),
       ['P:0:2', 'c1:1:1', 'g:2:0', 'c2:1:0', 'lone:0:0', 'loopA:0:1', 'loopB:1:1']);
   },
+  async 'EN chat: a Persian prompt waits for its translation, goes out in English with the Persian under it; a failed translation keeps the text'() {
+    const { tab, feed, ws } = newTab();
+    const sent = [];
+    ws.readyState = 1; ws.send = (m) => sent.push(JSON.parse(m));
+    feed({ t: 's', state: { alive: true }, events: [] });
+    tab.conn = 'online'; tab.english = true;
+    let ok = true; const said = {};
+    global.SWTranslate = { ready: () => true, hasFa: (t) => /[؀-ۿ]/.test(t),
+      remember: (en, fa) => { said[en] = fa; }, original: (en) => said[en] || '',
+      toEn: (t) => ok ? Promise.resolve('fix the bug') : Promise.reject(new Error('HTTP 502')) };
+    try {
+      tab.ta.value = 'باگ را درست کن';
+      tab.submit();
+      assert.strictEqual(sent.length, 0, 'waits for the translation');
+      tab.submit();                                   // Enter again while translating: the Persian must not slip out
+      assert.strictEqual(sent.length, 0, 'second Enter does not send the original');
+      await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r));
+      assert.deepStrictEqual(sent.map((m) => m.content[0].text), ['fix the bug'], 'the English goes out by itself');
+      assert.strictEqual(tab.ta.value, '');
+      const um = tab.msgs.querySelectorAll('.umsg'); const last = um[um.length - 1];
+      assert.strictEqual(last.querySelector('.ubody').textContent, 'fix the bug');
+      assert.strictEqual(last.querySelector('.ufa').textContent, 'باگ را درست کن', 'my Persian under the English');
+      assert.strictEqual(said['fix the bug'], 'باگ را درست کن', 'remembered for reload');
+      ok = false; sent.length = 0;
+      tab.ta.value = 'دوباره';
+      tab.submit();
+      await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r));
+      assert.strictEqual(sent.length, 0); assert.strictEqual(tab.ta.value, 'دوباره'); assert.ok(!tab.trBusy);
+      tab.english = false; tab.submit();
+      assert.deepStrictEqual(sent.map((m) => m.content[0].text), ['دوباره'], 'EN off: sent as written');
+    } finally { delete global.SWTranslate; }
+  },
   'API error: shown once (no duplicate synthetic answer), with a plain reason and a Retry that resends the last message'() {
     const { tab, feed, ws } = newTab();
     const sent = [];

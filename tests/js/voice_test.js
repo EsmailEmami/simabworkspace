@@ -561,5 +561,59 @@ test('attachAll: every eligible field, now and later; never inside skipped widge
   assert.ok(mo.off); assert.strictEqual(all.attachments.size, 0);
 });
 
+// ================================================================= Cloud (provider voice model)
+async function cloudTest() {
+  const tick = () => new Promise((r) => setImmediate(r));
+  const cuts = [], posts = [];
+  class R {
+    constructor() { this.state = 'inactive'; cloudRecs.push(this); }
+    start() { this.state = 'recording'; }
+    stop() { this.state = 'inactive'; this.ondataavailable({ data: new Blob(['x'.repeat(2000)], { type: 'audio/webm' }) }); this.onstop(); }
+  }
+  const cloudRecs = [];
+  const c = new V.Cloud({
+    media: () => ({ getUserMedia: () => Promise.resolve({ getTracks: () => [{ stop() {} }] }) }),
+    Recorder: () => R,
+    post: (blob, lang) => new Promise((res) => posts.push({ blob, lang, res })),
+    toWav: (b) => Promise.resolve(new Blob([b], { type: 'audio/wav' })),
+    setTimeout: (f) => { cuts.push(f); return cuts.length; }, clearTimeout: () => {}
+  });
+  const seen = [];
+  c.start({ lang: 'fa-IR' }).subscribe((v) => seen.push(v));
+  await tick();
+  assert.strictEqual(cloudRecs.length, 1);
+  cuts[0](); await tick(); await tick();       // first piece ends: sent (as WAV), next piece records
+  assert.strictEqual(posts[0].blob.type, 'audio/wav');
+  assert.strictEqual(posts.length, 1); assert.strictEqual(posts[0].lang, 'fa'); assert.strictEqual(cloudRecs.length, 2);
+  c.stop(); await tick(); await tick();        // second piece sent, no third
+  assert.ok(c.active, 'still waits for the pieces');
+  assert.ok(seen.every((v) => !v.interim), 'no "…" in the field (it was sent as the message)');
+  assert.strictEqual(posts.length, 2); assert.strictEqual(cloudRecs.length, 2);
+  posts[1].res('دوم'); await tick(); await tick();
+  assert.ok(!seen[seen.length - 1].ended, 'waits for the first piece');
+  assert.strictEqual(seen[seen.length - 1].final, '');
+  posts[0].res('اول'); await tick(); await tick();
+  const last = seen[seen.length - 1];
+  assert.ok(last.ended); assert.strictEqual(last.final, 'اول دوم'); assert.ok(!c.active);
+  // a provider that never answers: a second stop (or the stop timeout) still ends it
+  const seen2 = [];
+  c.start({ lang: 'en-US' }).subscribe((v) => seen2.push(v));
+  await tick(); cuts[cuts.length - 1](); await tick(); await tick();
+  c.stop(); await tick(); await tick();
+  assert.ok(c.active);
+  c.stop();
+  assert.ok(!c.active && seen2[seen2.length - 1].ended, 'second stop ends now');
+  c.start({ lang: 'en-US' }).subscribe(() => {});
+  await tick(); c.stop(); await tick();
+  cuts[cuts.length - 1]();                      // CLOUD_STOP_MS
+  assert.ok(!c.active, 'the stop timeout ends it');
+  // Auto picks the engine when a recording starts
+  const a = { isSupported: () => true, start: () => 'A', active: false }, b = { isSupported: () => true, start: () => 'B', active: false };
+  let useB = false; const auto = new V.Auto(a, b, () => useB);
+  assert.strictEqual(auto.start(), 'A'); useB = true; assert.strictEqual(auto.start(), 'B');
+}
+cloudTest().then(() => results.push('ok   cloud voice: pieces in order, Auto switch'),
+  (e) => { results.push('FAIL cloud voice'); console.log(e.stack); }).then(() => {
 console.log(results.join('\n'));
 if (results.some((r) => r.startsWith('FAIL'))) process.exitCode = 1;
+});

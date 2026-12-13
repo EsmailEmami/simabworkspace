@@ -1750,6 +1750,13 @@ class FrontendJs(unittest.TestCase):
         r = subprocess.run([node, str(ROOT / "tests" / "js" / "voice_test.js")], capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
+    def test_translate_said(self):
+        node = find_node()
+        if not node:
+            self.skipTest("node not found")
+        r = subprocess.run([node, str(ROOT / "tests" / "js" / "translate_test.js")], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
     def test_sounds(self):
         node = find_node()
         if not node:
@@ -2700,7 +2707,7 @@ class BashScript(unittest.TestCase):
         self.assertEqual(subprocess.run(["bash", "-n", str(script)]).returncode, 0)
         text = script.read_text()
         self.assertIn("gui)", text)
-        self.assertIn('VERSION="1.95.0"', text)
+        self.assertIn('VERSION="1.96.2"', text)
 
 
 if __name__ == "__main__":

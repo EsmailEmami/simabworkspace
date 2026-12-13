@@ -168,13 +168,18 @@
       S.web ? null : ['Phone access', 'terminal and run commands from the web version, with this computer’s own MFA code', accBox],
       S.web ? null : ['Recent commands', 'run on this computer', recentBox]].filter(Boolean);
     var rail = h('div', { class: 'set-rail' }), panes = h('div', { class: 'set-pane' });
+    var icons = { 'This computer': 'box', 'Your computers': 'network', 'Commands run on': 'terminal',
+      'Permission': 'shield', 'Phone access': 'key', 'Recent commands': 'history' };
     function showTab(i) {
-      Array.prototype.forEach.call(rail.children, function (b, j) { b.classList.toggle('active', j === i); });
+      Array.prototype.forEach.call(rail.querySelectorAll('.set-tab'), function (b, j) { b.classList.toggle('active', j === i); });
       Array.prototype.forEach.call(panes.children, function (p, j) { p.classList.toggle('hidden', j !== i); });
       localStorage.setItem('sw-pc-tab', tabs[i][0]);
     }
     tabs.forEach(function (t, i) {
-      rail.append(h('button', { class: 'set-tab', onclick: function () { showTab(i); } }, t[0]));
+      if (!i || t[0] === 'Permission' || t[0] === 'Recent commands') {
+        rail.append(h('div', { class: 'set-category' }, !i ? 'Devices' : t[0] === 'Permission' ? 'Access' : 'Activity'));
+      }
+      rail.append(h('button', { class: 'set-tab', onclick: function () { showTab(i); } }, SW.actionIcon(icons[t[0]]), t[0]));
       panes.append(h('div', { class: 'set-group hidden' },
         h('div', { class: 'set-title' }, t[0], t[1] ? h('span', { class: 'muted' }, t[1]) : null), t[2]));
     });

@@ -1943,3 +1943,57 @@ body.touch .project-views button { height: 36px; }
   .project-views button span { display: none; }
   .pg-list .proj-head .proj-tabs { display: none; }
 }
+
+/* Settings navigation and task-specific cards, shared by desktop and web. */
+.modal.settings { width: min(940px,96vw); height: min(760px,86dvh); border-radius: 15px; }
+.modal.settings .modal-body { flex: 1; overflow: hidden; }
+.modal.settings.pcm { width: min(860px,96vw); }
+.settings .set-nav { flex: 0 0 210px; display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); }
+.settings .set-search { margin: 14px 12px 4px; width: auto; flex: none; border-radius: 9px; }
+.settings .set-nav .set-rail { flex: 1; border: 0; padding: 4px 10px 12px; }
+.settings .set-category { padding: 13px 10px 4px; color: var(--muted); font: 600 10px var(--ui); text-transform: uppercase; letter-spacing: .09em; }
+.settings .set-tab { display: flex; gap: 9px; align-items: center; padding: 8px 10px; border-radius: 8px; }
+.settings .set-tab.active { background: color-mix(in srgb,var(--accent) 12%,var(--bg2)); }
+.settings .set-tab.matched { color: var(--text); background: var(--bg3); }
+.settings .set-pane { background: var(--bg); padding: 16px 20px; overflow-wrap: anywhere; container: preferences / inline-size; }
+.settings .set-title { font: 600 18px var(--ui); margin: 0 0 12px; }
+.settings .set-group:not(.hidden) ~ .set-group { margin-top: 20px; }
+.settings .set-empty { padding: 25px; text-align: center; color: var(--muted); }
+.setting-card { margin-bottom: 12px; padding: 14px 16px; background: var(--bg2); border: 1px solid var(--line); border-radius: 12px; }
+.setting-card > h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; font: 600 13px var(--ui); }
+.setting-card :is(.ai-key,.ai-shield), .settings .ai-bell { color: var(--warn); }
+.settings :is(.ai-start,.ai-person,.ai-translate) { color: var(--ok); }
+.settings :is(.ai-services,.ai-settings,.ai-history) { color: var(--accent); }
+.settings .ai-remove { color: var(--err); }
+.setting-card > :last-child, .setting-card > .row:last-child > .field { margin-bottom: 0; }
+.setting-card > .row > *, .setting-card > .svc > * { min-width: 0; }
+.setting-card .check { gap: 10px; line-height: 1.55; }
+.setting-card .check small { color: var(--muted); font-size: 11.5px; margin-top: 2px; }
+.setting-card .check input[type=checkbox] { flex: none; width: 15px; height: 15px; margin-left: 0; }
+.setting-card .inp { border-radius: 7px; }
+.setting-card .btn { white-space: normal; height: auto; min-height: 28px; }
+.setting-card .service-panel { margin: 0; }
+.setting-card .copies-box .svc { padding-block: 9px; margin: 0; }
+.setting-card .copies-box .svc:first-child { padding-top: 0; }
+.setting-card .copies-box > div:nth-child(2) .svc { border-top: 1px solid var(--line); padding-top: 9px; }
+.setting-card .copies-box .svc > span:first-child { flex: 1 1 180px; }
+.setting-card .copies-box small { display: block; margin-top: 3px; }
+.daemon-state { display: inline-flex; gap: 6px; align-items: center; color: var(--muted); padding: 4px 9px; border-radius: 20px; font-size: 12px; background: var(--bg3); }
+.daemon-state::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.daemon-state.running { color: var(--ok); }
+.daemon-state.stopped { color: var(--warn); }
+@container preferences (max-width: 490px) {
+  .setting-card { padding: 12px; }
+  .setting-card > .row { flex-wrap: wrap; row-gap: 0; }
+  .setting-card > .row > .field { flex-basis: 100%; }
+  .setting-card > .row:last-child > .field:not(:last-child) { margin-bottom: 10px; }
+  .setting-card .btn { max-width: 100%; }
+}
+@media (max-width: 640px) {
+  .settings .set-nav { flex: none; border-right: none; border-bottom: 1px solid var(--line); }
+  .settings .set-search { margin: 8px 10px; }
+  .settings .set-category { display: none; }
+  .settings .set-nav .set-rail { flex: none; padding: 0 8px 8px; }
+  .settings .set-tab { flex: none; }
+  .settings .set-pane { padding: 12px 10px; }
+}

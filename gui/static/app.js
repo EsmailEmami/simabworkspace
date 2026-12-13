@@ -484,30 +484,51 @@
   }
 
   // ---- Settings in tabs: every "sec" heading starts a tab (a rail on the left, a row on a phone)
-  function settingsTabs(nodes) {
-    var groups = [];
-    (nodes || []).forEach(function (n) {
-      if (!n) return;
-      if (n.classList && n.classList.contains('sec')) { groups.push({ title: n.textContent, items: [] }); return; }
-      if (!groups.length) groups.push({ title: 'General', items: [] });
-      groups[groups.length - 1].items.push(n);
-    });
+  function settingsTabs(groups) {
     var rail = h('div', { class: 'set-rail' }), panes = h('div', { class: 'set-pane' });
+    var search = h('input', { class: 'inp set-search', type: 'search', placeholder: 'Search settings', 'aria-label': 'Search settings' });
+    var empty = h('div', { class: 'set-empty hidden', role: 'status' }, 'No matching settings. Try another word.');
     var saved = localStorage.getItem('sw-set-tab') || '';
-    function show(i) {
-      Array.prototype.forEach.call(rail.children, function (b, j) { b.classList.toggle('active', j === i); });
-      Array.prototype.forEach.call(panes.children, function (p, j) { p.classList.toggle('hidden', j !== i); });
-      localStorage.setItem('sw-set-tab', groups[i].title);
-      var panel = panes.children[i].querySelector('.service-panel');
-      if (panel) panel.refresh(false);
+    var selected = Math.max(0, groups.findIndex(function (g) { return g.title === saved; }));
+    function show() {
+      var words = search.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
+      var matches = 0;
+      groups.forEach(function (g, i) {
+        var visible = !words.length && i === selected;
+        g.cards.forEach(function (card) {
+          var text = (g.title + ' ' + card.textContent + ' ' + (card.dataset.keywords || '')).toLowerCase();
+          var hit = words.every(function (word) { return text.includes(word); });
+          card.classList.toggle('hidden', !hit);
+          if (words.length && hit) visible = true;
+        });
+        g.button.classList.toggle('active', !words.length && visible);
+        g.button.classList.toggle('matched', !!words.length && visible);
+        g.pane.classList.toggle('hidden', !visible);
+        if (!visible) return;
+        matches++;
+        var panel = g.pane.querySelector('.service-panel');
+        if (panel && !panel.closest('.setting-card').classList.contains('hidden') &&
+            (!panel.childNodes.length || !words.length)) panel.refresh(false);
+      });
+      empty.classList.toggle('hidden', !!matches);
+      panes.scrollTop = 0;
     }
     groups.forEach(function (g, i) {
-      rail.append(h('button', { class: 'set-tab', onclick: function () { show(i); } }, g.title));
-      panes.append(h('div', { class: 'set-group hidden' }, h('div', { class: 'set-title' }, g.title), g.items));
+      if (!i || groups[i - 1].category !== g.category) rail.append(h('div', { class: 'set-category' }, g.category));
+      g.button = h('button', { class: 'set-tab', onclick: function () {
+        selected = i; search.value = ''; localStorage.setItem('sw-set-tab', g.title); show();
+      } }, actionIcon(g.icon), g.title);
+      rail.append(g.button);
+      g.pane = h('div', { class: 'set-group hidden' }, h('div', { class: 'set-title' }, g.title), g.cards);
+      panes.append(g.pane);
     });
-    var first = Math.max(0, groups.map(function (g) { return g.title; }).indexOf(saved));
-    if (groups.length) show(first);
-    return h('div', { class: 'set-tabs' }, rail, panes);
+    panes.append(empty);
+    search.addEventListener('input', show);
+    search.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && search.value) { e.preventDefault(); e.stopPropagation(); search.value = ''; show(); }
+    });
+    show();
+    return h('div', { class: 'set-tabs' }, h('div', { class: 'set-nav' }, search, rail), panes);
   }
 
   // ---- Share on your domain: ports of your computer at https://DOMAIN/<project>/<name> (server.py "share")
@@ -856,6 +877,12 @@
   function serverReady() { return !!(S.server && S.server.configured); }
   // Inline paths keep menu icons sharp at every scale and available offline.
   var iconPaths = {
+    shield: 'M12 2l8 3v6q0 7-8 11-8-4-8-11V5z M8 12l3 3 5-6',
+    start: 'M6 3l14 9-14 9z',
+    bell: 'M4 17h16l-2-4V9a6 6 0 0 0-12 0v4z M10 20q2 3 4 0',
+    key: 'M14 13a6 6 0 1 0-3-3L3 18v3h4v-3h3z M16 7h1',
+    person: 'M8 7a4 4 0 1 0 8 0 4 4 0 1 0-8 0M4 21v-2a8 6 0 0 1 16 0v2z',
+    translate: 'M2 5h12M8 2v3M5 8q2 5 7 7M12 5Q10 13 3 16M12 21l5-12 5 12M14 17h6',
     pin: 'M8 3h8M9 3v7l-4 4v1h14v-1l-4-4V3M12 15v6',
     services: 'M3 4h18v6H3zM3 14h18v6H3zM6 7h2M6 17h2',
     fold: 'M6 3l6 6 6-6M6 21l6-6 6 6',
@@ -4997,7 +5024,11 @@
     var loginStart = h('input', { type: 'checkbox' });
     var loginRow = h('label', { class: 'check hidden' }, loginStart, h('span', null, 'Start at login',
       h('small', null, 'Runs in the background when you sign in to this computer (no window); syncing starts with it.')));
-    var daemonInfo = h('span', { class: 'muted' }, '');
+    var daemonInfo = h('span', { class: 'daemon-state', role: 'status' }, 'Checking…');
+    function daemonState(running) {
+      daemonInfo.textContent = running ? 'Running' : 'Stopped';
+      daemonInfo.className = 'daemon-state ' + (running ? 'running' : 'stopped');
+    }
 
     function fillKeys(keys, cur) {
       cKey.replaceChildren.apply(cKey, [h('option', { value: '' }, 'default ssh keys')].concat(keys.map(function (k) {
@@ -5032,7 +5063,7 @@
         .catch(function (e) { pw.value = ''; connMsg.className = 'conn-msg err'; connMsg.textContent = e.message; });
     }
     function service(action) {
-      api('POST', 'sync-service/' + action).then(function (d) { daemonInfo.textContent = d.daemon ? 'running' : 'stopped'; refreshProjects(); refreshStatus(true); }).catch(fail);
+      api('POST', 'sync-service/' + action).then(function (d) { daemonState(d.daemon); refreshProjects(); refreshStatus(true); }).catch(fail);
     }
     // --- the browser the window opens in: auto, the system's default, an installed one or a command
     var brSel = h('select', { class: 'inp br-sel' }), brCmd = null;
@@ -5063,43 +5094,86 @@
     });
 
     var tr = window.SWTranslate ? window.SWTranslate.pane() : { el: null, save: function () {} };
+    function card(title, icon) {
+      var items = Array.prototype.slice.call(arguments, 2).filter(Boolean);
+      if (!items.length) return null;
+      var section = h('section', { class: 'setting-card' }, h('h3', null, actionIcon(icon), title), items);
+      if (section.querySelector('.service-panel')) section.dataset.keywords = 'login usage limits';
+      return section;
+    }
+    function page(title, icon, category) {
+      return { title: title, icon: icon, category: category, cards: Array.prototype.slice.call(arguments, 3).filter(Boolean) };
+    }
+    var sharedPages = [
+      page('Claude', 'claude', 'Assistants',
+        card('Claude login', 'claude',
+          sharedLoginCard()),
+        card('Command and permissions', 'terminal',
+          h('div', { class: 'row' },
+            field('Command', inp('claudeCmd', { class: 'inp mono' })),
+            field('Default mode', sel('chatMode', [['default', 'Ask before edits'], ['acceptEdits', 'Auto-accept edits'], ['plan', 'Plan'], ['auto', 'Auto']])))),
+        card('Chat limits', 'tasks',
+          h('div', { class: 'row' }, field('Budget per chat tree ($, 0 = no limit)', inp('treeBudget', { type: 'number', min: 0, class: 'inp mono', title: 'Chats that start chats stop starting more once their whole tree spent this much' }))),
+          h('div', { class: 'row' }, field('Chats one chat may start', inp('chatsMaxKids', { type: 'number', min: 1, max: 200, class: 'inp mono', title: 'Applies to chats started after the change' })))),
+        card('Context management', 'box',
+          h('div', { class: 'row' }, field('Auto-compact a quiet chat after (min, 0 = off)', inp('autoCompactMin', { type: 'number', min: 0, max: 55, class: 'inp mono', title: 'Claude keeps a chat cached for 1 hour; compacting before that keeps the next message cheap' })),
+            field('…when its context is at least (k tokens)', inp('autoCompactK', { type: 'number', min: 10, max: 1000, class: 'inp mono' }))),
+          h('div', { class: 'row' }, field('Auto-compact while working at (k tokens, 0 = off)', inp('autoCompactWorkK', { type: 'number', min: 0, max: 1000, class: 'inp mono', title: 'As soon as an answer ends with this much context, the chat is compacted (cheap while cached)' }))))),
+      page('AI', 'codex', 'Assistants',
+        card('New conversations', 'chat',
+          providerField()),
+        card('Codex and Claude accounts', 'network',
+          servicePanel()),
+        window.SWAgents ? card('Other assistants', 'box', SWAgents.rows()) : null),
+      page('Appearance', 'star', 'Workspace',
+        card('Theme and typography', 'settings',
+          appearance()),
+        card('Message box', 'chat',
+          chk('keepComposer', 'Keep the message box shown', 'A chat no longer hides it a few seconds after you leave the tab.'))),
+      page('Terminal', 'terminal', 'Workspace',
+        card('Text and editor', 'code',
+          h('div', { class: 'row' },
+            field('Font size', inp('fontSize', { type: 'number', min: 9, max: 32, class: 'inp mono' })),
+            S.web ? null : field('Editor command', inp('editorCmd', { class: 'inp mono' }))),
+          chk('copyOnSelect', 'Copy on select'),
+          chk('persianView', 'Show the Persian reading view automatically', 'When Persian text appears in a terminal.')),
+        card('Session persistence', 'history',
+          chk('serverPersist', 'Keep server terminals alive (tmux)', 'Shells survive a dropped connection; reopening attaches to the same one.'))),
+      page('Notifications', 'bell', 'Workspace',
+        card('Tab alerts and sounds', 'bell',
+          chk('bellNotify', S.web ? 'Notification when a tab needs you' : 'Desktop notification when a tab needs you'),
+          snd.el),
+        card('Container health', 'box',
+          chk('dockerWatch', 'Watch the projects’ docker containers', 'Tells you when a container on the server crashes, keeps restarting or turns unhealthy.'))),
+      page('Devices', 'network', 'Workspace',
+        card('Projects and tabs', 'sync',
+          chk('shareDevices', 'Same projects and tabs on every device', 'The installed app and the web version show each other’s projects; chats, Files, Changes and Tasks tabs open and close on all of them.')),
+        S.web ? null : card('Server copy preferences', 'copy',
+          h('div', { class: 'row' }, field('Own server copy for this computer', sel('ownCopy', [['never', 'Never — one shared folder'], ['always', 'Always (folder@this-computer)']]))),
+          h('div', { class: 'muted', style: 'font-size:12px;margin:-4px 0 8px' }, 'When you add a project another computer syncs. With an own copy, changes go across only with git push / pull (Sync → Computers).'),
+          h('div', { class: 'row' }, field('When another computer pushes', sel('copyPull', [['notify', 'Tell me (Pull button)'], ['auto', 'Pull by itself when nothing is changed here'], ['off', 'Nothing']]))))),
+      page('Translate', 'translate', 'Workspace',
+        card('Translation connections', 'translate',
+          tr.el))
+    ];
+    var sharing = page('Share on your domain', 'network', 'Connection', card('Published ports', 'network', shareRows()));
     var webBody = S.web ? [
-      h('div', { class: 'sec' }, 'Account'),
-      h('div', { class: 'svc' }, h('span', null, 'Signed in as ', h('b', { class: 'mono' }, S.server.user + '@' + S.server.host + (String(S.server.port) !== '22' ? ':' + S.server.port : ''))),
-        h('button', { class: 'btn sm', onclick: logout }, 'Sign out')),
-      pushRow(),
-      accountRows(),
-      h('div', { class: 'sec' }, 'Share on your domain'),
-      shareRows(),
-      chk('serverPersist', 'Keep server terminals alive (tmux)', 'Shells survive a dropped connection; reopening attaches to the same one.'),
-      h('div', { class: 'sec' }, 'Claude'),
-      sharedLoginCard(),
-      h('div', { class: 'row' },
-        field('Command', inp('claudeCmd', { class: 'inp mono' })),
-        field('Default mode', sel('chatMode', [['default', 'Ask before edits'], ['acceptEdits', 'Auto-accept edits'], ['plan', 'Plan'], ['auto', 'Auto']]))),
-      h('div', { class: 'row' }, field('Budget per chat tree ($, 0 = no limit)', inp('treeBudget', { type: 'number', min: 0, class: 'inp mono', title: 'Chats that start chats stop starting more once their whole tree spent this much' }))),
-      h('div', { class: 'row' }, field('Chats one chat may start', inp('chatsMaxKids', { type: 'number', min: 1, max: 200, class: 'inp mono', title: 'Applies to chats started after the change' }))),
-      h('div', { class: 'row' }, field('Auto-compact a quiet chat after (min, 0 = off)', inp('autoCompactMin', { type: 'number', min: 0, max: 55, class: 'inp mono', title: 'Claude keeps a chat cached for 1 hour; compacting before that keeps the next message cheap' })),
-        field('…when its context is at least (k tokens)', inp('autoCompactK', { type: 'number', min: 10, max: 1000, class: 'inp mono' }))),
-      h('div', { class: 'row' }, field('Auto-compact while working at (k tokens, 0 = off)', inp('autoCompactWorkK', { type: 'number', min: 0, max: 1000, class: 'inp mono', title: 'As soon as an answer ends with this much context, the chat is compacted (cheap while cached)' }))),
-      chk('keepComposer', 'Keep the message box shown', 'A chat no longer hides it a few seconds after you leave the tab.'),
-      h('div', { class: 'sec' }, 'AI'),
-      providerField(), servicePanel(), window.SWAgents ? SWAgents.rows() : null,
-      h('div', { class: 'sec' }, 'Appearance'), appearance(),
-      h('div', { class: 'sec' }, 'Terminal'),
-      h('div', { class: 'row' }, field('Font size', inp('fontSize', { type: 'number', min: 9, max: 32, class: 'inp mono' }))),
-      chk('copyOnSelect', 'Copy on select'),
-      chk('persianView', 'Show the Persian reading view automatically', 'When Persian text appears in a terminal.'),
-      chk('bellNotify', 'Notification when a tab needs you'),
-      snd.el,
-      chk('dockerWatch', 'Watch the projects’ docker containers', 'Tells you when a container on the server crashes, keeps restarting or turns unhealthy.'),
-      chk('shareDevices', 'Same projects and tabs on every device', 'The installed app and the web version show each other’s projects; chats, Files, Changes and Tasks tabs open and close on all of them.'),
-      h('div', { class: 'sec' }, 'Translate'), tr.el,
-      h('div', { class: 'sec' }, 'In the installed app'),
-      h('div', { class: 'app-only' },
-        ['Two-way sync of projects with your computer', 'Terminals and run commands on your computer', 'VS Code (local or Remote-SSH)',
-          'Port forwarding to localhost', 'Choosing the browser the window opens in', 'Updates, prerequisites, SSH keys'].map(function (t) { return h('div', null, '· ' + t); }),
-        h('div', { class: 'muted', style: 'margin-top:6px' }, 'Install it on your computer from github.com/EsmailEmami/simabworkspace.'))
+      page('Account', 'person', 'Connection',
+        card('Signed-in account', 'person',
+          h('div', { class: 'svc' }, h('span', null, 'Signed in as ', h('b', { class: 'mono' }, S.server.user + '@' + S.server.host + (String(S.server.port) !== '22' ? ':' + S.server.port : ''))),
+            h('button', { class: 'btn sm', onclick: logout }, 'Sign out'))),
+        card('Push notifications', 'bell',
+          pushRow()),
+        card('Access', 'settings',
+          accountRows())),
+      sharing,
+      ...sharedPages,
+      page('In the installed app', 'box', 'Application',
+        card('Desktop features', 'box',
+          h('div', { class: 'app-only' },
+            ['Two-way sync of projects with your computer', 'Terminals and run commands on your computer', 'VS Code (local or Remote-SSH)',
+              'Port forwarding to localhost', 'Choosing the browser the window opens in', 'Updates, prerequisites, SSH keys'].map(function (t) { return h('div', null, '· ' + t); }),
+            h('div', { class: 'muted', style: 'margin-top:6px' }, 'Install it on your computer from github.com/EsmailEmami/simabworkspace.'))))
     ] : null;
     if (!S.web) api('GET', 'connection').then(function (c) {
       cUser.value = c.user; cHost.value = c.host; cPort.value = c.port;
@@ -5108,127 +5182,108 @@
       autostart.checked = c.autostart;
       loginStart.checked = !!c.loginStart;
       loginRow.classList.toggle('hidden', !c.loginStartOk);
-      daemonInfo.textContent = c.daemon ? 'running' : 'stopped';
+      daemonState(c.daemon);
       api('GET', 'status?force=1').then(showStatus);
     }).catch(fail);
     var md = openModal({
       title: 'Settings', size: 'settings',
       body: settingsTabs(webBody || [
-        h('div', { class: 'sec' }, 'Server'),
-        h('div', { class: 'row' }, field('User', cUser), field('Address', cHost), h('div', { style: 'flex:0 0 90px' }, field('SSH port', cPort))),
-        h('div', { class: 'row', style: 'align-items:flex-end' }, field('SSH key', cKey),
-          h('div', { class: 'field', style: 'flex:none;display:flex;gap:6px' },
-            h('button', { class: 'btn', onclick: createKey, title: 'Create a new ed25519 key in ~/.ssh' }, 'New key'),
-            h('button', { class: 'btn', onclick: saveConn }, 'Save & test'))),
-        connMsg, pwRow,
-        chk('serverPersist', 'Keep server terminals alive (tmux)', 'Shells survive a dropped connection; reopening attaches to the same one.'),
-
-        h('div', { class: 'sec' }, 'Sync'),
-        h('div', { class: 'svc' }, h('span', null, 'Sync service: ', daemonInfo),
-          h('button', { class: 'btn sm', onclick: function () { service('pause-all'); } }, 'Pause all'),
-          h('button', { class: 'btn sm', onclick: function () { service('resume-all'); } }, 'Resume all'),
-          h('button', { class: 'btn sm', onclick: function () { service('stop'); } }, 'Stop service'),
-          h('button', { class: 'btn sm', onclick: function () { service('start'); } }, 'Start service')),
-        h('label', { class: 'check' }, autostart, h('span', null, 'Start syncing automatically', h('small', null, 'When a terminal opens on this machine (adds a line to ~/.bashrc).'))),
-        loginRow,
-        chk('guardOn', 'Guard against mass deletes', 'Pauses a sync when a folder looks unmounted, nearly empty or loses many files at once.'),
-        h('div', { class: 'row' },
-          field('Pause at % gone', inp('guardDropPct', { type: 'number', min: 1, max: 100, class: 'inp mono' })),
-          field('or files gone', inp('guardDropFiles', { type: 'number', min: 0, class: 'inp mono' }))),
-        chk('guardTopDirs', 'Pause when a top folder disappears'),
-        (function () {
-          function fmtSize(b) { var u = ['B','KB','MB','GB'], i = 0; while (b >= 1024 && i < 3) { b /= 1024; i++; } return (i ? b.toFixed(1) : b) + ' ' + u[i]; }
-          var btn = h('button', { class: 'btn', onclick: function () {
-            btn.disabled = true; btn.textContent = 'Scanning…';
-            api('GET', 'sync/all/ignores-from-gitignore').then(function (r) {
-              btn.disabled = false; btn.textContent = 'Update all from .gitignore';
-              var rows = (r.results || []);
-              var withGit = rows.filter(function (x) { return x.entries && x.entries.length; });
-              var noGit   = rows.filter(function (x) { return !x.entries || !x.entries.length; });
-              var totalBytes = withGit.reduce(function (s, x) { return s + (x.total || 0); }, 0);
-              var totalItems = withGit.reduce(function (s, x) { return s + (x.items || 0); }, 0);
-              var body = h('div');
-              var errBox = h('div', { class: 'add-err hidden' });
-              var list = withGit.map(function (x) {
-                return h('div', { style: 'display:flex;justify-content:space-between;padding:3px 0;border-bottom:1px solid var(--b2)' },
-                  h('span', { class: 'mono', style: 'font-size:12px' }, x.name),
-                  h('span', { class: 'muted', style: 'font-size:11.5px' },
-                    x.items ? x.items + (x.truncated ? '+' : '') + ' files · ' + fmtSize(x.total) : 'nothing to delete'));
-              });
-              body.replaceChildren(
-                withGit.length ? h('div', { class: 'muted', style: 'font-size:12px;margin-bottom:8px' },
-                  withGit.length + ' project' + (withGit.length !== 1 ? 's' : '') + ' have .gitignore'
-                  + (totalItems ? ' — ' + totalItems + ' files (' + fmtSize(totalBytes) + ') on the server match and can be deleted' : '')) : null,
-                noGit.length  ? h('div', { class: 'muted', style: 'font-size:12px;margin-bottom:8px' },
-                  noGit.length + ' project' + (noGit.length !== 1 ? 's' : '') + ' have no .gitignore — skipped') : null,
-                list.length ? h('div', { style: 'max-height:200px;overflow:auto;margin-bottom:10px' }, list) : null,
-                errBox);
-              function apply(del) {
-                md.close();
-                api('POST', 'sync/all/ignores-from-gitignore', { delete: del }).then(function (res) {
-                  var ok = (res.results || []).filter(function (x) { return x.ok; });
-                  var freed = ok.reduce(function (s, x) { return s + (x.deleted || 0); }, 0);
-                  toast(ok.length + ' project' + (ok.length !== 1 ? 's' : '') + ' updated'
-                    + (freed ? ' · ' + freed + ' files deleted' : '')
-                    + (noGit.length ? ' · ' + noGit.length + ' skipped' : ''), 'ok', { timeout: 8000 });
-                  refreshProjects();
-                }).catch(function (e) { toast(e.message, 'err'); });
-              }
-              var onlyBtn = h('button', { class: 'btn primary', onclick: function () { apply(false); } }, 'Update lists');
-              var delBtn  = h('button', { class: 'btn danger', disabled: !totalItems, onclick: function () { apply(true); } }, 'Update + delete from server');
-              var md = openModal({ title: 'Update from .gitignore', body: body,
-                foot: [h('button', { class: 'btn', onclick: function () { md.close(); } }, 'Cancel'), onlyBtn, delBtn] });
-            }).catch(function (e) { btn.disabled = false; btn.textContent = 'Update all from .gitignore'; toast(e.message, 'err'); });
-          } }, 'Update all from .gitignore');
-          return h('div', { class: 'svc', style: 'margin-top:6px' },
-            h('span', { class: 'muted', style: 'font-size:12px' }, 'Replace each project’s Not synced list with its .gitignore patterns.'),
-            btn);
-        })(),
-        field('Tell me when a sync stays paused (min, 0 = off)', inp('guardPausedMin', { type: 'number', min: 0, class: 'inp mono' })),
-        otherPcsRow(),
-        copiesBox(),
-
-        h('div', { class: 'sec' }, 'This machine'),
-        prereqBox(),
-        h('div', { class: 'svc', style: 'margin-top:8px' }, h('span', { class: 'muted' }, 'Open this window from your app menu / Start menu — no terminal needed.'),
-          h('button', { class: 'btn sm', onclick: function () {
-            api('POST', 'shortcut').then(function (d) { toast('Added to: ' + d.where.join(', '), 'ok'); }).catch(fail);
-          } }, 'Add shortcut')),
-        browserField(),
-
-        h('div', { class: 'sec' }, 'Share on your domain'),
-        shareRows(),
-        h('div', { class: 'sec' }, 'Claude'),
-        sharedLoginCard(),
-        h('div', { class: 'row' },
-          field('Command', inp('claudeCmd', { class: 'inp mono' })),
-          field('Default mode', sel('chatMode', [['default', 'Ask before edits'], ['acceptEdits', 'Auto-accept edits'], ['plan', 'Plan'], ['auto', 'Auto']]))),
-        h('div', { class: 'row' }, field('Budget per chat tree ($, 0 = no limit)', inp('treeBudget', { type: 'number', min: 0, class: 'inp mono', title: 'Chats that start chats stop starting more once their whole tree spent this much' }))),
-        h('div', { class: 'row' }, field('Chats one chat may start', inp('chatsMaxKids', { type: 'number', min: 1, max: 200, class: 'inp mono', title: 'Applies to chats started after the change' }))),
-        h('div', { class: 'row' }, field('Auto-compact a quiet chat after (min, 0 = off)', inp('autoCompactMin', { type: 'number', min: 0, max: 55, class: 'inp mono', title: 'Claude keeps a chat cached for 1 hour; compacting before that keeps the next message cheap' })),
-          field('…when its context is at least (k tokens)', inp('autoCompactK', { type: 'number', min: 10, max: 1000, class: 'inp mono' }))),
-      h('div', { class: 'row' }, field('Auto-compact while working at (k tokens, 0 = off)', inp('autoCompactWorkK', { type: 'number', min: 0, max: 1000, class: 'inp mono', title: 'As soon as an answer ends with this much context, the chat is compacted (cheap while cached)' }))),
-        chk('keepComposer', 'Keep the message box shown', 'A chat no longer hides it a few seconds after you leave the tab.'),
-        h('div', { class: 'sec' }, 'AI'),
-        providerField(), servicePanel(), window.SWAgents ? SWAgents.rows() : null,
-      h('div', { class: 'sec' }, 'Appearance'), appearance(),
-        h('div', { class: 'sec' }, 'Terminal'),
-        h('div', { class: 'row' },
-          field('Font size', inp('fontSize', { type: 'number', min: 9, max: 32, class: 'inp mono' })),
-          field('Editor command', inp('editorCmd', { class: 'inp mono' }))),
-        chk('copyOnSelect', 'Copy on select'),
-        chk('persianView', 'Show the Persian reading view automatically', 'When Persian text appears in a terminal.'),
-        chk('bellNotify', 'Desktop notification when a tab needs you'),
-        snd.el,
-        chk('dockerWatch', 'Watch the projects’ docker containers', 'Tells you when a container on the server crashes, keeps restarting or turns unhealthy.'),
-      chk('shareDevices', 'Same projects and tabs on every device', 'The installed app and the web version show each other’s projects; chats, Files, Changes and Tasks tabs open and close on all of them.'),
-        h('div', { class: 'row' }, field('Own server copy for this computer', sel('ownCopy', [['never', 'Never — one shared folder'], ['always', 'Always (folder@this-computer)']]))),
-        h('div', { class: 'muted', style: 'font-size:12px;margin:-4px 0 8px' }, 'When you add a project another computer syncs. With an own copy, changes go across only with git push / pull (Sync → Computers).'),
-        h('div', { class: 'row' }, field('When another computer pushes', sel('copyPull', [['notify', 'Tell me (Pull button)'], ['auto', 'Pull by itself when nothing is changed here'], ['off', 'Nothing']]))),
-        h('div', { class: 'sec' }, 'Translate'), tr.el,
-        h('div', { class: 'sec' }, 'Uninstall'),
-        h('div', { class: 'svc' }, h('span', { class: 'muted' }, 'Stops all syncing (files stay on both sides) and removes settings and this app.'),
-          h('button', { class: 'btn sm danger', onclick: uninstallDialog }, 'Uninstall…'))
+        page('Server', 'services', 'Connection',
+          card('SSH connection', 'services',
+            h('div', { class: 'row' }, field('User', cUser), field('Address', cHost), h('div', { style: 'flex:0 0 90px' }, field('SSH port', cPort)))),
+          card('Authentication', 'key',
+            h('div', { class: 'row', style: 'align-items:flex-end' }, field('SSH key', cKey),
+              h('div', { class: 'field', style: 'flex:none;display:flex;gap:6px' },
+                h('button', { class: 'btn', onclick: createKey, title: 'Create a new ed25519 key in ~/.ssh' }, 'New key'),
+                h('button', { class: 'btn', onclick: saveConn }, 'Save & test'))),
+            connMsg, pwRow)),
+        page('Sync', 'sync', 'Connection',
+          card('Sync service', 'sync',
+            h('div', { class: 'svc sync-controls' }, daemonInfo,
+              h('button', { class: 'btn sm', onclick: function () { service('pause-all'); } }, 'Pause all'),
+              h('button', { class: 'btn sm', onclick: function () { service('resume-all'); } }, 'Resume all'))),
+          card('Automatic startup', 'start',
+            h('label', { class: 'check' }, autostart, h('span', null, 'Start syncing automatically', h('small', null, 'When a terminal opens on this machine (adds a line to ~/.bashrc).'))),
+            loginRow),
+          card('Deletion protection', 'shield',
+            chk('guardOn', 'Guard against mass deletes', 'Pauses a sync when a folder looks unmounted, nearly empty or loses many files at once.'),
+            h('div', { class: 'row' },
+              field('Pause if missing (%)', inp('guardDropPct', { type: 'number', min: 1, max: 100, class: 'inp mono' })),
+              field('Or missing files (count)', inp('guardDropFiles', { type: 'number', min: 0, class: 'inp mono' }))),
+            chk('guardTopDirs', 'Pause when a top folder disappears'),
+            field('Tell me when a sync stays paused (min, 0 = off)', inp('guardPausedMin', { type: 'number', min: 0, class: 'inp mono' }))),
+          card('Ignored files', 'files',
+            (function () {
+              function fmtSize(b) { var u = ['B','KB','MB','GB'], i = 0; while (b >= 1024 && i < 3) { b /= 1024; i++; } return (i ? b.toFixed(1) : b) + ' ' + u[i]; }
+              var btn = h('button', { class: 'btn', onclick: function () {
+                btn.disabled = true; btn.textContent = 'Scanning…';
+                api('GET', 'sync/all/ignores-from-gitignore').then(function (r) {
+                  btn.disabled = false; btn.textContent = 'Update all from .gitignore';
+                  var rows = (r.results || []);
+                  var withGit = rows.filter(function (x) { return x.entries && x.entries.length; });
+                  var noGit   = rows.filter(function (x) { return !x.entries || !x.entries.length; });
+                  var totalBytes = withGit.reduce(function (s, x) { return s + (x.total || 0); }, 0);
+                  var totalItems = withGit.reduce(function (s, x) { return s + (x.items || 0); }, 0);
+                  var body = h('div');
+                  var errBox = h('div', { class: 'add-err hidden' });
+                  var list = withGit.map(function (x) {
+                    return h('div', { style: 'display:flex;justify-content:space-between;padding:3px 0;border-bottom:1px solid var(--b2)' },
+                      h('span', { class: 'mono', style: 'font-size:12px' }, x.name),
+                      h('span', { class: 'muted', style: 'font-size:11.5px' },
+                        x.items ? x.items + (x.truncated ? '+' : '') + ' files · ' + fmtSize(x.total) : 'nothing to delete'));
+                  });
+                  body.replaceChildren(
+                    withGit.length ? h('div', { class: 'muted', style: 'font-size:12px;margin-bottom:8px' },
+                      withGit.length + ' project' + (withGit.length !== 1 ? 's' : '') + ' have .gitignore'
+                      + (totalItems ? ' — ' + totalItems + ' files (' + fmtSize(totalBytes) + ') on the server match and can be deleted' : '')) : null,
+                    noGit.length  ? h('div', { class: 'muted', style: 'font-size:12px;margin-bottom:8px' },
+                      noGit.length + ' project' + (noGit.length !== 1 ? 's' : '') + ' have no .gitignore — skipped') : null,
+                    list.length ? h('div', { style: 'max-height:200px;overflow:auto;margin-bottom:10px' }, list) : null,
+                    errBox);
+                  function apply(del) {
+                    md.close();
+                    api('POST', 'sync/all/ignores-from-gitignore', { delete: del }).then(function (res) {
+                      var ok = (res.results || []).filter(function (x) { return x.ok; });
+                      var freed = ok.reduce(function (s, x) { return s + (x.deleted || 0); }, 0);
+                      toast(ok.length + ' project' + (ok.length !== 1 ? 's' : '') + ' updated'
+                        + (freed ? ' · ' + freed + ' files deleted' : '')
+                        + (noGit.length ? ' · ' + noGit.length + ' skipped' : ''), 'ok', { timeout: 8000 });
+                      refreshProjects();
+                    }).catch(function (e) { toast(e.message, 'err'); });
+                  }
+                  var onlyBtn = h('button', { class: 'btn primary', onclick: function () { apply(false); } }, 'Update lists');
+                  var delBtn  = h('button', { class: 'btn danger', disabled: !totalItems, onclick: function () { apply(true); } }, 'Update + delete from server');
+                  var md = openModal({ title: 'Update from .gitignore', body: body,
+                    foot: [h('button', { class: 'btn', onclick: function () { md.close(); } }, 'Cancel'), onlyBtn, delBtn] });
+                }).catch(function (e) { btn.disabled = false; btn.textContent = 'Update all from .gitignore'; toast(e.message, 'err'); });
+              } }, 'Update all from .gitignore');
+              return h('div', { class: 'svc', style: 'margin-top:6px' },
+                h('span', { class: 'muted', style: 'font-size:12px' }, 'Replace each project’s Not synced list with its .gitignore patterns.'),
+                btn);
+            })()),
+          card('Other computers', 'network',
+            otherPcsRow()),
+          card('Server copies', 'copy',
+            copiesBox()),
+          card('Service controls', 'settings',
+            h('div', { class: 'svc' }, h('span', { class: 'muted' }, 'Starting or stopping the service affects all projects immediately.'),
+              h('button', { class: 'btn sm', onclick: function () { service('start'); } }, 'Start service'),
+              h('button', { class: 'btn sm danger', onclick: function () { service('stop'); } }, 'Stop service')))),
+        page('This machine', 'box', 'Connection',
+          card('Installed tools', 'terminal',
+            prereqBox()),
+          card('Launch options', 'start',
+            h('div', { class: 'svc', style: 'margin-top:8px' }, h('span', { class: 'muted' }, 'Open this window from your app menu / Start menu — no terminal needed.'),
+              h('button', { class: 'btn sm', onclick: function () {
+                api('POST', 'shortcut').then(function (d) { toast('Added to: ' + d.where.join(', '), 'ok'); }).catch(fail);
+              } }, 'Add shortcut')),
+            browserField())),
+        sharing,
+        ...sharedPages,
+        page('Uninstall', 'remove', 'Application',
+          card('Remove the installed app', 'remove',
+            h('div', { class: 'svc' }, h('span', { class: 'muted' }, 'Stops all syncing (files stay on both sides) and removes settings and this app.'),
+              h('button', { class: 'btn sm danger', onclick: uninstallDialog }, 'Uninstall…'))))
       ]),
       foot: [h('span', { class: 'left muted mono' }, 'v' + S.version),
         h('button', { class: 'btn', onclick: function () { md.close(); } }, 'Cancel'),
@@ -6938,6 +6993,8 @@
   window.addEventListener('keydown', function (e) {
     if (e.key === 'Escape') {
       if (menuEl) { closeMenu(); e.preventDefault(); return; }
+      // Let the settings search clear its query before closing the dialog.
+      if (e.target && e.target.classList && e.target.classList.contains('set-search') && e.target.value) return;
       if (modalStack.length) { modalStack[modalStack.length - 1].close(); e.preventDefault(); return; }
     }
     if (!isGlobalShortcut(e)) return;

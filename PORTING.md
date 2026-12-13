@@ -2500,3 +2500,12 @@ User view: Settings → This machine → "Open the window in": Automatic / Syste
   composer, chat bubbles, menus and the setup card. Keep the existing touch and split behaviors.
 - Targeted tests in tests/test_codex.py, tests/js/chat_test.js and tests/js/app_test.js cover login
   gating, retry, queued drafts, provider badges, project groups and starred actions.
+
+## 249. Offline typography (1.98.1, 909790d)
+
+- gui/static/app.css uses Geist for UI, Geist Mono for code and Noto Sans Arabic UI for Persian.
+  Chat bubbles, streaming text, Markdown and desktop composer share 13px/1.65. Keep the touch input override.
+- Copy gui/static/fonts including OFL.txt. Geist variable fonts are from geist 1.10.0. Noto Sans Arabic UI
+  regular, medium and bold were converted losslessly to WOFF2 with fontTools, with shaping tables intact.
+- Keep gui/static/app.js MONO and document.fonts.load aligned with CSS so xterm measures the right font.
+- tests/test_gui_server.py FrontendJs.test_workspace_fonts checks the offline fonts and matching stacks.

@@ -2462,3 +2462,18 @@ User view: Settings → This machine → "Open the window in": Automatic / Syste
   `addLines(blocks, hide)` / `hasLine` are shared with select → Translate (§244); no click-to-hide inside options.
 - `tests/js/dom.js` `_matches` now understands `[attr=value]`.
 - Tests: `tests/js/chat_test.js` "Claude asks: a Translate button…", `tests/js/translate_test.js` "question card: …".
+
+## 246. Native Codex on this computer or the server (1.97.0, 3c46df0)
+
+- Chat offers both locations. Settings → AI chooses the default and turns Claude back on. Desktop defaults
+  to local Codex and web to server Codex. Keep Claude sessions intact and block accidental Claude launches.
+- gui/acp_bridge.py CodexBridge speaks v2 JSON-RPC to codex app-server over stdio. Reuse the panel stream,
+  approvals, tools, questions, thread replay, interrupts and model list. Read project CLAUDE.md when present.
+  Install and sign in to Codex separately at each location. Never copy a login between machines.
+- gui/server.py App._create_session selects codex or codex-server. build_agent_chat uses the local copy
+  or the existing MFA computer link. build_chat uses SSH and the relay, with a hashed helper on Windows.
+  Keep provider and device on history and shared tabs. Keep Codex model IDs separate from Claude IDs.
+- gui/static/app.js chatMenu, providerField, historyDialog, chat.js ChatTab, files.js, tasks.js and agents.js
+  share the existing UI. Claude usage, tree MCP and automatic compaction remain Claude features.
+- Tests in tests/test_codex.py include fake app-server stdio, reload, approval, image, mode and routing.
+  JS menu and panel fixtures cover both locations. Claude restart and watch fixtures explicitly select Claude.

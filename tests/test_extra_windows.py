@@ -16,7 +16,6 @@ import test_gui_server as base  # noqa: E402
 class ExtraWindows(base.TmpHome):
     def setUp(self):
         super().setUp()
-        self.store.update_settings({"chatProvider": "claude"})
         self.app = sw.App(self.store, sw.ServerConf("", "h"))
         self.mut = mock.patch.object(sw, "mutagen_sessions", return_value=[])
         self.mut.start()
@@ -146,7 +145,6 @@ class TabsSurviveARestart(base.TmpHome):
     """An update / a restart of the web service: chats and Files tabs come back with the same ids."""
     def setUp(self):
         super().setUp()
-        self.store.update_settings({"chatProvider": "claude"})
         self.mut = mock.patch.object(sw, "mutagen_sessions", return_value=[])
         self.mut.start()
         self.store.add_manual({"name": "p", "local": self.tmp.name, "remote": "/srv/p"})

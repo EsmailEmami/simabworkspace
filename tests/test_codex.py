@@ -95,9 +95,11 @@ class Codex(unittest.TestCase):
         local = sw.build_agent_chat(app._agent_chat.call_args.args[1], app)
         self.assertEqual(local["cwd"], self.cwd)
         self.assertEqual(local["make_argv"]("default", "", "")[-2:], ["codex", "app-server"])
-        for old in [dict(spec, resume="old"), {"kind": "claude"}]:
-            with self.assertRaisesRegex(sw.ApiError, "Claude is off"):
-                sw.App._create_session(app, old, ready=True)
+        with patch.object(sw, "build_chat", side_effect=RuntimeError("Claude selected")) as build:
+            for body in [dict(spec, resume="old"), dict(spec, provider="claude")]:
+                with self.assertRaisesRegex(RuntimeError, "Claude selected"):
+                    sw.App._create_session(app, body, ready=True)
+                self.assertNotIn("agent", build.call_args.args[0])
         self.store.update_settings({"chatProvider": "claude"})
         self.assertEqual(self.store.settings["chatProvider"], "claude")
 

@@ -660,6 +660,7 @@
     function ended() { self.gone = true; self.conn = 'gone'; self.renderStatus(); self.system('This conversation is no longer running. Use “history” to continue it.', 'err'); }
     if (!conv || sp.watch || this.closed) { ended(); return; }
     var spec = { kind: 'chat', project: sp.project || '', resume: conv, title: this.info.title };
+    if (sp.agent) { spec.agent = sp.agent; spec.agentName = sp.agentName; spec.dev = sp.dev; }
     if (sp.relay) spec.relay = sp.relay;
     var wid = SW.wid ? SW.wid() : '';
     if (wid) spec.win = wid;
@@ -2356,7 +2357,7 @@
     var n = 0;
     var next = function (i) {
       if (i >= list.length) { toast(n + ' new chat' + (n === 1 ? '' : 's') + ' started', 'ok'); return Promise.resolve(n); }
-      return SW.openSession({ kind: 'chat', project: project }, { background: true }).then(function (tab) {
+      return SW.openSession({ kind: 'chat', project: project, provider: 'claude' }, { background: true }).then(function (tab) {
         if (tab && tab.isChat) { tab.queueSend(list[i]); n++; }
         return next(i + 1);
       });

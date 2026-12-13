@@ -59,7 +59,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.97.0"
+VERSION = "1.97.1"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -13827,13 +13827,10 @@ class App:
             self._restored.wait(60)
         sid = sid or secrets.token_hex(6)
         provider = self.store.settings.get("chatProvider", "claude")
-        if provider != "claude":
-            if body.get("kind") == "claude":
-                raise ApiError(400, "Claude is off. Enable it in Settings → AI.")
-            if body.get("kind") == "chat" and not body.get("agent"):
-                if any(body.get(k) for k in ("resume", "watch", "relay", "spawn", "adopt")):
-                    raise ApiError(400, "Claude is off. Enable it in Settings → AI to reopen this chat.")
-                body = dict(body, agent="codex-server" if self.web else provider)
+        # Only a new, unspecified chat inherits the default. Older Claude tabs have no agent field.
+        if (body.get("kind") == "chat" and provider != "claude" and body.get("provider") != "claude"
+                and not any(body.get(k) for k in ("agent", "resume", "watch", "relay", "spawn", "adopt"))):
+            body = dict(body, agent="codex-server" if self.web else provider)
         if body.get("kind") == "chat" and isinstance(body.get("resume"), str) and body["resume"]:
             same = next((x for x in list(self.sessions.values()) if isinstance(x, ChatSession) and not x.closed
                          and x.agent == (body.get("agent") or "") and body["resume"] in (x.session_id, x.spec.get("resume"))), None)

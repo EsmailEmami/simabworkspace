@@ -3382,7 +3382,7 @@ const tests = {
     } finally { body.appendChild = add; global.SWFiles = keep; }
   },
 
-  async 'Codex default: choose either machine and keep Claude off'() {
+  async 'Codex default: choose either machine or Claude'() {
     const settings = global.SW.S.settings;
     const prev = settings.chatProvider;
     settings.chatProvider = 'codex';
@@ -3392,8 +3392,12 @@ const tests = {
       const names = buttons.map((b) => b.textContent).join('|');
       assert.match(names, /Codex.*this computer/);
       assert.match(names, /Codex.*server/);
-      assert(!names.includes('Claude'));
-      buttons.find((b) => /^Codex.*server/.test(b.textContent)).click(); await settle();
+      assert.match(names, /Claude.*server/);
+      buttons.find((b) => /^Claude/.test(b.textContent)).click(); await settle();
+      assert.strictEqual(calls.filter((c) => c.url === '/api/sessions' && c.method === 'POST').pop().body.provider, 'claude');
+      global.SW.closeTab(global.SW.S.tabs.at(-1)); await settle();
+      byText('.act', 'Chat').click();
+      q('button', q('.menu').pop()).find((b) => /^Codex.*server/.test(b.textContent)).click(); await settle();
       const post = calls.filter((c) => c.url === '/api/sessions' && c.method === 'POST').pop();
       assert.strictEqual(post.body.agent, 'codex-server');
       global.SW.closeTab(global.SW.S.tabs.at(-1)); await settle();

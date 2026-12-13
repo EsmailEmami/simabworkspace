@@ -2616,3 +2616,7 @@ User view: Settings → This machine → "Open the window in": Automatic / Syste
 ## 259. Codex choice cards (1.99.9, fa7482d)
 
 In gui/acp_bridge.py main enable features.default_mode_request_user_input via process-local -c for Codex app-server only (skip probes). CodexBridge.setup instructs new and resumed threads to ask grouped choices through request_user_input while preserving CLAUDE.md guidance. Default mode otherwise emits plain prose. Existing item/tool/requestUserInput maps to chat.js questionCard via AskUserQuestion, no CSS or route changes. Reopen chats after update. Old prose stays plain. Test tests/test_codex.py and node tests/js/chat_test.js.
+
+## 260. Codex Steer (1.99.10, 200e0f8)
+
+Queued user bubbles gain Steer until dequeue. gui/static/chat.js steerButton/queueState and app.css .steer-row use bridge queue IDs. gui/server.py ChatSession.handle forwards validated keys for both Codex providers and restores busy at dequeue. gui/acp_bridge.py CodexBridge.steer serializes turn/steer with dequeue using expectedTurnId and shared text/image conversion. Rejection retains queue position, uncertain delivery after timeout suppresses automatic resend. No other agents changed. Test test_codex, BashScript syntax and tests/js/chat_test.js.

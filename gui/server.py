@@ -59,7 +59,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.98.1"
+VERSION = "1.99.0"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -332,6 +332,10 @@ SHARED_PROJECT_FIELDS = {"starter": 20000, "title": 80, "color": 20}     # per p
 DEFAULT_SETTINGS = {
     "fontSize": 14,
     "fontFamily": "",
+    "uiTheme": "graphite",
+    "uiFont": "geist",
+    "chatSize": 13,
+    "chatLeading": 165,
     "chatProvider": "codex",
     "codexModel": "",
     "claudeCmd": "claude",
@@ -374,12 +378,14 @@ SETTING_CHOICES = {
     "persianView": ("auto", "off"),
     "ownCopy": ("never", "always"),
     "composer": ("always", "claude", "never"),
+    "uiTheme": ("graphite", "midnight", "contrast"),
+    "uiFont": ("geist", "system", "mono"),
     "chatProvider": ("codex", "codex-server", "claude"),
     "chatMode": ("default", "acceptEdits", "plan", "auto"),
     "chatEffort": ("low", "medium", "high", "xhigh", "max"),
     "copyPull": ("notify", "auto", "off"),
 }
-SETTING_RANGES = {"fontSize": (9, 32), "scrollback": (1000, 100000), "port": (0, 65535), "guardDropPct": (1, 100),
+SETTING_RANGES = {"chatSize": (11, 24), "chatLeading": (125, 225), "fontSize": (9, 32), "scrollback": (1000, 100000), "port": (0, 65535), "guardDropPct": (1, 100),
                   "guardDropFiles": (0, 10 ** 7), "treeBudget": (0, 10000),
                   "chatsMaxKids": (1, 200), "autoCompactMin": (0, 55), "autoCompactK": (10, 1000), "autoCompactWorkK": (0, 1000),
                   "guardPausedMin": (0, 10080)}
@@ -4525,7 +4531,7 @@ class ChatSession:
             self.spec["resume"] = sid
             if getattr(self, "_early_prompt", None):
                 self.log("prompt", self.spec.get("project"), self._early_prompt, session=sid,
-                         agent=self.agent, dev=self.spec.get("dev"))
+                         agent=self.agent, model=ev.get("model") or self.model, dev=self.spec.get("dev"))
                 self._early_prompt = ""
             if self.relay_on:
                 self._write({"type": "_sw_relay_conv", "id": sid})
@@ -4670,14 +4676,16 @@ class ChatSession:
             self.busy = True
             self._broadcast({"t": "busy", "busy": True})
             if getattr(self, "log", None):
-                txt = " ".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text").strip()
+                # Activity can sync to other devices. Keep attachment contents in the chat only.
+                parts = [b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"]
+                txt = " ".join(t.split("\n", 1)[0] if t.startswith('Attached file "') else t for t in parts).strip()
                 imgs = sum(1 for b in content if isinstance(b, dict) and b.get("type") == "image")
                 summary = txt or f"[{imgs} image(s)]"
                 if not self.session_id and self.agent in ("codex", "codex-server"):
                     self._early_prompt = summary[:500]
                 else:
                     self.log("prompt", self.spec.get("project"), summary, session=self.session_id,
-                             images=imgs or None, agent=self.agent, dev=self.spec.get("dev"))
+                             images=imgs or None, agent=self.agent, model=self.model, dev=self.spec.get("dev"))
             if not self._write({"type": "user", "session_id": self.session_id or "",
                                 "message": {"role": "user", "content": content}, "parent_tool_use_id": None}):
                 self.busy = False
@@ -5043,6 +5051,66 @@ AGENT_MODEL_RE = re.compile(r"[A-Za-z0-9.\[\]_/:@+-]{0,120}")
 
 def agent_public(a: dict) -> dict:
     return {k: a.get(k) for k in ("id", "name", "on", "models", "model", "agent", "version")}
+
+
+# Read only the account state and rolling limits. Never start a thread or forward account identity.
+CODEX_STATUS_PY = r'''
+import glob, json, os, shutil, subprocess, sys, threading
+exe = sys.argv[1]
+if not shutil.which(exe):
+    for pattern in (".local/bin", ".npm-global/bin", ".nvm/versions/node/*/bin", ".vscode-server/extensions/openai.chatgpt-*/bin/*"):
+        for folder in sorted(glob.glob(os.path.expanduser("~/" + pattern))):
+            if shutil.which("codex", path=folder):
+                os.environ["PATH"] = folder + os.pathsep + os.environ.get("PATH", "")
+                break
+        if shutil.which(exe):
+            break
+status = {"state": "unknown"}
+proc = None
+def call(i, method, params):
+    proc.stdin.write((json.dumps({"id": i, "method": method, "params": params}) + "\n").encode())
+    proc.stdin.flush()
+    for line in proc.stdout:
+        msg = json.loads(line)
+        if msg.get("id") == i and "method" not in msg:
+            return msg["result"]
+    raise EOFError
+try:
+    args = [exe, "app-server"]
+    if os.name == "nt" and exe.lower().endswith((".cmd", ".bat")):
+        args = ["cmd.exe", "/c"] + args
+    proc = subprocess.Popen(args, cwd=os.path.expanduser("~"), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL)
+    timer = threading.Timer(12, proc.kill)
+    timer.start()
+    call(1, "initialize", {"clientInfo": {"name": "simabworkspace", "version": "1.0"}})
+    proc.stdin.write(b'{"method":"initialized","params":{}}\n')
+    acct = call(2, "account/read", {})
+    if acct.get("account"):
+        status["state"] = "connected"
+        rate = call(3, "account/rateLimits/read", {}).get("rateLimits") or {}
+        status["limits"] = {k: {f: w[f] for f in ("usedPercent", "windowDurationMins", "resetsAt")
+                                if isinstance(w.get(f), (int, float))}
+                            for k, w in rate.items() if k in ("primary", "secondary") and isinstance(w, dict)}
+    elif acct.get("requiresOpenaiAuth"):
+        status["state"] = "login"
+except FileNotFoundError:
+    status["state"] = "missing"
+except (EOFError, KeyError, ValueError, OSError, TypeError):
+    pass
+finally:
+    if proc:
+        timer.cancel()
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+        proc.stdout.close()
+print(json.dumps(status))
+'''
 
 
 def codex_executable():
@@ -13935,7 +14003,7 @@ class App:
             c.start()
             if card and isinstance(card.get("prompt"), str) and card["prompt"].strip():
                 c.handle({"t": "send", "content": [{"type": "text", "text": card["prompt"].strip() + CHATS_REPORT}]})
-            self.activity.add("chat", built["spec"]["project"], c.title, session=built.get("resume") or "", agent=built.get("agent"), dev=built["spec"].get("dev"))
+            self.activity.add("chat", built["spec"]["project"], c.title, session=built.get("resume") or "", agent=built.get("agent"), model=built.get("model"), dev=built["spec"].get("dev"))
             with self.lock:
                 self.sessions[sid] = c
             self._remember()
@@ -16205,11 +16273,26 @@ class App:
         c.remember = remember
         c.on_notify = self.push_notify
         c.start()
-        self.activity.add("chat", built["spec"]["project"], c.title, session=built.get("resume") or "", agent=built.get("agent"), dev=built["spec"].get("dev"))
+        self.activity.add("chat", built["spec"]["project"], c.title, session=built.get("resume") or "", agent=built.get("agent"), model=built.get("model"), dev=built["spec"].get("dev"))
         with self.lock:
             self.sessions[sid] = c
         self._remember()
         return c.info()
+
+    def ai_status(self, location):
+        if location == "server":
+            if not self.conf.configured:
+                return {"state": "unconfigured"}
+            return remote_python(self.conf, CODEX_STATUS_PY, ["codex"], timeout=18,
+                                 multiplex=bool(self.store.settings.get("sshMultiplex")))
+        if location != "local" or self.web:
+            raise ApiError(400, "Local status is available in the installed app")
+        try:
+            r = subprocess.run([sys.executable, "-I", "-c", CODEX_STATUS_PY, codex_executable()],
+                               capture_output=True, timeout=16, env=dict(os.environ, PATH=tool_path()))
+            return json.loads(r.stdout)
+        except (ValueError, OSError, subprocess.TimeoutExpired):
+            return {"state": "unknown"}
 
     def agents_list(self) -> dict:
         """The agents of this computer: the ready-made list + the user's own, with what Connect found.
@@ -18946,6 +19029,8 @@ class Handler(BaseHTTPRequestHandler):
                                   (query.get("lang") or [""])[0])
         if route == ("POST", "tts") and len(parts) == 1:
             return app.tts(self._body())
+        if route == ("GET", "ai-status") and len(parts) == 2:
+            return app.ai_status(parts[1])
         if route == ("GET", "agents") and len(parts) == 1:
             return app.agents_list()
         if route == ("POST", "agents") and len(parts) == 1:

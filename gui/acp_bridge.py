@@ -696,6 +696,7 @@ class CodexBridge(Bridge):
             content = self.prompts.get()
             self.started = started = time.time()
             self.ready.wait()
+            self.turn_diff = ""
             self.finished.clear()
             self.turn_text, self.turn, self.interrupted = [], "", False
             try:
@@ -775,15 +776,31 @@ class CodexBridge(Bridge):
                 self.tools[tid] = {"t": t, "shown": False, "done": False}
                 self.show_tool(tid)
             if done:
+                if kind == "fileChange" and item.get("status") == "completed" and not self.loading:
+                    out({"type": "_file_changes", "changes": item.get("changes") or []})
                 self.tools[tid]["t"].update(status=item.get("status"), rawOutput=item.get("aggregatedOutput") or
                                              item.get("changes") or item.get("result") or item.get("error") or "")
                 self.tool_done(tid)
                 del self.tools[tid]
 
     def event(self, method, p):
+        if method == "account/rateLimits/updated":
+            rate = p.get("rateLimits") or {}
+            windows = {k: {f: w[f] for f in ("usedPercent", "windowDurationMins", "resetsAt")
+                           if isinstance(w.get(f), (int, float))}
+                       for k, w in rate.items() if k in ("primary", "secondary") and isinstance(w, dict)}
+            if windows:
+                out({"type": "_codex_limits", "limits": windows, "at": int(time.time())})
+            return
         if not self.sid or p.get("threadId") != self.sid:
             return
-        if method == "item/agentMessage/delta":
+        if method == "thread/tokenUsage/updated":
+            usage = p.get("tokenUsage") or {}
+            last = usage.get("last") or {}
+            out({"type": "_context", "used": last.get("totalTokens"), "limit": usage.get("modelContextWindow")})
+        elif method == "turn/diff/updated":
+            self.turn_diff = p.get("diff") or ""
+        elif method == "item/agentMessage/delta":
             self.chunk("text", p["delta"])
         elif method == "item/reasoning/summaryTextDelta":
             self.chunk("thinking", p["delta"])
@@ -796,6 +813,9 @@ class CodexBridge(Bridge):
                 self.asks.pop(rid, None)
                 out({"type": "control_cancel_request", "request_id": rid})
             turn = p["turn"]
+            if getattr(self, "turn_diff", ""):
+                out({"type": "_turn_diff", "diff": self.turn_diff[:500000], "truncated": len(self.turn_diff) > 500000})
+                self.turn_diff = ""
             ok = turn["status"] == "completed"
             self.result(self.started, "success" if ok else "error_during_execution",
                         "".join(self.turn_text) if ok else (turn.get("error") or {}).get("message") or turn["status"])

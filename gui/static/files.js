@@ -338,6 +338,12 @@
       } }, '⋯') : null);
     row.addEventListener('click', function () { if (e.dir) self.toggle(path); else self.openFile(path); });
     row.addEventListener('contextmenu', function (ev) { ev.preventDefault(); ev.stopPropagation(); self.sel = path; self.renderTree(); self.rowMenu(path, e.dir, ev.clientX, ev.clientY); });
+    row.draggable = true;
+    row.addEventListener('dragstart', function (ev) {
+      ev.stopPropagation();
+      ev.dataTransfer.setData('application/x-simab-file', JSON.stringify({ project: self.project, path: path + (e.dir ? '/' : '') }));
+      ev.dataTransfer.effectAllowed = 'copy';
+    });
     var dropTarget = e.dir ? path : parentOf(path);
     row.addEventListener('dragover', function (ev) { ev.preventDefault(); row.classList.add('ft-drop'); });
     row.addEventListener('dragleave', function (ev) { if (!row.contains(ev.relatedTarget)) row.classList.remove('ft-drop'); });

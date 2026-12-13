@@ -166,7 +166,7 @@ global.fetch = (url, opts) => {
   else if (url.startsWith('/api/update') && method === 'GET') res = { current: '9', latest: '10.0.0', available: true, notes: '## Changes\n- faster', url: 'https://x' };
   else if (url === '/api/update' && method === 'POST') res = { ok: true, version: '10.0.0' };
   else if (url.startsWith('/api/activity')) res = { items: [
-    { t: Date.now() / 1000, kind: 'prompt', project: 'cheshmeh', text: 'باگ پرداخت را درست کن', session: '11111111-2222-3333-4444-555555555555' },
+    { t: Date.now() / 1000, kind: 'prompt', model: 'test-model', project: 'cheshmeh', text: 'باگ پرداخت را درست کن', session: '11111111-2222-3333-4444-555555555555' },
     { t: Date.now() / 1000 - 60, kind: 'run-exit', project: 'cheshmeh', text: 'web', code: 1, seconds: 12.5, cmdId: 'c1' },
     { t: Date.now() / 1000 - 86400 * 3, kind: 'git-commit', project: 'cheshmeh', text: 'payment bug', repo: 'cheshmeh-api-service' }] };
   else if (url.startsWith('/api/docker-summary')) res = dockerSummary;
@@ -174,6 +174,7 @@ global.fetch = (url, opts) => {
   else if (url === '/api/tunnels') res = { tunnels };
   else if (url.startsWith('/api/tunnels/cheshmeh/')) { tunnels = tunnels.map((t) => Object.assign({}, t, { on: body.on, state: body.on ? 'connecting' : 'off' })); res = { tunnels }; }
   else if (url === '/api/tunnels/cheshmeh') { tunnels = body.tunnels.map((t) => Object.assign({ project: 'cheshmeh', state: 'connecting', error: '' }, t, { id: t.id || 'n' + t.remotePort })); res = { tunnels }; }
+  else if (url.startsWith('/api/ai-status/')) res = { state: 'connected', limits: { secondary: { usedPercent: 13, windowDurationMins: 10080, resetsAt: 1800000000 } } };
   else if (url === '/api/usage') res = usage;
   else if (url === '/api/admin-usage') res = adminUsage;
   else if (url === '/api/shared-login' && global.sharedLoginErr) return Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({ error: global.sharedLoginErr }) });
@@ -738,6 +739,8 @@ const tests = {
     assert.match(el.title, /5-hour limit: 38% used, resets in (59m|1h 0m)/);
     document.body.querySelector('#btn-usage').click();
     const modal = q('.modal').pop();
+    await settle();
+    assert.match(modal.textContent, /Weekly13% usedReset/);
     assert.match(modal.textContent, /today \$1\.50 · last 7 days \$7\.25/);
     assert.match(modal.textContent, /cheshmeh \$1\.20 · shop \$0\.30/);
     document.body.querySelector('#modal-root').replaceChildren();
@@ -3031,6 +3034,24 @@ const tests = {
     assert.strictEqual(fakePc.promptsSaved.rev, 3);
     assert.deepStrictEqual(fakePc.promptsSaved.prompts.map((p) => p.name), ['tests', 'deploy', 'lint']);
     document.body.querySelector('#modal-root').replaceChildren();
+  },
+
+  async 'Tab pins and model filters preserve existing history'() {
+    const tab = SW.S.active;
+    const action = label => SW.layoutItemsFor(tab).find(item => item && item.label === label).action();
+    action('Pin tab');
+    assert.ok(tab.el.classList.contains('pinned'));
+    action('Unpin tab');
+    assert.ok(!tab.el.classList.contains('pinned'));
+    SW.historyDialog(); await settle();
+    const modal = q('.modal').pop();
+    const model = q('.hist-model', modal)[0];
+    model.value = 'test-model'; model.dispatch('change');
+    assert.strictEqual(q('.hrow', modal).length, 1);
+    const group = q('.hist-group', modal)[0];
+    group.value = 'Model'; group.dispatch('change');
+    assert.strictEqual(q('.hday', modal)[0].textContent, 'test-model');
+    q('.icon-btn', modal)[0].click();
   },
 
   async 'History: search inside every chat, open the conversation'() {

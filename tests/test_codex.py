@@ -25,6 +25,43 @@ class Codex(unittest.TestCase):
         self.b.send = Mock()
         self.store = sw.Store(Path(self.cwd) / "gui.json")
 
+    def test_windows_context_and_turn_diff(self):
+        b = self.b
+        b.event("account/rateLimits/updated", {"rateLimits": {"primary": {"usedPercent": 0, "private": "omit"}}})
+        self.assertEqual(self.events[-1]["limits"], {"primary": {"usedPercent": 0}})
+        b.sid, b.started, b.finished = "t", 0, threading.Event()
+        b.event("thread/tokenUsage/updated", {"threadId": "t", "tokenUsage": {
+            "last": {"totalTokens": 125}, "total": {"totalTokens": 1500}, "modelContextWindow": 500}})
+        self.assertEqual(self.events[-1], {"type": "_context", "used": 125, "limit": 500})
+        for thread, text in [("t", "+new"), ("other", "+wrong")]:
+            b.event("turn/diff/updated", {"threadId": thread, "diff": text})
+        b.event("turn/completed", {"threadId": "t", "turn": {"status": "completed"}})
+        self.assertEqual(self.events[-2]["diff"], "+new")
+        self.assertFalse(b.turn_diff)
+
+    def test_appearance_and_web_boundary(self):
+        s = self.store.update_settings(dict(chatSize=99, chatLeading=10, uiTheme="contrast", uiFont="mono"))
+        self.assertEqual((s["chatSize"], s["chatLeading"], s["uiTheme"]), (24, 125, "contrast"))
+        with self.assertRaises(sw.ApiError):
+            sw.App.ai_status(Mock(web=True), "local")
+
+    @unittest.skipIf(os.name == "nt", "Unix fixture")
+    def test_read_only_probe(self):
+        fake = Path(self.cwd, "codex")
+        fake.write_text("""#!/usr/bin/env python3
+import sys, json
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" not in msg: continue
+    result = {"initialize": {}, "account/read": {"account": {"email": "private"}},
+              "account/rateLimits/read": {"rateLimits": {"secondary": {"usedPercent": 15, "secret": 99}}}}
+    print(json.dumps({"id": msg["id"], "result": result[msg["method"]]}), flush=True)
+""")
+        fake.chmod(0o700)
+        with patch.object(sw, "codex_executable", return_value=str(fake)):
+            self.assertEqual(sw.App.ai_status(Mock(web=False), "local"),
+                             {"state": "connected", "limits": {"secondary": {"usedPercent": 15}}})
+
     def test_login_required_blocks_prompts_until_ready(self):
         b = self.b
         b.call = Mock(side_effect=[{}, {"account": None, "requiresOpenaiAuth": True}])

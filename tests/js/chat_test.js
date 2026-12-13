@@ -47,6 +47,40 @@ function newTab() {
 const byClass = (el, c) => el.querySelectorAll('.' + c);
 
 const tests = {
+  'Draft shortcuts, paths and text files stay editable before sending'() {
+    const { tab } = newTab();
+    tab.welcome.querySelector('button').click();
+    assert.match(tab.ta.value, /project/);
+    const type = 'application/x-simab-file';
+    tab.dropFiles({ preventDefault() {}, stopPropagation() {}, dataTransfer: {
+      types: [type], getData: () => JSON.stringify({ project: 'p', path: 'a b.md' }) } });
+    assert.match(tab.ta.value, /@"a b.md"/);
+    const save = global.FileReader;
+    try {
+      global.FileReader = class { readAsText() { this.result = 'hello'; this.onload(); } };
+      tab.addFiles([{ name: 'notes.md', type: 'text/plain', size: 5 }]);
+      assert.strictEqual(tab.attachments[0].text, 'hello');
+    } finally { global.FileReader = save; }
+  },
+  'Reported context, usage and turn changes remain separate'() {
+    const { tab } = newTab();
+    tab.onEvent({ type: '_context', used: 25, limit: 100 });
+    assert.strictEqual(tab.ctxEl.textContent, '25%');
+    tab.onEvent({ type: '_codex_limits', limits: { primary: { windowDurationMins: 300, usedPercent: 0 } } });
+    assert.strictEqual(tab.limitBtn.textContent, '5h 0%');
+    tab.onEvent({ type: '_turn_diff', diff: 'diff --git a/x b/x\n--- a/x\n+++ b/x\n-old\n+new\n+next' });
+    tab.turnFilesLine();
+    tab.turnFilesLine();
+    assert.deepStrictEqual(byClass(tab.msgs, 'turn-diff').map(x => x.textContent), ['+2 −1 · Diff']);
+  },
+  'Consecutive tools collapse together and preserve each card'() {
+    const { tab } = newTab();
+    for (const name of ['Read', 'Bash']) tab.onEvent({ type: 'assistant', message: { id: name,
+      content: [{ type: 'tool_use', id: name, name, input: { file_path: 'x', command: 'pwd' } }] } });
+    const run = tab.msgs.querySelector('.activity-run');
+    assert.strictEqual(byClass(run, 'tool-card').length, 2);
+    assert.match(run.textContent, /1 read · 1 command/);
+  },
   'Codex setup: blocks send, preserves drafts, opens the right terminal and retries once'() {
     const open = SW.openSession;
     try {

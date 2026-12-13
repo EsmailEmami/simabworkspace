@@ -498,6 +498,8 @@
       Array.prototype.forEach.call(rail.children, function (b, j) { b.classList.toggle('active', j === i); });
       Array.prototype.forEach.call(panes.children, function (p, j) { p.classList.toggle('hidden', j !== i); });
       localStorage.setItem('sw-set-tab', groups[i].title);
+      var panel = panes.children[i].querySelector('.service-panel');
+      if (panel) panel.refresh(false);
     }
     groups.forEach(function (g, i) {
       rail.append(h('button', { class: 'set-tab', onclick: function () { show(i); } }, g.title));
@@ -670,8 +672,127 @@
     var p = project(name);
     return (p && p.color) || autoColor(name);
   }
+  function applyAppearance() {
+    var s = S.settings || {}, root = document.documentElement;
+    root.setAttribute('data-theme', s.uiTheme || 'graphite');
+    var fonts = { system: 'system-ui, "Noto Sans Arabic UI", sans-serif', mono: 'var(--mono)' };
+    if (fonts[s.uiFont]) root.style.setProperty('--ui', fonts[s.uiFont]);
+    else root.style.removeProperty('--ui');
+    root.style.setProperty('--chat-font', (s.chatSize || 13) + 'px/' + ((s.chatLeading || 165) / 100) + ' var(--ui)');
+  }
+
+  // Account checks are on demand. A failed check is different from a signed-out account.
+  var aiChecks = {};
+  function checkAI(id, force) {
+    var now = Date.now(), old = aiChecks[id];
+    if (old && (old.pending || (!force && now - old.at < 60000))) return old.promise;
+    var check = aiChecks[id] = { at: now, pending: true };
+    check.promise = api('GET', id === 'claude' ? 'shared-login' : 'ai-status/' + id).then(function (r) {
+      if (id !== 'claude') return r || {};
+      return { state: r.using === 'shared' || r.own === 'live' && r.using !== 'none' ? 'connected' :
+        r.using === 'none' || r.own === 'expired' ? 'login' : 'unknown' };
+    }).catch(function () { return { state: 'unknown' }; }).then(function (r) { check.pending = false; return r; });
+    return check.promise;
+  }
+  function limitLabel(w) {
+    var n = w.windowDurationMins;
+    return n === 300 ? '5 hours' : n === 10080 ? 'Weekly' : n ? n + ' min' : 'Usage';
+  }
+  function limitRows(limits) {
+    return ['primary', 'secondary'].map(function (k) {
+      var w = limits && limits[k];
+      if (!w || typeof w.usedPercent !== 'number') return null;
+      var p = Math.max(0, Math.min(100, w.usedPercent));
+      var reset = w.resetsAt ? new Date(w.resetsAt * 1000).toLocaleString() : '';
+      return h('div', { class: 'ai-limit' },
+        h('div', null, limitLabel(w), h('b', null, p + '% used')),
+        h('progress', { max: '100', value: String(p) }),
+        reset ? h('small', { title: reset }, 'Reset · ' + reset) : null);
+    }).filter(Boolean);
+  }
+  function servicePanel() {
+    var box = h('div', { class: 'service-panel' });
+    function update(force) {
+      box.replaceChildren(h('div', { class: 'service-title' }, 'Accounts & limits',
+        h('button', { class: 'btn sm', onclick: function () { update(true); } }, 'Refresh')));
+      (S.web ? ['server', 'claude'] : ['local', 'server', 'claude']).forEach(function (id) {
+        var name = id === 'claude' ? 'Claude' : 'Codex';
+        var badge = h('span', { class: 'ai-badge' }, 'Checking…');
+        var extra = h('div');
+        box.append(h('section', null, h('div', { class: 'service-name' }, actionIcon(providerIcon(name)),
+          name + (id === 'local' ? ' · This computer' : ' · Server'), badge), extra));
+        checkAI(id, force).then(function (r) {
+          badge.className = 'ai-badge ' + (r.state || 'unknown');
+          badge.textContent = ({ connected: 'Signed in', login: 'Sign in required', missing: 'Not installed',
+            unconfigured: 'Not configured' })[r.state] || 'Unavailable';
+          if (id === 'claude') return;
+          var rows = limitRows(r.limits);
+          extra.replaceChildren.apply(extra, rows.length ? rows : [h('small', null, r.state === 'connected' ?
+            'No usage windows reported for this account.' : r.state === 'login' ? (id === 'server' ? 'Server terminal · codex login --device-auth' : 'Local terminal · codex login') : '')]);
+        });
+      });
+    }
+    box.refresh = update;
+    return box;
+  }
+
+  function tabPrefs(tab) {
+    var key = 'sw-tab-style:' + tab.id;
+    if (!tab.prefs) {
+      try { tab.prefs = JSON.parse(localStorage.getItem(key) || '{}') || {}; } catch (_) { tab.prefs = {}; }
+    }
+    return tab.prefs;
+  }
+  function arrangeTabs(g) {
+    if (!g || !g.tabs.some(function (t) { return t.prefs && (t.prefs.pin || t.prefs.label); })) return;
+    g.tabs.sort(function (a, b) {
+      var x = tabPrefs(a), y = tabPrefs(b);
+      return Number(!!y.pin) - Number(!!x.pin) || (x.label || '').localeCompare(y.label || '');
+    });
+    g.tabs.forEach(function (t) { if (t.el.parentNode === g.tabsEl) g.tabsEl.append(t.el); });
+  }
+  function setTabStyle(tab, patch) {
+    Object.assign(tabPrefs(tab), patch);
+    localStorage.setItem('sw-tab-style:' + tab.id, JSON.stringify(tab.prefs));
+    paintTab(tab);
+    arrangeTabs(tab.group);
+    syncOrder();
+    saveLayout();
+  }
+  function tabStyleItems(tab) {
+    var pref = tabPrefs(tab);
+    var others = S.tabs.filter(function (t) { return t !== tab && !t.nestParent && !tabPrefs(t).pin && t !== tab.nestParent; });
+    return ['-', { label: pref.pin ? 'Unpin tab' : 'Pin tab', action: function () { setTabStyle(tab, { pin: !pref.pin }); } },
+      { label: 'Tab colour…', action: function () {
+        function choose(c) { md.close(); setTabStyle(tab, { color: c }); }
+        var md = openModal({ title: 'Tab colour', size: 'sm', body: h('div', { class: 'swatches' }, PALETTE.map(function (c) {
+          return h('button', { class: 'swatch', style: 'background:' + c, title: c, onclick: function () { choose(c); } });
+        })), foot: [h('button', { class: 'btn', onclick: function () { choose(''); } }, 'Use project colour')] });
+      } },
+      { label: 'Tab group…', k: pref.label || '', action: function () {
+        var labels = Array.from(new Set(tab.group.tabs.map(function (t) { return tabPrefs(t).label; }).filter(Boolean)));
+        var input = h('input', { class: 'inp', value: pref.label || '', placeholder: 'New group name', dir: 'auto', maxlength: 30 });
+        function join(label) { md.close(); setTabStyle(tab, { label: label.trim().slice(0, 30) }); }
+        var md = openModal({ title: 'Tab group', size: 'sm', body: [input, h('div', { class: 'group-choices' }, labels.map(function (label) {
+          return h('button', { class: 'btn sm', onclick: function () { join(label); } }, label);
+        }))], foot: [h('button', { class: 'btn', onclick: function () { join(''); } }, 'Ungroup'),
+          h('button', { class: 'btn primary', onclick: function () { join(input.value); } }, 'Apply')] });
+      } },
+      { label: 'Close others', disabled: !others.length, action: function () {
+        confirmDlg('Close ' + others.length + ' other unpinned tabs? Running chats will keep working. Other processes in those tabs will stop.', 'Close', true).then(function (ok) {
+          if (ok) others.forEach(function (t) { if (S.tabs.includes(t)) removeTab(t, t.isChat && t.busy ? 'keep' : true); });
+        });
+      } }];
+  }
+
   function paintTab(tab) {
-    var c = projectColor(tab.info.spec.project);
+    var pref = tabPrefs(tab);
+    var c = pref.color || projectColor(tab.info.spec.project);
+    tab.el.classList.toggle('pinned', !!pref.pin);
+    if (tab.groupBadge) {
+      tab.groupBadge.textContent = pref.label || '';
+      tab.groupBadge.classList.toggle('hidden', !pref.label);
+    }
     if (c) tab.el.style.setProperty('--pc', c); else tab.el.style.removeProperty('--pc');
     tab.el.classList.toggle('colored', !!c);
     if (tab.pane) {
@@ -735,6 +856,7 @@
   function serverReady() { return !!(S.server && S.server.configured); }
   // Inline paths keep menu icons sharp at every scale and available offline.
   var iconPaths = {
+    attach: 'M20 11L11 20a6 6 0 0 1-8-8L13 2a4 4 0 0 1 6 6L9 18a2 2 0 0 1-3-3L15 6',
     codex: 'M8 3h8l6 9-6 9H8l-6-9z M8 9l3 3-3 3m5 0h3',
     claude: 'M12 2v20M2 12h20M5 5l14 14M5 19L19 5M8 3l8 18M3 16l18-8',
     chat: 'M4 4h16v13H9l-5 4z M8 9h8m-8 4h5',
@@ -1003,6 +1125,7 @@
     var mk = kindMark(tab.info.spec);
     tab.ttlEl = h('span', { class: 'ttl' }, tab.info.title);
     tab.el = h('div', { class: 'tab', draggable: true },
+      tab.groupBadge = h('span', { class: 'tab-label hidden', dir: 'auto' }),
       tab.info.spec.kind === 'chat' ? h('span', { class: 'k claude provider-mark',
         title: (tab.info.spec.agentName || tab.info.spec.agent || 'Claude') + ' · ' + (tab.info.spec.agent && tab.info.spec.agent !== 'codex-server' ? 'Computer' : 'Server') },
         actionIcon(providerIcon(tab.info.spec.agent || 'claude'))) : h('span', { class: 'k ' + mk[1] }, mk[0]), tab.ttlEl, h('i', { class: 'mark' }),
@@ -1720,6 +1843,7 @@
     var ref = g.tabs[index + 1];
     if (ref && ref.el.parentNode === g.tabsEl) g.tabsEl.insertBefore(tab.el, ref.el); else g.tabsEl.append(tab.el);
     g.panesEl.append(tab.pane);
+    arrangeTabs(g);
     syncOrder();
     if (old && old !== g && !old.tabs.length && L.groups.length > 1 && !noRender) removeGroup(old);
     activate(tab);
@@ -1831,8 +1955,8 @@
   }
 
   function layoutItems(tab) {
-    if (compact()) return [];
-    return [
+    if (compact()) return tabStyleItems(tab);
+    return tabStyleItems(tab).concat([
       '-',
       { label: 'Split right', k: 'Alt+\\', action: function () { var ng = splitGroup(tab.group, 'right', true); moveTab(tab, ng, 0); } },
       { label: 'Split down', k: 'Alt+-', action: function () { var ng = splitGroup(tab.group, 'bottom', true); moveTab(tab, ng, 0); } },
@@ -1843,7 +1967,7 @@
       '-',
       { label: 'Move to new window', action: function () { moveToNewWindow(tab); } },
       WID ? { label: 'Move to main window', action: function () { moveToWindow(tab, ''); } } : null
-    ].concat((S.windows || []).filter(function (w) { return w.id !== WID; }).map(function (w) {
+    ]).concat((S.windows || []).filter(function (w) { return w.id !== WID; }).map(function (w) {
       return { label: 'Move to window ' + w.n, action: function () { moveToWindow(tab, w.id); } };
     }));
   }
@@ -1993,6 +2117,7 @@
     g.tabs.push(tab);
     S.tabs.push(tab);
     g.tabsEl.append(tab.el);
+    arrangeTabs(g);
     g.panesEl.append(tab.pane);
     nestByRelay(tab);
     if (!background || !g.active) activate(tab);
@@ -2033,6 +2158,7 @@
       var i = S.tabs.indexOf(tab);
       if (i < 0) return;
       S.tabs.splice(i, 1);
+      if (kill && localStorage.removeItem) localStorage.removeItem('sw-tab-style:' + tab.id);
       var g = tab.group;
       var gi = g.tabs.indexOf(tab);
       g.tabs.splice(gi, 1);
@@ -2153,11 +2279,6 @@
     ].concat(layoutItems(tab), [
       '-',
       { label: 'Close', k: 'Alt+W', action: function () { closeTab(tab); } },
-      { label: 'Close others', disabled: S.tabs.length < 2, action: function () {
-        confirmDlg('Close every tab except “' + tab.info.title + '”?', 'Close', true).then(function (ok) {
-          if (ok) S.tabs.slice().forEach(function (t) { if (t !== tab) closeTab(t, true); });
-        });
-      } }
     ]));
   }
 
@@ -3025,18 +3146,36 @@
     var proj = h('select', { class: 'inp', style: 'width:180px;flex:none' }, h('option', { value: '' }, 'All projects'),
       S.projects.map(function (p) { return h('option', { value: p.name }, p.name); }));
     proj.value = onlyProject || '';
+    var provider = h('select', { class: 'inp hist-provider', title: 'Provider' },
+      h('option', { value: '' }, 'All activity'), h('option', { value: 'chats' }, 'All chats'),
+      h('option', { value: 'claude' }, 'Claude'), h('option', { value: 'codex' }, 'Codex · computer'), h('option', { value: 'codex-server' }, 'Codex · server'));
+    provider.value = agent || '';
+    var model = h('select', { class: 'inp hist-model', title: 'Model' }, h('option', { value: '' }, 'All models'));
+    var date = h('input', { type: 'date', class: 'inp hist-date', title: 'Date' });
+    var group = h('select', { class: 'inp hist-group', title: 'Group by' }, ['Date', 'Project', 'Model'].map(function (n) { return h('option', { value: n }, 'By ' + n.toLowerCase()); }));
+    var filters = h('div', { class: 'hist-filters' }, provider, model, date, group);
+    [provider, model, date, group].forEach(function (el) { el.addEventListener('change', render); });
+    function chatKind(it) { return /^(prompt|chat|claude-tui)$/.test(it.kind) ? it.agent || 'claude' : ''; }
+    function localDate(t) { var d = new Date(t * 1000); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); }
     var items = [];
     var titles = {};          // conversation id -> the title Claude gave it (as in Claude sessions)
     function render() {
       var text = q.value.trim().toLowerCase();
       var shown = items.filter(function (it) {
-        return (!agent || (it.agent === agent && it.session)) && (!proj.value || it.project === proj.value) &&
-          (!text || (it.text + ' ' + it.project + ' ' + (it.cmd || '') + ' ' + (it.repo || '') + ' ' + (titles[it.session] || '')).toLowerCase().indexOf(text) >= 0);
+        var kind = chatKind(it);
+        return (!provider.value || (provider.value === 'chats' ? !!kind : kind === provider.value)) &&
+          (!model.value || it.model === model.value) && (!date.value || localDate(it.t) === date.value) &&
+          (!proj.value || it.project === proj.value) &&
+          (!text || (kind + ' ' + (it.model || '') + ' ' + it.text + ' ' + it.project + ' ' + (it.cmd || '') + ' ' + (it.repo || '') + ' ' + (titles[it.session] || '')).toLowerCase().indexOf(text) >= 0);
       });
-      if (!shown.length) { list.replaceChildren(h('div', { class: 'muted', style: 'padding:10px' }, items.length ? 'Nothing matches' : 'Nothing yet — what you do from now on shows up here.')); return; }
+      inChats.classList.toggle('hidden', !!((provider.value && provider.value !== 'claude') || model.value || date.value));
+      clearBtn.disabled = !shown.length;
+      if (!shown.length) { list.replaceChildren(h('div', { class: 'muted', style: 'padding:10px' }, items.length ? 'Nothing matches' : 'Nothing yet — what you do from now on shows up here.')); return []; }
       var out = [], lastDay = '';
+      function heading(it) { return group.value === 'Project' ? it.project || 'Home' : group.value === 'Model' ? it.model || chatKind(it) || 'Other' : dayLabel(it.t); }
+      if (group.value && group.value !== 'Date') shown.sort(function (a, b) { return heading(a).localeCompare(heading(b)); });
       shown.slice(0, 400).forEach(function (it) {
-        var day = dayLabel(it.t);
+        var day = heading(it);
         if (day !== lastDay) { out.push(h('div', { class: 'hday' }, day)); lastDay = day; }
         var k = it.agent ? ['✳', /^codex/.test(it.agent) ? 'Codex' : it.agent] : HIST_KIND[it.kind] || ['•', it.kind];
         var ok = it.kind !== 'run-exit' ? null : it.code === 0;
@@ -3051,6 +3190,7 @@
           h('span', { class: 'hk', title: k[1] }, k[0]),
           it.project ? h('span', { class: 'hproj mono', style: 'color:' + c }, it.project) : h('span', { class: 'hproj muted' }, 'home'),
           histFrom(it),
+          chatKind(it) ? h('span', { class: 'hist-ai', title: chatKind(it) }, actionIcon(providerIcon(chatKind(it))), it.model || '') : null,
           ttl ? h('span', { class: 'htext titled', title: ttl + (said ? '\n' + said : '') },
             h('span', { class: 'httl', dir: 'auto' }, ttl), said ? h('span', { class: 'hsaid', dir: 'auto' }, said) : null)
             : h('span', { class: 'htext', dir: 'auto', title: it.text }, (it.kind.indexOf('git-') === 0 ? k[1] + (it.text ? ': ' : '') : '') + (it.text || k[1])),
@@ -3061,7 +3201,6 @@
             : h('span', { class: 'btn sm hdel', style: 'visibility:hidden' }, '×')));
       });
       list.replaceChildren.apply(list, out);
-      clearBtn.disabled = !shown.length;
       return shown;
     }
     // remove from the list only; the Claude conversations themselves are not deleted
@@ -3079,15 +3218,17 @@
       var text = q.value.trim(), shown = render();
       shown = shown.filter(isHere);
       if (!shown.length) { toast('Only what was done on this ' + (S.web ? 'web' : 'computer') + ' can be cleared here', 'warn'); return; }
-      var what = text ? shown.length + ' matching entr' + (shown.length === 1 ? 'y' : 'ies') : proj.value ? 'all of “' + proj.value + '”' : 'everything';
+      var filtered = text || provider.value || model.value || date.value;
+      var what = filtered ? shown.length + ' matching entr' + (shown.length === 1 ? 'y' : 'ies') : proj.value ? 'all of “' + proj.value + '”' : 'everything';
       confirmDlg('Clear ' + what + ' done here from History? Other computers keep theirs; Claude conversations are kept.', 'Clear', true).then(function (ok) {
-        if (ok) removeRows(text ? { ids: shown.map(function (it) { return it.id; }) } : { clear: true, project: proj.value });
+        if (ok) removeRows(filtered ? { ids: shown.map(function (it) { return it.id; }) } : { clear: true, project: proj.value });
       });
     } }, 'Clear');
     q.addEventListener('input', render);
     proj.addEventListener('change', render);
     // the text inside every Claude conversation on the server (not only this list)
     function searchChats() {
+      if (inChats.classList.contains('hidden')) return render();
       var text = q.value.trim();
       if (text.length < 2) { toast('Type at least 2 letters', 'warn'); q.focus(); return; }
       list.replaceChildren(h('div', { class: 'muted' }, 'Searching inside the chats on the server…'));
@@ -3108,11 +3249,17 @@
         })));
       }).catch(function (e) { list.replaceChildren(h('div', { class: 'muted' }, e.message)); });
     }
-    q.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); searchChats(); } });
-    var inChats = h('button', { class: 'btn', style: 'flex:none', title: 'Search the text of every Claude conversation (Enter)', onclick: searchChats }, 'Search in chats');
+    q.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); if (provider.value === 'claude') searchChats(); else render(); } });
+    var inChats = h('button', { class: 'btn', style: 'flex:none', title: 'Search the text of every Claude conversation on the server', onclick: searchChats }, 'Search in chats');
     if (agent) inChats.classList.add('hidden');
-    var md = openModal({ title: 'History', size: 'wide', body: [h('div', { class: 'row', style: 'flex:none' }, q, inChats, proj, clearBtn), list] });
-    api('GET', 'activity?all=1&limit=2000').then(function (d) { items = d.items || []; render(); loadTitles(); })
+    var md = openModal({ title: 'History', size: 'wide', body: [h('div', { class: 'row', style: 'flex:none' }, q, inChats, proj, clearBtn), filters, list] });
+    api('GET', 'activity?all=1&limit=2000').then(function (d) { items = d.items || [];
+      Array.from(new Set(items.map(function (it) { return it.model; }).filter(Boolean))).sort().forEach(function (m) { model.append(h('option', { value: m }, m)); });
+      Array.from(new Set(items.map(chatKind).filter(Boolean))).forEach(function (k) {
+        if (!['claude', 'codex', 'codex-server'].includes(k)) provider.append(h('option', { value: k }, k));
+      });
+      if (agent) provider.value = agent;
+      render(); loadTitles(); })
       .catch(function (e) { list.replaceChildren(h('div', { class: 'muted' }, e.message)); });
     // the titles come from the server, one list per project that has conversations here
     function loadTitles() {
@@ -4697,6 +4844,13 @@
     function chk(k, label, help) { f[k] = h('input', { type: 'checkbox', checked: !!s[k] }); return h('label', { class: 'check' }, f[k], h('span', null, label, help ? h('small', null, help) : null)); }
     function field(label, el) { return h('div', { class: 'field' }, h('label', null, label), el); }
 
+    function appearance() {
+      return h('div', { class: 'appearance-grid' },
+        field('Theme', sel('uiTheme', [['graphite', 'Graphite'], ['midnight', 'Midnight'], ['contrast', 'High contrast']])),
+        field('Interface font', sel('uiFont', [['geist', 'Geist'], ['system', 'System'], ['mono', 'Geist Mono']])),
+        field('Chat text (px)', inp('chatSize', { type: 'number', min: 11, max: 24, class: 'inp' })),
+        field('Line spacing (%)', inp('chatLeading', { type: 'number', min: 125, max: 225, class: 'inp' })));
+    }
     function providerField() {
       var options = [['codex', S.web ? 'Codex · server' : 'Codex · this computer'], ['claude', 'Claude · server']];
       if (!S.web) options.splice(1, 0, ['codex-server', 'Codex · server']);
@@ -4804,7 +4958,8 @@
       h('div', { class: 'row' }, field('Auto-compact while working at (k tokens, 0 = off)', inp('autoCompactWorkK', { type: 'number', min: 0, max: 1000, class: 'inp mono', title: 'As soon as an answer ends with this much context, the chat is compacted (cheap while cached)' }))),
       chk('keepComposer', 'Keep the message box shown', 'A chat no longer hides it a few seconds after you leave the tab.'),
       h('div', { class: 'sec' }, 'AI'),
-      providerField(), window.SWAgents ? SWAgents.rows() : null,
+      providerField(), servicePanel(), window.SWAgents ? SWAgents.rows() : null,
+      h('div', { class: 'sec' }, 'Appearance'), appearance(),
       h('div', { class: 'sec' }, 'Terminal'),
       h('div', { class: 'row' }, field('Font size', inp('fontSize', { type: 'number', min: 9, max: 32, class: 'inp mono' }))),
       chk('copyOnSelect', 'Copy on select'),
@@ -4929,7 +5084,8 @@
       h('div', { class: 'row' }, field('Auto-compact while working at (k tokens, 0 = off)', inp('autoCompactWorkK', { type: 'number', min: 0, max: 1000, class: 'inp mono', title: 'As soon as an answer ends with this much context, the chat is compacted (cheap while cached)' }))),
         chk('keepComposer', 'Keep the message box shown', 'A chat no longer hides it a few seconds after you leave the tab.'),
         h('div', { class: 'sec' }, 'AI'),
-        providerField(), window.SWAgents ? SWAgents.rows() : null,
+        providerField(), servicePanel(), window.SWAgents ? SWAgents.rows() : null,
+      h('div', { class: 'sec' }, 'Appearance'), appearance(),
         h('div', { class: 'sec' }, 'Terminal'),
         h('div', { class: 'row' },
           field('Font size', inp('fontSize', { type: 'number', min: 9, max: 32, class: 'inp mono' })),
@@ -4974,6 +5130,7 @@
 
 
   function applySettings() {
+    applyAppearance();
     refreshRunning(); refreshUsage();
     S.tabs.forEach(function (t) { if (t.term) t.term.options.fontSize = S.settings.fontSize; });
     fitAll();
@@ -6084,6 +6241,9 @@
 
   function usageDialog() {
     var u = S.usage || {}, w = liveWindows(u), rows = [];
+    var panel = servicePanel();
+    rows.push(panel);
+    panel.refresh(false);
     rows.push(h('div', { class: 'sec' }, 'Claude subscription limits'));
     var keys = Object.keys(w);
     if (!keys.length) rows.push(h('div', { class: 'muted' }, 'Not known yet — shown after Claude answers in a chat here.'));
@@ -6105,7 +6265,7 @@
     if (!(u.days || []).length) rows.push(h('div', { class: 'muted' }, 'Nothing yet.'));
     var adm = h('div');                               // admins only: everyone's use on the server
     rows.push(adm);
-    var md = openModal({ title: 'Claude usage', body: rows, foot: [h('button', { class: 'btn', onclick: function () { md.close(); } }, 'Close')] });
+    var md = openModal({ title: 'AI usage', body: rows, foot: [h('button', { class: 'btn', onclick: function () { md.close(); } }, 'Close')] });
     api('GET', 'admin-usage').then(function (r) {
       if (!r || !r.admin) return;
       adm.append(h('div', { class: 'sec' }, 'Everyone on the server'),
@@ -6356,7 +6516,7 @@
     var notHere = (S.projects || []).filter(notSyncedHere);
     if (notHere.length) items.push({ label: 'Sync all projects to this computer… (' + notHere.length + ')', grp: 'app', action: function () { syncHereDialog(notHere); } });
     items.push({ label: 'History — what you did', grp: 'app', action: function () { historyDialog(); } });
-    items.push({ label: 'Claude usage — limits and cost', grp: 'app', action: usageDialog });
+    items.push({ label: 'AI usage — limits and cost', grp: 'app', action: usageDialog });
     items.push({ label: 'Settings', grp: 'app', action: settingsDialog });
     if (S.web && !standalone()) items.push({ label: 'Install as an app', grp: 'app', action: installApp });
     if (S.web) items.push({ label: 'Sign out', grp: 'app', action: logout });
@@ -6967,6 +7127,7 @@
           return d.text || '';
         }); });
     },
+    actionIcon: actionIcon, providerIcon: providerIcon, usageDialog: usageDialog, limitRows: limitRows,
     h: h, api: api, toast: toast, fail: fail, S: S, faNum: faNum, token: token, project: project,
     closeTab: closeTab, renderProjects: renderProjects, refreshProjects: refreshProjects, activate: activate, nestTab: nestTab, setupDrag: setupDrag, isGlobalShortcut: isGlobalShortcut,
     confirmDlg: confirmDlg, promptDlg: promptDlg, openModal: openModal, openSession: openSession, showMenu: showMenu, renameTab: renameTab, renderTitle: renderTitle,
@@ -7097,6 +7258,7 @@
       document.body.classList.toggle('web', S.web);
       registerWorker();
       S.settings = st.settings;
+      applyAppearance();
       S.server = st.server;
       S.projects = st.projects;
       S.projectsKey = JSON.stringify(st.projects);

@@ -394,8 +394,11 @@
     SW.tabEl(this);
 
     // messages
+    this.turnPatches = [];
+    this.turnFiles = Object.create(null);
     this.msgs = h('div', { class: 'chat-msgs' });
-    this.scroller = h('div', { class: 'chat-scroll' }, this.msgs);
+    this.welcome = this.welcomeScreen();
+    this.scroller = h('div', { class: 'chat-scroll' }, this.welcome, this.msgs);
     // Only scrolling done by the user moves the view. The browser also scrolls by itself (to the top
     // when the chat is put back into the page: switching or moving tabs, splitting, a reconnect…);
     // that must not unpin the end or load older messages.
@@ -438,9 +441,6 @@
     this.ta.addEventListener('focus', function () { self.typedAt = Date.now(); });      // askClaude (files.js): which chat, and its caret counts
     this.ta.addEventListener('blur', function () { setTimeout(function () { self.slashEl.classList.add('hidden'); }, 150); });
     this.ta.addEventListener('paste', function (e) { self.pasteFiles(e); });
-    this.ta.addEventListener('dragover', function (e) { if (hasImages(e)) { e.preventDefault(); self.ta.classList.add('drag-over'); } });
-    this.ta.addEventListener('dragleave', function () { self.ta.classList.remove('drag-over'); });
-    this.ta.addEventListener('drop', function (e) { self.ta.classList.remove('drag-over'); if (!hasImages(e)) return; e.preventDefault(); self.addFiles(e.dataTransfer.files); });
     this.attachEl = h('div', { class: 'attach hidden' });
     // dictation: its own mic in the composer bar (voice.js); the live text grows the box
     this.micBtn = window.SWVoice ? h('button', { class: 'cb-mic' }) : null;
@@ -477,6 +477,7 @@
     this.stDot = h('i', { class: 'dot' });
     this.stText = h('span', { class: 'st-text' }, 'connecting…');
     this.stExtra = h('span', { class: 'st-extra' });
+    this.limitBtn = h('button', { class: 'chat-limits hidden' });
     // stuck? (Claude silent for a long time while working, or messages waiting in the queue)
     this.stuckEl = h('span', { class: 'stuck hidden' },
       h('button', { class: 'link', title: 'Stop what ' + this.who + ' is doing now — the conversation stays', onclick: function () { self.interrupt(); toast('Interrupt sent', 'ok'); } }, 'Interrupt'),
@@ -493,14 +494,15 @@
       if (self.agentsEl && Object.keys(self.agents || {}).length) self.renderAgents();
     }, 1000);
     this.agentsEl = h('div', { class: 'agents hidden' });
+    this.statusEl.append(this.limitBtn);
     this.kidsEl = h('div', { class: 'agents kids hidden' });   // chats this chat started (chat tree), live
     this.devsEl = h('div', { class: 'pc-devs hidden' });      // dev servers of this project on the user's computer
     this.watchBar = h('div', { class: 'watchbar hidden' });
     var composer = this.composerEl = h('div', { class: 'chat-composer' }, this.slashEl, this.devsEl, this.kidsEl, this.agentsEl, this.statusEl, this.watchBar, this.attachEl,
       h('div', { class: 'cbox' }, this.ta,
         h('div', { class: 'cbar' },
-          this.modeSel, this.modelSel, this.effortSel, this.optsBtn, this.enBtn,
-          h('label', { class: 'clip', title: 'Attach image' }, '+', h('input', { type: 'file', accept: 'image/*', multiple: true, class: 'hidden', onchange: function (e) { self.addFiles(e.target.files); e.target.value = ''; } })),
+          chatIcon('settings'), this.modeSel, chatIcon('box'), this.modelSel, chatIcon('star'), this.effortSel, this.optsBtn, this.enBtn,
+          h('label', { class: 'clip', title: 'Attach images or text files' }, chatIcon('attach', '+'), h('input', { type: 'file', multiple: true, class: 'hidden', onchange: function (e) { self.addFiles(Array.from(e.target.files)); e.target.value = ''; } })),
           h('span', { class: 'grow' }),
           h('button', { class: 'link cb-hist', title: 'Past conversations', onclick: function () { self.historyMenu(); } }, h('span', { class: 'lbl' }, 'history'), h('span', { class: 'ico' }, '⟲')),
           this.ctxEl = h('button', { class: 'link cb-ctx hidden', onclick: function (ev) { self.ctxMenu(ev.currentTarget); } }),
@@ -512,6 +514,9 @@
     document.addEventListener('sw-pc-net', function (ev) { self.paintLink(ev.detail); });
     this.topRight = h('div', { class: 'chat-tr' }, this.linkEl);   // top right, side by side: line badge, where chip
     this.body = h('div', { class: 'pbody chat-body' }, this.scroller, this.jumpBtn, this.topRight);
+    this.body.addEventListener('dragover', function (e) { if (canDrop(e)) { e.preventDefault(); self.body.classList.add('drop-active'); } });
+    this.body.addEventListener('dragleave', function (e) { if (!self.body.contains(e.relatedTarget)) self.body.classList.remove('drop-active'); });
+    this.body.addEventListener('drop', function (e) { self.dropFiles(e); });
     this.pane = h('div', { class: 'pane hidden-pane chat' }, this.body, composer);
     // a narrow chat (tablet split, laptop side pane) gets the phone's one chip instead of three selects
     if (window.ResizeObserver) new window.ResizeObserver(function () { self.fitBar(); }).observe(composer);
@@ -714,11 +719,18 @@
     var sc = this.scroller;
     var fromBottom = sc.scrollHeight - sc.scrollTop;
     var real = this.msgs, temp = h('div'), wasReplaying = this.replaying;
+    var current = { turnFiles: this.turnFiles, turnPatches: this.turnPatches, turnDiff: this.turnDiff,
+      diffCut: this.diffCut, activityRun: this.activityRun, cards: this.cards };
+    var tokens = this.ctxTok, capacity = this.ctxLimit;
+    this.turnFiles = Object.create(null); this.turnPatches = []; this.turnDiff = ''; this.diffCut = false;
+    this.cards = Object.create(null); this.activityRun = null;
     this.msgs = temp;
     this.replaying = true;
     try {
       entries.forEach(function (x) { try { self.onEvent(x); } catch (err) { self.reportError(err, x); } });
     } finally {
+      Object.assign(this, current);
+      this.setCtx(tokens, capacity);
       this.msgs = real;
       this.replaying = wasReplaying;
     }
@@ -776,6 +788,119 @@
   };
 
   // Setup is separate from the conversation. Keep the draft and attachments across a retry.
+  function chatIcon(name, fallback) {
+    return SW.actionIcon ? SW.actionIcon(name) : h('i', { class: 'action-icon' }, fallback || '');
+  }
+
+  P.welcomeScreen = function () {
+    var self = this, spec = this.info.spec;
+    var prompts = [['files', 'Explore project', 'Explain how this project is organized and where to start reading.'],
+      ['git', 'Review changes', 'Review the current changes for bugs and missing tests.'],
+      ['tasks', 'Plan a task', 'Help me plan the following task before editing files:\n']];
+    this.welcomeModel = h('span', { class: 'welcome-model' });
+    this.welcomeState = h('span', { class: 'welcome-state' }, 'Connecting…');
+    return h('div', { class: 'chat-welcome' },
+      chatIcon(SW.providerIcon ? SW.providerIcon(this.agent || 'claude') : 'chat'),
+      h('strong', null, this.who), h('div', { class: 'welcome-project', dir: 'auto' }, spec.project || 'Home'),
+      h('div', { class: 'welcome-meta' }, this.welcomeState, this.welcomeModel),
+      h('div', { class: 'starter-list' }, prompts.map(function (item) {
+        return h('button', { title: item[2], onclick: function () {
+          self.ta.value += (self.ta.value.trim() ? '\n\n' : '') + item[2];
+          self.autosize(); self.ta.focus(); self._updateActionBtn();
+        } }, chatIcon(item[0]), item[1]);
+      })));
+  };
+
+  P.updateWelcome = function () {
+    if (!this.welcome) return;
+    this.welcome.classList.toggle('hidden', !!(this.msgs.children.length || this.watching || this.info.spec.resume));
+    this.welcomeModel.textContent = this.modelName || this.model || '';
+    var ok = this.conn === 'online' && this.alive && (!this.codex || this.setupState === 'ready');
+    this.welcomeState.textContent = ok ? 'Connected' : this.conn === 'online' && !this.alive ? 'Offline' : 'Connecting…';
+    this.welcomeState.classList.toggle('connected', !!ok);
+  };
+
+  // Consecutive read/search/shell cards share a disclosure. Keep each original card and tool ID.
+  P.collectActivity = function (card) {
+    var name = card && card._name;
+    if (!/^(Read|Glob|Grep|Bash|WebFetch|WebSearch|List|LS)$/.test(name)) {
+      this.activityRun = null;
+      return;
+    }
+    var run = this.activityRun;
+    if (!run || run.owner !== this.msgs || !run.cards[0].parentNode) {
+      run = this.activityRun = { owner: this.msgs, cards: [], files: 0, commands: 0, searches: 0 };
+    }
+    run.cards.push(card);
+    if (name === 'Bash') run.commands++;
+    else if (/^(Read|List|LS)$/.test(name)) run.files++;
+    else run.searches++;
+    if (run.cards.length === 1) return;
+    if (!run.box) {
+      var first = run.cards[0];
+      run.label = h('summary');
+      run.box = h('details', { class: 'activity-run' }, run.label);
+      first.parentNode.insertBefore(run.box, first);
+      run.box.append(first);
+      first._run = run;
+      if (first.classList.contains('error')) run.box.open = true;
+    }
+    run.box.append(card);
+    card._run = run;
+    run.label.textContent = [[run.files, 'read'], [run.searches, 'search'], [run.commands, 'command']]
+      .filter(function (x) { return x[0]; }).map(function (x) { return x[0] + ' ' + x[1] + (x[0] > 1 ? x[1] === 'search' ? 'es' : 's' : ''); }).join(' · ');
+  };
+
+  function filePatch(path, oldText, newText) {
+    var before = String(oldText || '').replace(/\n$/, ''), after = String(newText || '').replace(/\n$/, '');
+    return '--- ' + path + '\n+++ ' + path + '\n' +
+      (before ? '-' + before.replace(/\n/g, '\n-') + '\n' : '') + (after ? '+' + after.replace(/\n/g, '\n+') + '\n' : '');
+  }
+
+  P.recordEdit = function (card, result, failed) {
+    if (!card._file || this.codex) return;
+    if (failed) {
+      if (!this.turnFiles[card._file] || --this.turnFiles[card._file] <= 0) delete this.turnFiles[card._file];
+      return;
+    }
+    var input = card._input, path = card._file, patch = (result || {}).structuredPatch;
+    var diff = '';
+    if (Array.isArray(patch) && patch.length) {
+      diff = '--- ' + path + '\n+++ ' + path + '\n' + patch.map(function (part) {
+        return '@@ -' + part.oldStart + ',' + part.oldLines + ' +' + part.newStart + ',' + part.newLines + ' @@\n' + (part.lines || []).join('\n');
+      }).join('\n');
+    } else if (card._name === 'Edit' || card._name === 'MultiEdit') {
+      diff = (input.edits || [input]).map(function (edit) { return filePatch(path, edit.old_string, edit.new_string); }).join('\n');
+    } else if (result && (result.type === 'create' || typeof result.originalFile === 'string')) {
+      diff = filePatch(path, result.originalFile, input.content);
+    }
+    if (diff) this.turnPatches.push(diff);
+  };
+
+  P.recordCodexChanges = function (changes) {
+    var self = this;
+    (changes || []).forEach(function (c) {
+      if (!c.path) return;
+      var kind = (c.kind || {}).type;
+      self.turnFiles[c.path] = 1;
+      if (c.diff) self.turnPatches.push(kind === 'add' ? filePatch(c.path, '', c.diff) :
+        kind === 'delete' ? filePatch(c.path, c.diff, '') : '--- ' + c.path + '\n+++ ' + c.path + '\n' + c.diff);
+    });
+  };
+
+  P.showLimits = function (limits) {
+    var self = this;
+    this.limits = Object.assign({}, this.limits || {}, limits);
+    var windows = [this.limits.primary, this.limits.secondary].filter(function (w) { return w && typeof w.usedPercent === 'number'; });
+    if (!windows.length) return;
+    this.limitBtn.classList.remove('hidden');
+    this.limitBtn.textContent = windows.map(function (w) {
+      return (w.windowDurationMins === 300 ? '5h ' : w.windowDurationMins === 10080 ? '7d ' : '') + w.usedPercent + '%';
+    }).join(' · ');
+    this.limitBtn.title = 'Codex usage · ' + windows.map(function (w) { return w.resetsAt ? 'Reset ' + new Date(w.resetsAt * 1000).toLocaleString() : ''; }).join(' · ');
+    this.limitBtn.onclick = function () { SW.openModal({ title: self.who + ' usage', body: SW.limitRows(self.limits), size: 'sm' }); };
+  };
+
   P.codexState = function (state, detail) {
     if (!this.codex) return;
     this.setupState = state;
@@ -825,6 +950,10 @@
   P.reset = function () {
     if (this.codex) this.codexState('checking');
     this.msgs.replaceChildren();
+    this.activityRun = null; this.turnFiles = Object.create(null); this.turnPatches = []; this.turnDiff = '';
+    this.limits = null; this.limitBtn.classList.add('hidden');
+    this.diffCut = false;
+    this.ctxLimit = 0; this.setCtx(0); this.updateWelcome();
     this.cards = {}; this.perms = {}; this.groups = {}; this.draft = null; this.stderr = [];
     this.lastUser = null;
     this.echoes = [];
@@ -999,6 +1128,7 @@
 
   P.add = function (el) {
     this.msgs.append(el);
+    if (this.welcome) this.welcome.classList.add('hidden');
     if (!this.replaying) this.scrollEnd();
     return el;
   };
@@ -1051,6 +1181,7 @@
   };
 
   P.renderStatus = function () {
+    this.updateWelcome();
     var conn = this.conn === 'online' ? null : this.conn === 'connecting' ? 'connecting…'
       : this.conn === 'gone' ? 'not running' : 'no connection — reconnecting…';
     // no connection: nothing can be sent, so the message box says so (the text you type is kept)
@@ -1149,6 +1280,7 @@
           if (e.permissionMode) this.setMode(e.permissionMode);
           if (Array.isArray(e.slash_commands) && !this.commands.length) this.commands = e.slash_commands.map(function (n) { return { name: n }; });
           if (e.model) this.modelName = e.model;
+          this.updateWelcome();
           if (this.codex && e.model) { this.model = e.model; this.setModelValue(e.model); }
         } else if (/^task_(started|progress|notification)$/.test(e.subtype || '')) {
           this.onTask(e);
@@ -1163,6 +1295,10 @@
           ? '✓ answered: ' + Object.keys(e.answers).map(function (k) { return e.answers[k]; }).join(' · ')
           : e.allow ? (e.always ? '✓ allowed (always)' : '✓ allowed') : '✗ denied' + (e.message ? ': ' + e.message : ''));
         break;
+      case '_context': if (e.used > 0) this.setCtx(e.used, e.limit); break;
+      case '_codex_limits': if (!this.replaying && (!e.at || Date.now() - e.at * 1000 < 60000)) this.showLimits(e.limits); break;
+      case '_file_changes': this.recordCodexChanges(e.changes); break;
+      case '_turn_diff': this.turnDiff = e.diff || ''; this.diffCut = e.truncated; break;
       case '_codex_setup': this.codexState(e.issue, e.text); break;
       case '_init':
         if (this.codex) this.codexState('ready');
@@ -1342,7 +1478,7 @@
     });
     if (e.parent_tool_use_id) { this.subagent(e.parent_tool_use_id, msg); return; }
     var ctx = ctxTokens(msg.usage);
-    if (ctx) this.setCtx(ctx);
+    if (ctx) this.setCtx(ctx, msg.usage.context_window || this.ctxLimit);
     // Claude's own "API Error: …" stand-in answer: the result line under it says it once, with a hint and Retry
     if (msg.model === '<synthetic>' && (msg.content || []).some(function (b) { return b.type === 'text' && /^API Error/.test(b.text || ''); })) {
       (msg.content || []).forEach(function (b) { var d = self.takeDraft(msg.id, b.type); if (d) d.remove(); });
@@ -1355,6 +1491,7 @@
       var put = function () { if (final) { if (draft && draft.parentNode) draft.replaceWith(final); else g.append(final); } else if (draft) draft.remove(); self.scrollEnd(); };
       if (draft && (draft._pending || draft._timer || draft._mdTimer)) draft._onDone = put;     // finish typing first
       else put();
+      self.collectActivity(final);
     });
     if (msg.model && !this.replaying) this.modelName = msg.model;
     this.scrollEnd();
@@ -1385,7 +1522,10 @@
     this.cards[b.id] = card;
     if (/^(Write|Edit|MultiEdit|NotebookEdit)$/.test(name) && b.input) {      // remembered for "N files changed" after the turn
       var fp = b.input.file_path || b.input.notebook_path;
-      if (typeof fp === 'string' && fp) (this.turnFiles = this.turnFiles || {})[fp] = 1;
+      if (!this.codex && typeof fp === 'string' && fp) {
+        card._file = fp; card._input = b.input;
+        this.turnFiles[fp] = (this.turnFiles[fp] || 0) + 1;
+      }
     }
     if ((name === 'Task' || name === 'Agent') && !this.replaying) {
       var inp = b.input || {};
@@ -1438,6 +1578,8 @@
         if (card._name === 'mcp__chats__start_chat' && !b.is_error) {
           if (self.replaying) self.showKids(); else self.openSpawned(resultText(b.content));   // replay: list only, no tabs again
         } else if (/^mcp__chats__/.test(card._name) && self.hasKids) self.refreshKids();
+        self.recordEdit(card, e.tool_use_result, b.is_error);
+        if (b.is_error && card._run) card._run.box.open = true;
         card.classList.remove('pending');
         card._status.className = b.is_error ? 'st err' : 'st ok';
         card._status.textContent = b.is_error ? '✗' : '✓';
@@ -1463,6 +1605,7 @@
       return;
     }
     if (texts.length || images) {
+      this.activityRun = null;
       this.turnText = false;
       this.turnSpeech = [];
       var echo = this.echoes && this.echoes[0];
@@ -1601,6 +1744,10 @@
         line.append(rb);
       }
     }
+    this.activityRun = null;
+    var modelUse = e.modelUsage && e.modelUsage[this.modelName];
+    if (!modelUse && e.modelUsage && Object.keys(e.modelUsage).length === 1) modelUse = Object.values(e.modelUsage)[0];
+    if (modelUse && modelUse.contextWindow && this.ctxTok) this.setCtx(this.ctxTok, modelUse.contextWindow);
     this.turnFilesLine();
     if (!Object.keys(this.perms).length) this.el.classList.remove('bell');      // nothing waits for you any more
     if (this.mark('done')) {
@@ -1671,14 +1818,24 @@
   // the files Claude wrote in this turn, with a link to review them in the Changes tab
   P.turnFilesLine = function () {
     var files = Object.keys(this.turnFiles || {});
-    this.turnFiles = {};
-    if (!files.length) return;
+    var diff = this.turnDiff || this.turnPatches.join('\n'), cut = this.diffCut;
+    this.turnFiles = Object.create(null); this.turnPatches = []; this.turnDiff = ''; this.diffCut = false;
+    if (!files.length && diff) files = Array.from(new Set(Array.from(diff.matchAll(/^diff --git a\/.*? b\/(.+)$/gm), function (m) { return m[1]; })));
+    if (!files.length && !diff) return;
+    var plus = 0, minus = 0;
+    diff.split('\n').forEach(function (l) {
+      if (l.startsWith('+') && !l.startsWith('+++ ')) plus++;
+      if (l.startsWith('-') && !l.startsWith('--- ')) minus++;
+    });
     var self = this, project = this.info.spec.project || '';
     var names = files.map(function (f) { return f.slice(f.lastIndexOf('/') + 1); });
     var shown = names.slice(0, 4).map(function (n) { return h('span', { class: 'tf-name' }, n); });
-    this.add(h('div', { class: 'turn-files' }, h('span', null, files.length === 1 ? '1 file changed:' : files.length + ' files changed:'),
+    this.add(h('div', { class: 'turn-files' }, h('span', null, !files.length ? 'Changes' : files.length === 1 ? '1 file changed:' : files.length + ' files changed:'),
       shown, names.length > 4 ? h('span', null, '+' + (names.length - 4)) : null,
-      project ? h('button', { onclick: function () { SW.openSession({ kind: 'changes', project: project, focus: files }); } }, 'Review changes') : null));
+      project ? h('button', { onclick: function () { SW.openSession({ kind: 'changes', project: project, focus: files }); } }, 'Review changes') : null,
+      diff ? h('button', { class: 'turn-diff', title: 'Changes reported for this response', onclick: function () {
+        SW.openModal({ title: cut ? 'Turn diff (truncated)' : 'Turn diff', size: 'wide', body: SW.diffEl(diff) });
+      } }, h('span', { class: 'plus' }, '+' + plus), h('span', { class: 'minus' }, ' −' + minus), cut ? ' · partial' : ' · Diff') : null));
   };
 
   // ------------------------------------------------------------ permissions
@@ -2214,11 +2371,33 @@
     this.ta.focus();
   };
 
-  function hasImages(e) {
-    var items = e.dataTransfer && e.dataTransfer.items;
-    if (!items) return false;
-    return Array.prototype.some.call(items, function (i) { return i.kind === 'file' && /^image\//.test(i.type); });
+  var FILE_REF = 'application/x-simab-file';
+  function canDrop(e) {
+    var dt = e.dataTransfer;
+    return dt && (Array.from(dt.types || []).some(function (t) { return t === FILE_REF || t === 'Files'; }) ||
+      Array.from(dt.items || []).some(function (i) { return i.kind === 'file'; }) || (dt.files || []).length);
   }
+
+  P.dropFiles = function (e) {
+    this.body.classList.remove('drop-active');
+    if (!canDrop(e)) return;
+    e.preventDefault(); e.stopPropagation();
+    var dt = e.dataTransfer, raw = dt.getData && dt.getData(FILE_REF);
+    if (raw) {
+      var ref;
+      try { ref = JSON.parse(raw); } catch (_) { return; }
+      if (!ref || typeof ref.path !== 'string' || ref.project !== (this.info.spec.project || '')) {
+        toast('Drop files from the same project', 'warn'); return;
+      }
+      var path = ref.path;
+      var at = typeof this.ta.selectionStart === 'number' ? this.ta.selectionStart : this.ta.value.length;
+      var tag = '@' + (/\s/.test(path) ? JSON.stringify(path) : path) + ' ';
+      this.ta.value = this.ta.value.slice(0, at) + (at && !/\s/.test(this.ta.value[at - 1]) ? ' ' : '') + tag + this.ta.value.slice(this.ta.selectionEnd || at);
+      this.ta.focus(); this.autosize(); this._updateActionBtn();
+      return;
+    }
+    this.addFiles(dt.files || []);
+  };
 
   P.pasteFiles = function (e) {
     var items = (e.clipboardData && e.clipboardData.files) || [];
@@ -2231,7 +2410,21 @@
   P.addFiles = function (files) {
     var self = this;
     Array.prototype.forEach.call(files, function (f) {
-      if (!/^image\/(png|jpeg|gif|webp)$/.test(f.type)) { toast('Images only (PNG, JPEG, GIF, WebP)', 'warn'); return; }
+      if (!/^image\/(png|jpeg|gif|webp)$/.test(f.type)) {
+        if (f.size > 256 * 1024) { toast('Text attachment limit is 256 KB per file', 'warn'); return; }
+        if (!/^text\//.test(f.type) && !/\.(md|txt|json|jsonl|csv|tsv|log|html?|css|scss|[cm]?[jt]sx?|py|go|rs|rb|sh|php|java|c|cpp|h|cs|xml|ya?ml|toml|sql|vue|svelte|ini|conf|diff|patch)$/i.test(f.name || '')) {
+          toast('Choose an image or text file, or drag a project path from Files', 'warn'); return;
+        }
+        var reader = new FileReader();
+        reader.onload = function () {
+          var text = String(reader.result);
+          if (/\x00/.test(text)) { toast('Binary files cannot be sent as text', 'warn'); return; }
+          self.attachments.push({ name: f.name, text: text }); self.renderAttach();
+        };
+        reader.onerror = function () { toast('Cannot read ' + f.name, 'err'); };
+        reader.readAsText(f);
+        return;
+      }
       if (f.size > 5 * 1024 * 1024) { toast('Image is larger than 5 MB', 'warn'); return; }
       var r = new FileReader();
       r.onload = function () {
@@ -2247,7 +2440,7 @@
     var self = this;
     this.attachEl.classList.toggle('hidden', !this.attachments.length);
     this.attachEl.replaceChildren.apply(this.attachEl, this.attachments.map(function (a, i) {
-      return h('div', { class: 'thumb' }, h('img', { src: a.url, alt: '', title: 'Click to view', onclick: function () { SW.viewImage(a.url); } }),
+      return h('div', { class: a.name ? 'thumb text-file' : 'thumb' }, a.name ? h('span', { title: a.name, dir: 'auto' }, a.name) : h('img', { src: a.url, alt: '', title: 'Click to view', onclick: function () { SW.viewImage(a.url); } }),
         h('button', { title: 'Remove', onclick: function () { self.attachments.splice(i, 1); self.renderAttach(); } }, '×'));
     }));
   };
@@ -2317,17 +2510,21 @@
       this.turnStart = Date.now();
       this.tokBase = 0; this.msgTok = 0; this.outTokens = 0;
     }
-    var content = this.attachments.map(function (a) { return { type: 'image', source: { type: 'base64', media_type: a.type, data: a.data } }; });
+    var content = this.attachments.map(function (a) {
+      if (a.name) return { type: 'text', text: 'Attached file ' + JSON.stringify(a.name) + '\n' + a.text };
+      return { type: 'image', source: { type: 'base64', media_type: a.type, data: a.data } }; });
     if (text) content.push({ type: 'text', text: text });
     if (fa) content.push({ type: 'text', text: EN_REPLY });   // hidden in the chat (stripReminders)
     if (!this.send({ t: 'send', content: content })) return;
     // show it right away; Claude echoes it back a few seconds later
     var el = h('div', { class: 'umsg pending' + (queued ? ' queued' : '') }, text ? h('div', { class: 'ubody', dir: 'auto' }, text) : null,
       fa ? h('div', { class: 'ufa', dir: 'auto', title: 'What you wrote' }, fa) : null,
-      thumbs(this.attachments.map(function (a) { return a.url; })),
+      this.attachments.filter(function (a) { return a.name; }).map(function (a) { return h('div', { class: 'file-sent', dir: 'auto' }, a.name); }),
+      thumbs(this.attachments.filter(function (a) { return a.url; }).map(function (a) { return a.url; })),
       queued ? h('div', { class: 'qlabel', title: this.who + ' reads it as soon as it can — usually right after the current step' }, 'queued') : null);
     this.add(el);
-    (this.echoes = this.echoes || []).push({ text: text, el: el });
+    (this.echoes = this.echoes || []).push({ text: content.filter(function (b) { return b.type === 'text' && b.text !== EN_REPLY; })
+      .map(function (b) { return b.text; }).join('\n\n').trim(), el: el });
     if (text) { this.history.push(text); this.histPos = -1; }
     this.ta.value = '';
     if (this.voice) this.voice.abort();      // sent (with the live text): dictation is done
@@ -2386,17 +2583,27 @@
   SW.ctxTokens = ctxTokens;
   SW.LEAN_RULES = LEAN_RULES;
 
-  P.setCtx = function (n) {
+  P.setCtx = function (n, limit) {
     this.ctxTok = n;
+    this.ctxLimit = n && Number(limit) > 0 ? Number(limit) : 0;
     if (!this.ctxEl) return;
     this.ctxEl.classList.toggle('hidden', !n);
     this.ctxEl.classList.toggle('long', n >= CTX_LONG);
-    this.ctxEl.textContent = n ? fmtTok(n) : '';
+    var percent = this.ctxLimit ? Math.min(100, Math.round(n * 100 / this.ctxLimit)) : null;
+    this.ctxEl.classList.toggle('measured', percent !== null);
+    this.ctxEl.style.setProperty('--fill', (percent || 0) + '%');
+    this.ctxEl.textContent = percent !== null ? percent + '%' : n ? fmtTok(n) : '';
+    if (percent !== null) {
+      this.ctxEl.title = fmtTok(n) + ' / ' + fmtTok(this.ctxLimit) + ' context tokens';
+      this.ctxEl.classList.toggle('long', percent >= 80);
+      return;
+    }
     this.ctxEl.title = n ? 'This conversation: ' + fmtTok(n) + ' tokens are sent with every message' +
       (n >= CTX_LONG ? ' — long: continue in a new chat to spend less' : '') : '';
   };
 
   P.ctxMenu = function (anchor) {
+    if (this.agent) { toast(this.ctxEl.title, 'ok'); return; }
     var self = this, r = anchor.getBoundingClientRect();
     SW.showMenu(r.left, r.top, [
       { label: 'Continue in a new chat (with a summary)', action: function () { self.handoff(); } },

@@ -643,9 +643,15 @@ class CodexBridge(Bridge):
             if not acct.get("account") and acct.get("requiresOpenaiAuth"):
                 self.setup_issue = "login"
                 raise RuntimeError("Run codex login in a terminal on this machine first.")
-            models = self.call("model/list", {}, 30).get("data", [])
+            page = self.call("model/list", {}, 30)
+            models = list(page.get("data") or [])
+            while page.get("nextCursor"):
+                page = self.call("model/list", {"cursor": page["nextCursor"]}, 30)
+                models.extend(page.get("data") or [])
+            models = [m for m in models if m.get("model") and not m.get("hidden")]
             self.models = [{"value": m["model"], "displayName": m.get("displayName") or m["model"]}
-                           for m in models if not m.get("hidden")]
+                           for m in models]
+            self.default_model = next((m["model"] for m in models if m.get("isDefault")), "")
             self.cwd = os.path.abspath(self.cwd)
             args = {"cwd": self.cwd, "approvalPolicy": "on-request", "sandbox": "read-only"}
             instructions = ("When you need the user to choose between options, use request_user_input "
@@ -659,13 +665,14 @@ class CodexBridge(Bridge):
                                  ". Follow applicable project rules, including referenced memory instructions. "
                                  "Prefer the applicable Codex AGENTS instructions if project files disagree.")
             args["developerInstructions"] = instructions
-            if self.want_model:
-                args["model"] = self.want_model
+            selected = self.available_model(self.want_model)
+            if selected:
+                args["model"] = selected
             if self.resume:
                 args["threadId"] = self.resume
             res = self.call("thread/resume" if self.resume else "thread/start", args, 90)
             thread = res["thread"]
-            self.sid, self.model = thread["id"], res["model"]
+            self.sid, self.model = thread["id"], self.available_model(res["model"]) or res["model"]
             self.loading = True
             for turn in thread.get("turns") or []:
                 for item in turn.get("items") or []:
@@ -684,8 +691,13 @@ class CodexBridge(Bridge):
         finally:
             self.ready.set()
 
+    def available_model(self, model):
+        if model and self.models and not any(m["value"] == model for m in self.models):
+            return self.default_model
+        return model
+
     def set_model(self, model):
-        self.model = model
+        self.model = self.available_model(model) or self.model
 
     def set_mode(self, mode):
         self.mode = mode

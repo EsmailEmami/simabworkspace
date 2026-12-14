@@ -2730,7 +2730,7 @@ class BashScript(unittest.TestCase):
         self.assertEqual(subprocess.run(["bash", "-n", str(script)]).returncode, 0)
         text = script.read_text()
         self.assertIn("gui)", text)
-        self.assertIn('VERSION="1.99.14"', text)
+        self.assertIn('VERSION="1.99.15"', text)
 
 
 if __name__ == "__main__":

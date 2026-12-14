@@ -79,6 +79,7 @@
 #    1.95.0  2026-12-12  Settings → Claude: shared login card with a live dot, which login your chats use, switch Auto/Mine/Shared
 #    1.94.0  2026-12-12  Shared Claude login in the installed app too: an admin saves the token, one sudo line puts it on the server for every user
 #    1.96.0  2026-12-12  Translate connections: chats in English, Claude's questions in Persian, select → Translate, voice via the provider
+#    1.99.15 2026-12-14  Select available Codex models and let admins check and update the server CLI
 #    1.99.14 2026-12-14  Admin-only shared Codex sign-in and status, starter messages for local projects
 #    1.99.13 2026-12-14  Fix Windows Codex launch and show chat safety notices and network approvals
 #    1.99.12 2026-12-14  Restore saved Codex chats only and warn before interrupting work on update
@@ -497,7 +498,7 @@
 
 set -u -o pipefail
 
-VERSION="1.99.14"
+VERSION="1.99.15"
 APP="simabworkspace"
 LABEL="simabworkspace=managed"
 

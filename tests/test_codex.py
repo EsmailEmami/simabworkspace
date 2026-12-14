@@ -25,6 +25,33 @@ class Codex(unittest.TestCase):
         self.b.send = Mock()
         self.store = sw.Store(Path(self.cwd) / "gui.json")
 
+    def test_codex_uses_account_models_on_start_resume_and_switch(self):
+        for resume, wanted, expected in [("", "gpt-6.3-astra", "gpt-6.2-sol"),
+                                         ("existing", "gone", "gpt-6.2-sol"),
+                                         ("", "other", "other")]:
+            b = bridge.CodexBridge(["codex", "app-server"], self.cwd, "Codex", resume, wanted)
+            b.send = Mock()
+            b.call = Mock(side_effect=[{}, {"account": {"type": "chatgpt"}},
+                {"data": [{"model": "gone", "hidden": True}, {"model": "gpt-6.2-sol", "isDefault": True}],
+                 "nextCursor": "more"}, {"data": [{"model": "other"}]},
+                {"thread": {"id": "test"}, "model": expected}])
+            b.setup()
+            self.assertFalse(b.ready_error)
+            method, args, _ = b.call.call_args.args
+            self.assertEqual(method, "thread/resume" if resume else "thread/start")
+            self.assertEqual(args["model"], expected)
+            self.assertEqual(b.model, expected)
+            b.set_model("gone")
+            self.assertEqual(b.model, "gpt-6.2-sol")
+
+    def test_codex_without_advertised_default_lets_cli_choose(self):
+        self.b.want_model = "unavailable"
+        self.b.call = Mock(side_effect=[{}, {"account": {"type": "chatgpt"}},
+            {"data": [{"model": "offered"}]}, {"thread": {"id": "test"}, "model": "offered"}])
+        self.b.setup()
+        self.assertNotIn("model", self.b.call.call_args.args[1])
+        self.assertEqual(self.b.model, "offered")
+
     def test_safety_notices(self):
         b = self.b
         b.sid, b.started, b.finished = "a", 0, threading.Event()

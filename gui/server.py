@@ -59,7 +59,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.99.14"
+VERSION = "1.99.15"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -16080,6 +16080,21 @@ class App:
             return None
         return sh.token
 
+    def codex_version(self, action, version=None):
+        conf = self.conf
+        if not conf.configured or not self.admin_usage(conf).get("admin"):
+            raise ApiError(403, "Server admin required")
+        if action not in ("version", "check", "update"):
+            raise ApiError(400, "Invalid Codex version action")
+        args = [action]
+        if action == "update":
+            if not isinstance(version, str) or not re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,6}){2}", version):
+                raise ApiError(400, "Check for updates first")
+            args.append(version)
+        return remote_python(conf, (HERE / "codex_update.py").read_text(encoding="utf-8"), args,
+                             multiplex=bool(self.store.settings.get("sshMultiplex")),
+                             timeout=330 if action == "update" else 35)
+
     def codex_shared_login(self, action):
         conf = self.conf
         if not conf.configured or not self.admin_usage(conf).get("admin"):
@@ -19358,6 +19373,9 @@ class Handler(BaseHTTPRequestHandler):
             return app.usage.summary()
         if route == ("GET", "admin-usage"):
             return app.admin_usage()
+        if route == ("POST", "codex-version"):
+            body = self._body()
+            return app.codex_version(body.get("action"), body.get("version"))
         if route == ("GET", "codex-shared-login"):
             return app.codex_shared_login("status")
         if route == ("POST", "codex-shared-login"):

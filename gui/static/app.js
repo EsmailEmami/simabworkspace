@@ -509,6 +509,8 @@
         matches++;
         var login = g.pane.querySelector('.codex-admin');
         if (login) login.refresh();
+        var versionBox = g.pane.querySelector('.codex-version');
+        if (versionBox) versionBox.refresh();
         var panel = g.pane.querySelector('.service-panel');
         if (panel && !panel.closest('.setting-card').classList.contains('hidden') &&
             (!panel.childNodes.length || !words.length)) panel.refresh(false);
@@ -5162,6 +5164,7 @@
             field('…when its context is at least (k tokens)', inp('autoCompactK', { type: 'number', min: 10, max: 1000, class: 'inp mono' }))),
           h('div', { class: 'row' }, field('Auto-compact while working at (k tokens, 0 = off)', inp('autoCompactWorkK', { type: 'number', min: 0, max: 1000, class: 'inp mono', title: 'As soon as an answer ends with this much context, the chat is compacted (cheap while cached)' }))))),
       Object.assign(page('Codex', 'codex', 'Assistants',
+        card('Server Codex CLI', 'box', codexVersionCard()),
         card('Shared server login', 'codex', codexAdminCard())), { access: claudeLogin.admin }),
       page('AI', 'codex', 'Assistants',
         card('New conversations', 'chat',
@@ -6520,6 +6523,41 @@
       adm.append(h('div', { class: 'sec' }, 'Everyone on the server'),
         h('button', { class: 'btn', onclick: function () { md.close(); adminUsageDialog(r); } }, 'Use per user…'));
     }).catch(function () {});
+  }
+
+  function codexVersionCard() {
+    var box = h('div', { class: 'codex-version' }), busy = false, installed = '';
+    function render(message, release) {
+      var row = h('div', { class: 'svc' }, h('b', { class: 'mono' }, installed ? 'v' + installed : 'Codex CLI'),
+        h('button', { class: 'btn sm', disabled: busy, onclick: function () { load('check'); } }, 'Check for updates'));
+      if (release) row.append(h('button', { class: 'btn primary', onclick: function () {
+        confirmDlg('Update Codex to v' + release + ' for all server users? Existing chats keep their current version.', 'Update Codex')
+          .then(function (ok) { if (ok) load('update', release); });
+      } }, 'Update to v' + release));
+      box.replaceChildren(row, h('div', { class: 'muted', role: 'status' }, message));
+    }
+    function load(action, wanted) {
+      if (busy) return;
+      busy = true;
+      render(action === 'update' ? 'Updating server Codex…' : action === 'check' ? 'Checking for updates…' : 'Reading installed version…');
+      api('POST', 'codex-version', { action: action, version: wanted }).then(function (r) {
+        if (r.failed || !r.version) throw new Error();
+        installed = r.version;
+        busy = false;
+        if (action === 'update') {
+          if (r.updated) delete aiChecks.server;
+          render(r.updated ? 'Updated. Open a new chat to use this version.' : 'Update failed. Check for updates again.');
+        } else if (action === 'check') {
+          render(r.available ? 'Latest stable version: v' + r.latest + (r.managed ? '' : ' · Server updater not configured') :
+            'Up to date · Latest stable version: v' + r.latest, r.available && r.managed ? r.latest : '');
+        } else render(r.managed ? 'Shared by all server users.' : 'Server updater not configured.');
+      }).catch(function () {
+        busy = false;
+        render(action === 'update' ? 'Could not confirm the update. Check again.' : 'Could not check the version. Try again.');
+      });
+    }
+    box.refresh = function () { if (!box.childNodes.length) load('version'); };
+    return box;
   }
 
   function codexAdminCard() {

@@ -178,6 +178,8 @@ global.fetch = (url, opts) => {
   else if (url.startsWith('/api/ai-status/')) res = { state: 'connected', limits: { secondary: { usedPercent: 13, windowDurationMins: 10080, resetsAt: 1800000000 } } };
   else if (url === '/api/usage') res = usage;
   else if (url === '/api/admin-usage') res = adminUsage;
+  else if (url === '/api/codex-version') res = body.action === 'update' ? { version: body.version, updated: true } :
+    { version: '0.169.0', managed: true, available: body.action === 'check', latest: '0.177.4' };
   else if (url === '/api/codex-shared-login') res = body ? { state: 'pending', code: 'ABCD-12345' } : { state: 'login' };
   else if (url === '/api/shared-login' && global.sharedLoginErr) return Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({ error: global.sharedLoginErr }) });
   else if (url === '/api/shared-login' && body && body.use) res = { on: true, by: '', admin: true, own: 'live', pref: body.use, using: body.use === 'own' ? 'own' : 'shared' };
@@ -3608,11 +3610,21 @@ const tests = {
       if (!admin) {
         assert.strictEqual(idx, -1);
         assert.strictEqual(q('.codex-admin', m).length, 0);
+        assert.strictEqual(q('.codex-version', m).length, 0);
         continue;
       }
       assert.strictEqual(idx, tabs.findIndex(b => b.textContent === 'Claude') + 1);
       tabs[idx].click();
       await settle();
+      const version = q('.codex-version', m)[0];
+      assert.match(version.textContent, /v0.169.0/);
+      q('button', version).find(b => b.textContent === 'Check for updates').click();
+      await settle();
+      q('button', version).find(b => b.textContent === 'Update to v0.177.4').click();
+      assert.ok(!calls.some(c => c.url === '/api/codex-version' && c.body.action === 'update'));
+      q('button').find(b => b.textContent === 'Update Codex').click();
+      await settle();
+      assert.match(version.textContent, /v0.177.4.*Updated/);
       const box = q('.codex-admin', m)[0];
       q('button', box).find(b => b.textContent === 'Sign in with ChatGPT').click();
       await settle();

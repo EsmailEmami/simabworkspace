@@ -47,6 +47,28 @@ function newTab() {
 const byClass = (el, c) => el.querySelectorAll('.' + c);
 
 const tests = {
+  async 'Trust only the live mounted Codex server project after confirmation'() {
+    const { tab } = newTab();
+    const old = global.SW.project, oldApi = global.apiImpl, confirm = global.SW.confirmDlg;
+    const calls = [];
+    try {
+      global.SW.project = () => ({ remote: '~/.simab-mnt/p' });
+      global.apiImpl = async (...a) => { calls.push(a); return { trusted: 1 }; };
+      tab.agent = 'codex-server';
+      const text = 'Policies disabled until the project is trusted. /home/test/.simab-mnt/p/.codex';
+      tab.notice('System warning', text, true);
+      tab.notice('System warning', text.replace('/p/', '/other/'));
+      tab.notice('System warning', text);
+      const buttons = tab.msgs.querySelectorAll('button').filter(b => b.textContent === 'Trust project');
+      assert.strictEqual(buttons.length, 1);
+      global.SW.confirmDlg = async () => false;
+      buttons[0].click(); await Promise.resolve();
+      assert.strictEqual(calls.length, 0);
+      global.SW.confirmDlg = async () => true;
+      buttons[0].click(); await Promise.resolve();
+      assert.deepStrictEqual(calls, [['POST', 'codex-trust', { project: 'p' }]]);
+    } finally { global.SW.project = old; global.apiImpl = oldApi; global.SW.confirmDlg = confirm; }
+  },
   'Safety cards preserve text and mark only live inactive chats'() {
     const { tab } = newTab();
     tab.inView = () => false;
@@ -1138,6 +1160,21 @@ const tests = {
     global.apiImpl = () => Promise.resolve({});
   },
 
+  'Codex plain Persian choices use the question card and send a new turn'() {
+    const { tab, feed, ws } = newTab();
+    ws.onopen();
+    tab.codex = true;
+    tab.ta.value = 'draft';
+    feed({ t: 'e', e: { type: 'result', result: 'کدام پوشه را تایید میکنی؟\n\n- همه\n- فقط چشمه\n- هیچکدام\n\nتوضیح' } });
+    const card = byClass(tab.msgs, 'q-card')[0];
+    byClass(card, 'q-opt')[1].click();
+    assert.deepStrictEqual(ws.sent.pop(), { t: 'send', content: [{ type: 'text', text: 'فقط چشمه' }] });
+    assert.strictEqual(tab.ta.value, 'draft');
+    const count = ws.sent.length;
+    byClass(card, 'q-opt')[0].click();
+    assert.strictEqual(ws.sent.length, count);
+    assert.strictEqual(tab.codexChoices('Changes:\n- A\n- B'), false);
+  },
   'Codex preserves answers for identical question texts'() {
     const { tab, feed, ws } = newTab();
     tab.codex = true;

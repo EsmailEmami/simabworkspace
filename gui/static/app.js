@@ -7121,13 +7121,14 @@
     var cur = S.active && S.active.info.spec.project ? project(S.active.info.spec.project) : project(L.lastProject || '');
     if (cur) {
       items.push({ header: cur.name });
-      if (hasRemote(cur)) items.push({ label: chatName(), action: function () { openSession({ kind: 'chat', project: cur.name }); } });
+      items.push({ label: 'New chat', action: function () { chatMenu(cur, anchor || (L.focused ? L.focused.bar : $('#layout'))); } });
       if (hasRemote(cur) || cur.localExists) items.push({ label: 'Files', action: function () { openFiles(cur); } });
       if (hasRemote(cur)) items.push({ label: 'Server terminal', action: function () { openSession({ kind: 'shell', where: 'server', project: cur.name }); } });
       if (cur.localExists) items.push({ label: 'Local terminal', action: function () { openSession({ kind: 'shell', where: 'local', project: cur.name }); } });
     }
     items.push({ label: 'Tasks', action: function () { openTasks(); } });
     items.push({ header: 'Home' });
+    if (!cur) items.push({ label: 'New chat', action: function () { chatMenu(null, anchor || (L.focused ? L.focused.bar : $('#layout'))); } });
     items.push({ label: 'Server terminal', disabled: !serverReady(), action: function () { openSession({ kind: 'shell', where: 'server' }); } });
     items.push({ label: 'Local terminal', action: function () { openSession({ kind: 'shell', where: 'local' }); } });
     items.push('-');

@@ -1286,8 +1286,28 @@
 
   P.notice = function (title, text, historical) {
     var danger = /violation|denied|blocked|error/i.test(title);
+    var body = text ? noticeBody(text) : null;
+    if (body && !historical && !this.replaying && this.agent === 'codex-server' &&
+        title === 'System warning' && /until the project is trusted/i.test(text)) {
+      var name = this.info.spec.project, project = name && SW.project(name);
+      if (project && project.remote === '~/.simab-mnt/' + name && text.includes('/.simab-mnt/' + name + '/.codex')) {
+        var trust = h('button', { class: 'btn sm', onclick: function () {
+          if (trust.disabled) return;
+          trust.disabled = true;
+          SW.confirmDlg('Trust ' + project.remote + ' for your server account? Codex can load project settings, run hooks and apply execution policies. Only continue if you trust this folder.', 'Trust project', true)
+            .then(function (ok) {
+              if (!ok) { trust.disabled = false; return; }
+              return api('POST', 'codex-trust', { project: name }).then(function () {
+                trust.textContent = 'Trusted · Restart chat';
+                toast('Project trusted. Restart the chat to load its settings.', 'ok');
+              });
+            }).catch(function (e) { trust.disabled = false; fail(e); });
+        } }, 'Trust project');
+        body.append(trust);
+      }
+    }
     this.add(h('div', { class: 'perm-card ai-notice' + (danger ? ' blocked' : ''), role: 'note' },
-      h('strong', null, title), text ? noticeBody(text) : null));
+      h('strong', null, title), body));
     if (!historical && this.mark('has-warning')) {
       var self = this;
       toast(title + ' — ' + this.info.title, 'warn', { onclick: function () { SW.activate(self); } });
@@ -1717,6 +1737,7 @@
       return;
     }
     if (texts.length || images) {
+      this.closePerm('codex-text', 'Closed');
       this.activityRun = null;
       this.turnText = false;
       this.turnSpeech = [];
@@ -1832,6 +1853,7 @@
       this.turnSpeech = [e.result];
     }
     this.turnText = false;
+    var lastReply = (this.turnSpeech || []).slice(-1)[0];
     var speech = (this.turnSpeech || []).join('\n\n');
     this.turnSpeech = [];
     if (speech.trim()) this.lastSpeech = speech;
@@ -1864,6 +1886,8 @@
     if (modelUse && modelUse.contextWindow && this.ctxTok) this.setCtx(this.ctxTok, modelUse.contextWindow);
     this.turnFilesLine();
     if (!Object.keys(this.perms).length) this.el.classList.remove('bell');      // nothing waits for you any more
+    if (this.codex && !err && !this.replaying && !this.watching && !(this.echoes || []).length &&
+        !Object.keys(this.perms).length && lastReply && this.codexChoices(lastReply)) return;
     if (this.mark('done')) {
       var self = this;
       toast((this.who || 'Claude') + ' finished in ' + this.info.title, err ? 'err' : 'ok', { onclick: function () { SW.activate(self); } });
@@ -1994,6 +2018,17 @@
   };
 
   P.answer = function (rid, allow, always, message, input, permissions) {
+    if (rid === 'codex-text') {
+      if (!this.perms[rid] || this.watching || this.busy) return;
+      if (allow) {
+        var text = Object.values(input.answers).join('\n');
+        if (!this.send({ t: 'send', content: [{ type: 'text', text: text }] })) return;
+        this.setBusy(true);
+        this.setPhase('work', 'sending…');
+      }
+      this.closePerm(rid, allow ? 'Answered' : 'Skipped');
+      return;
+    }
     var m = { t: 'perm', id: rid, allow: allow, always: always, message: message || '' };
     if (input) m.input = input;
     if (permissions) m.permissions = permissions;
@@ -2092,6 +2127,26 @@
     toast(text + ' — «' + this.info.title + '»', 'warn', { onclick: function () { SW.activate(self); } });
     SW.notify(text, this.info.title);
     if (SW.sound && kind) SW.sound(kind, this);
+  };
+
+  // A plain-text choice ends the turn. Its answer starts a new turn, never a permission reply.
+  P.codexChoices = function (text) {
+    if (text.includes('```')) return false;
+    var lines = text.split(/\r?\n/).map(function (l) { return l.trim(); }).filter(Boolean);
+    var questions = [];
+    for (var i = 0; i < lines.length; i++) {
+      if (!/[?؟][*_]*$/.test(lines[i])) continue;
+      var question = lines[i], options = [], match;
+      while (i + 1 < lines.length && (match = /^(?:[-*+•]|[0-9۰-۹٠-٩]+[.)])\s+(.+)$/.exec(lines[i + 1]))) {
+        options.push({ label: match[1] });
+        i++;
+      }
+      if (options.length >= 2) questions.push({ id: 'q' + questions.length, question: question, options: options });
+    }
+    if (!questions.length) return false;
+    this.questionCard('codex-text', { questions: questions });
+    this.alertUser(this.who + ' has a question', 'question');
+    return true;
   };
 
   // Claude asks the user (AskUserQuestion), like Claude Code itself: one question at a time,
@@ -2636,6 +2691,7 @@
     if (text) content.push({ type: 'text', text: text });
     if (fa) content.push({ type: 'text', text: EN_REPLY });   // hidden in the chat (stripReminders)
     if (!this.send({ t: 'send', content: content })) return;
+    this.closePerm('codex-text', 'Closed');
     // show it right away; Claude echoes it back a few seconds later
     var el = h('div', { class: 'umsg pending' + (queued ? ' queued' : '') }, text ? h('div', { class: 'ubody', dir: 'auto' }, text) : null,
       fa ? h('div', { class: 'ufa', dir: 'auto', title: 'What you wrote' }, fa) : null,

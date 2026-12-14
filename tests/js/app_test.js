@@ -3641,6 +3641,11 @@ const tests = {
     try {
       global.SW.S.pc = { on: true };
       Object.assign(p, { remote: '', local: '/work/cheshmeh', deviceOnly: true, localExists: true });
+      for (let i = 0; i < 2; i++) {
+        q('.newtab')[0].click();
+        q('button', q('.menu').pop()).find(b => b.textContent === 'New chat').click();
+        assert.strictEqual(q('button', q('.menu').pop()).filter(b => /^(Claude|Codex).*server/.test(b.textContent)).length, 2);
+      }
       byText('.act', 'Chat').click();
       const items = q('button', q('.menu').pop()).filter(b => /^(Claude|Codex).*server/.test(b.textContent));
       assert.strictEqual(items.length, 2);

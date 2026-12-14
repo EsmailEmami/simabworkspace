@@ -2637,3 +2637,29 @@ Codex thread/start assigns IDs before an empty thread has a rollout. gui/server.
 ## 264. Windows local Codex launch (v1.99.13)
 - gui/server.py codex_executable selects explicit .exe/.cmd/.bat names to avoid launching npm's POSIX script (WinError 193). Restrict VS Code fallback to win32 and host architecture. Shared by local chat and account status. Existing bridge handles batch files. No UI or SSH changes.
 - Tests: python3 -m unittest discover -s tests -p test_codex.py (simulated Windows lookup and batch arguments).
+
+## 265. Local project starter messages (v1.99.14)
+In gui/static/app.js allow projectMenu and the command palette to open starterDialog for local folders without a server connection. POST /api/starter/:project and chat.js prefillStarter already use project settings. No API or CSS changes. Regression coverage in tests/js/app_test.js, existing prefill coverage in tests/js/chat_test.js.
+
+## 266. Shared Codex sign-in for administrators (v1.99.14)
+Settings → Codex follows Claude on desktop and web. gui/static/app.js settingsTabs uses the existing shared-login admin result, codexAdminCard loads shared status and polls for device sign-in. Personal AI preferences stay separate. gui/server.py GET/POST /api/codex-shared-login checks admin_usage on the same SSH configuration for every action. CODEX_SHARED_PY needs Linux, /usr/local/bin/codex, timeout, and the restricted /var/lib/codex-login/shared mount with existing per-user links. Stage ChatGPT login privately, lock and atomically replace auth.json only on success. Never return credentials. UI/API authorization does not remove filesystem access from linked Linux accounts. Tests in tests/test_shared_login.py and tests/js/app_test.js.
+
+## 267. Codex model availability (v1.99.15)
+gui/acp_bridge.py CodexBridge checks all model/list pages before starting or resuming a thread. Preserve offered selections, fall back to the account default or omit the unavailable override. Guard later model changes too. Tests in tests/test_codex.py cover hidden, missing, paginated and supported models.
+
+## 268. Admin server Codex CLI updates (v1.99.15)
+gui/static/app.js codexVersionCard in Settings → Codex calls POST /api/codex-version (version, check, update). gui/server.py checks admin_usage on each request. gui/codex_update.py checks the stable npm release, pins the confirmed version, verifies SHA512, extracts only regular files, checks the binary, then switches the current symlink atomically with rollback. Linux x64 and arm64. Active sessions keep their binaries.
+Provision a dedicated non-login sw-codex-update user owning /opt/simab-codex, current → existing package root, /usr/local/bin/codex → /opt/simab-codex/current/bin/codex. Install a root-owned copy of gui/codex_update.py in /usr/local/lib/simabworkspace. Limit sudoers to the server admins running only /usr/bin/python3 -I /usr/local/lib/simabworkspace/codex_update.py install as sw-codex-update. Refresh the sudoers list for new admins. The helper also checks /etc/simab-admin.json. Tests in tests/test_codex_update.py and tests/js/app_test.js.
+
+## 269. Server chats on a device-only folder (v1.99.16)
+gui/static/app.js chatMenu offers an explicit Connect folder action for Claude and Codex Server. gui/server.py pc_add_local validates the existing folder and Computers connection, guards ownership and registers the existing laptop folder as a live Local only mount. No Mutagen or server checkout. Mounted Codex checks the mount before launch. gui/acp_bridge.py turns off the server shell for those chats, registers the onpc file tools and Run over MCP, and handles confirmation prompts. Run targets the owning device with the existing Computers permissions. The bridge source is compressed in SSH relay commands to stay below the argument limit. The laptop must reconnect to refresh onpc. See tests/test_onpc.py, tests/test_sftp.py, tests/test_codex.py and tests/js/app_test.js.
+
+## 270. Project trust from Codex server warnings (v1.99.17)
+gui/static/chat.js offers Trust project on a matching live warning for a Local only mount. POST /api/codex-trust in gui/server.py uses the project's SSH connection and only accepts a project name. gui/codex_trust.py runs as that user, checks the mount and Computers registry, preserves existing policy, backs up config and writes atomically. Requires Python 3.11+ on Linux. Tests in tests/test_codex_trust.py and tests/js/chat_test.js. Host setup is separate: the deployed Ubuntu AppArmor userns exception targets the resolved Codex executable, so recheck its profile when upgrading the CLI. Never trust a parent folder or a future mount automatically.
+
+## 271. Codex choice cards (v1.99.17)
+gui/acp_bridge.py asks for request_user_input on every choice. In gui/static/chat.js, codexChoices reuses questionCard for a question followed by at least two bullets or numbered choices in the last live Codex reply. Send the selection as a new message without touching drafts or attachments. Skip is local. Never send a permission response for a text choice. Cover Persian and duplicate clicks in tests/js/chat_test.js.
+
+## 272. UTF-8 chat transport and New chat in the tab menu (v1.99.17)
+gui/acp_bridge.py reads panel JSON from bytes to avoid locale decoding and writes UTF-8. Its json_line and gui/server.py ChatSession._write replace lone surrogates before sending JSON to Codex. tests/test_codex.py covers cp1252 input and invalid Unicode alongside Persian and emoji.
+gui/static/app.js newTabMenu opens the sidebar chatMenu on every New chat selection, including local folders and Home without a project. Preserve the existing Files and terminal actions. tests/js/app_test.js checks repeated selection.

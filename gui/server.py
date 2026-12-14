@@ -59,7 +59,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.99.16"
+VERSION = "1.99.17"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -4403,7 +4403,8 @@ class ChatSession:
         proc = proc or self.proc
         if not proc or proc.poll() is not None:
             return False
-        data = (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
+        line = json.dumps(obj, ensure_ascii=False) + "\n"
+        data = re.sub(r"[\ud800-\udfff]", "\ufffd", line).encode("utf-8")
         with self.wlock:
             try:
                 proc.stdin.write(data)
@@ -16121,6 +16122,18 @@ class App:
             return None
         return sh.token
 
+    def trust_codex_mount(self, name):
+        if not isinstance(name, str) or not valid_name(name):
+            raise ApiError(400, "Invalid project name")
+        project = self._project(name)
+        if project.get("remote") != "~/.simab-mnt/" + name:
+            raise ApiError(409, "Connect the Local only folder first.")
+        conf = self._project_conf(project)
+        if not conf.configured:
+            raise ApiError(409, "Connect to the server first.")
+        return remote_python(conf, (HERE / "codex_trust.py").read_text(encoding="utf-8"), [name],
+                             multiplex=bool(self.store.settings.get("sshMultiplex")), timeout=20)
+
     def codex_version(self, action, version=None):
         conf = self.conf
         if not conf.configured or not self.admin_usage(conf).get("admin"):
@@ -19431,6 +19444,8 @@ class Handler(BaseHTTPRequestHandler):
             return app.usage.summary()
         if route == ("GET", "admin-usage"):
             return app.admin_usage()
+        if route == ("POST", "codex-trust"):
+            return app.trust_codex_mount(self._body().get("project"))
         if route == ("POST", "codex-version"):
             body = self._body()
             return app.codex_version(body.get("action"), body.get("version"))

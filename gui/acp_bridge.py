@@ -11,6 +11,7 @@ panel shows the agent like Claude: live text, thinking, tool cards, permission q
 import json
 import os
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -22,9 +23,14 @@ ACP_VERSION = 1
 SIGN_IN = "-32000"
 
 
+def json_line(obj):
+    # JSON escapes can carry lone surrogates, which Codex cannot read as UTF-8.
+    return re.sub(r"[\ud800-\udfff]", "\ufffd", json.dumps(obj, ensure_ascii=False)) + "\n"
+
+
 def out(obj):
     """One event to the chat panel."""
-    data = json.dumps(obj, ensure_ascii=False) + "\n"
+    data = json_line(obj)
     with OUT_LOCK:
         sys.stdout.write(data)
         sys.stdout.flush()
@@ -128,7 +134,7 @@ class Bridge:
         threading.Thread(target=self._read_agent, daemon=True).start()
 
     def send(self, obj):
-        data = (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
+        data = json_line(obj).encode("utf-8")
         with self.wlock:
             try:
                 self.proc.stdin.write(data)
@@ -279,7 +285,7 @@ class Bridge:
     # the panel → the agent ----------------------------------------------------
     def panel_loop(self):
         threading.Thread(target=self._prompt_loop, daemon=True).start()
-        for line in sys.stdin:
+        for line in sys.stdin.buffer:
             try:
                 m = json.loads(line)
             except ValueError:
@@ -655,9 +661,10 @@ class CodexBridge(Bridge):
             self.default_model = next((m["model"] for m in models if m.get("isDefault")), "")
             self.cwd = os.path.abspath(self.cwd)
             args = {"cwd": self.cwd, "approvalPolicy": "on-request", "sandbox": "read-only"}
-            instructions = ("When you need the user to choose between options, use request_user_input "
-                            "if available instead of listing choices in chat. Group related questions, "
-                            "use distinct question texts in the user's language and wait for the answers.")
+            instructions = ("For every user choice, including confirmations, call request_user_input "
+                            "with selectable options. Never list choices in chat when the tool is available. "
+                            "Group related questions with distinct texts in the user's language and wait for answers. "
+                            "If the tool is unavailable, end with a question mark followed by a bullet list of choices.")
             self.rules = [name for name in ("AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "CLAUDE.local.md")
                           if os.path.isfile(os.path.join(self.cwd, name))]
             if self.rules:
@@ -1011,4 +1018,5 @@ def main(argv):
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
     sys.exit(main(sys.argv[1:]))

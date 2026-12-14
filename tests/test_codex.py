@@ -1,4 +1,5 @@
 """Codex v2 fixtures. Never invoke a real account or SSH server."""
+import io
 import os
 import sys
 import tempfile
@@ -51,6 +52,24 @@ class Codex(unittest.TestCase):
         self.b.setup()
         self.assertNotIn("model", self.b.call.call_args.args[1])
         self.assertEqual(self.b.model, "offered")
+
+    def test_panel_reads_utf8_even_with_windows_text_encoding(self):
+        raw = io.BytesIO(bridge.json_line({"text": "فارسی 😀"}).encode("utf-8"))
+        self.b.proc = Mock()
+        self.b.from_panel = Mock()
+        with io.TextIOWrapper(raw, encoding="cp1252", errors="surrogateescape") as stream, \
+                patch.object(sys, "stdin", stream), patch.object(threading, "Thread"), patch.object(bridge.time, "sleep"):
+            self.b.panel_loop()
+        self.b.from_panel.assert_called_once_with({"text": "فارسی 😀"})
+
+    def test_utf8_chat_writes(self):
+        for send in (bridge.Bridge.send, sw.ChatSession._write):
+            proc = Mock()
+            proc.poll.return_value = None
+            self.b.proc = proc
+            self.assertTrue(send(self.b, {"text": "فارسی 😀\udc81"}))
+            data = proc.stdin.write.call_args.args[0]
+            self.assertEqual(bridge.json.loads(data), {"text": "فارسی 😀�"})
 
     def test_mounted_tools_and_approval(self):
         opts = bridge.mounted_codex_options("abc")

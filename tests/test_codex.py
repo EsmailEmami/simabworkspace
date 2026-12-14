@@ -332,6 +332,19 @@ for line in sys.stdin:
         self.b.send.assert_called_once_with({"id": 12, "result": {"answers": {
             "first": {"answers": ["B"]}, "second": {"answers": ["custom"]}}}})
 
+    def test_edit_and_live_answer(self):
+        b = self.b
+        b.sid, b.turn, b.finished = "session", "active", threading.Event()
+        b.call = Mock(return_value={})
+        b.from_panel({"type": "user", "message": {"content": "later"}})
+        key = self.events[-1]["queueKey"]
+        b.from_panel({"type": "_edit_queued", "key": key, "text": "changed"})
+        b.from_panel({"type": "user", "answer": True, "message": {"content": "yes"}})
+        self.assertEqual(b.prompts.get_nowait(), key)
+        self.assertEqual(b.queued[key][0]["text"], "changed")
+        self.assertEqual(list(b.queued), [key])
+        self.assertEqual(b.call.call_args.args[1]["input"][0]["text"], "yes")
+
     def test_steer_only_selected_message_once(self):
         b = self.b
         b.sid, b.turn, b.finished = "session", "active", threading.Event()

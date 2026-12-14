@@ -2678,3 +2678,9 @@ gui/acp_bridge.py CodexBridge.history_turns loads full items in ascending pages 
 
 ## 277. Restore live Codex messages and resolve pending auto confirmations (v1.99.20)
 gui/server.py ChatSession requests offset -2 for resumed server Codex chats. CHAT_RELAY_PY sends display-only user and assistant messages from the last 8 MiB before following live output. Never replay old control requests. Existing pending questions still use unanswered(). ChatSession handles exact simab_pc Run, Edit and Write confirmations from older bridges in auto and when switching to auto. Keep computer-side checks intact. tests/test_chat_relay.py and tests/test_codex.py cover both paths.
+
+## 278. Codex live choices and editable message queue
+gui/static/chat.js recognizes question lists on completed assistant messages and avoids asking again on result. gui/server.py forwards answer and edit_queued to gui/acp_bridge.py. Try steering a live answer before FIFO pickup, retain rejected input for normal delivery. Edit text under the queue lock without moving the key. Keep pending bubbles above the composer (gui/static/app.css) until delivery. Cover live answers and queue actions in tests/js/chat_test.js and tests/test_codex.py.
+
+## 279. Show Codex MCP edit details
+In gui/static/chat.js onAssistant unwrap MCP arguments before file tracking and rendering, including replayed calls. Edit shows the path and before/after diff. Run shows the command. tests/js/chat_test.js covers object and JSON arguments.

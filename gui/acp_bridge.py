@@ -661,7 +661,7 @@ class CodexBridge(Bridge):
             self.default_model = next((m["model"] for m in models if m.get("isDefault")), "")
             self.cwd = os.path.abspath(self.cwd)
             args = {"cwd": self.cwd, "approvalPolicy": "on-request", "sandbox": "read-only"}
-            instructions = ("For every user choice, including confirmations, call request_user_input "
+            instructions = ("For every user choice, including confirmations, call request_user_input_async if available, otherwise request_user_input "
                             "with selectable options. Never list choices in chat when the tool is available. "
                             "Group related questions with distinct texts in the user's language and wait for answers. "
                             "If the tool is unavailable, end with a question mark followed by a bullet list of choices.")
@@ -787,6 +787,15 @@ class CodexBridge(Bridge):
             out({"type": "_codex_queue", "key": key, "state": state})
 
     def from_panel(self, m):
+        if m.get("type") == "_edit_queued":
+            key, text = m["key"], m["text"]
+            with self.queue_lock:
+                for block in reversed(self.queued.get(key, [])):
+                    if block.get("type") == "text" and not block["text"].startswith(("<system-reminder>", 'Attached file "')):
+                        block["text"] = text
+                        out({"type": "_codex_queue", "key": key, "state": "edited", "text": text})
+                        break
+            return
         if m.get("type") == "_drop_queued":
             key = m["key"]
             with self.queue_lock:
@@ -805,7 +814,9 @@ class CodexBridge(Bridge):
                 self.queued[key] = content
                 out({"type": "user", "message": {"role": "user", "content": content},
                      "session_id": self.sid, "isReplay": True, "queueKey": key})
-                self.prompts.put(key)
+            if m.get("answer") and self.turn:
+                self.steer(key)
+            self.prompts.put(key)
             return
         req = m.get("request") or {}
         if m.get("type") == "control_request" and req.get("subtype") == "apply_flag_settings":

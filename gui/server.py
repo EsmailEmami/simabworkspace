@@ -59,7 +59,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.99.20"
+VERSION = "1.99.21"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -4753,15 +4753,21 @@ class ChatSession:
                     self.log("prompt", self.spec.get("project"), summary, session=self.session_id,
                              images=imgs or None, agent=self.agent, model=self.model, dev=self.spec.get("dev"))
             if not self._write({"type": "user", "session_id": self.session_id or "",
-                                "message": {"role": "user", "content": content}, "parent_tool_use_id": None}):
+                                "message": {"role": "user", "content": content}, "parent_tool_use_id": None,
+                                **({"answer": True} if m.get("answer") and self.agent in ("codex", "codex-server") else {})}):
                 self.busy = False
                 self._log({"type": "_error", "text": "message not sent — Claude is not running"})
                 return
             self._ask_title(content)
-        elif t in ("steer", "drop_queued") and self.agent in ("codex", "codex-server"):
+        elif t in ("steer", "drop_queued", "edit_queued") and self.agent in ("codex", "codex-server"):
             key = m.get("key")
             if isinstance(key, str) and re.fullmatch(r"[a-f0-9]{32}", key):
-                self._write({"type": "_" + t, "key": key})
+                cmd = {"type": "_" + t, "key": key}
+                if t == "edit_queued":
+                    if not isinstance(m.get("text"), str) or not m["text"].strip():
+                        return
+                    cmd["text"] = m["text"]
+                self._write(cmd)
         elif t == "perm":
             self.answer_permission(m.get("id"), m.get("allow") is True, m.get("always") is True,
                                    m.get("message") if isinstance(m.get("message"), str) else "",

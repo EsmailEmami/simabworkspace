@@ -292,12 +292,12 @@
 
   // Local only projects: Grep / Glob / Read / Edit / Write run on the user's computer (MCP server "pc"
   // of onpc) — shown as Claude's own cards
-  function pcTool(n) { return String(n || '').replace(/^mcp__pc__(Grep|Glob|Read|Edit|Write)$/, '$1'); }
+  function pcTool(n) { return String(n || '').replace(/^mcp__(?:simab_)?pc__(Grep|Glob|Read|Edit|Write|Run)$/, '$1'); }
 
   function toolSummary(tab, name, input) {
     input = input || {};
     switch (name) {
-      case 'Bash': return h('code', { class: 'ic', dir: 'ltr' }, input.command || '');
+      case 'Run': case 'Bash': return h('code', { class: 'ic', dir: 'ltr' }, input.command || '');
       case 'Read': case 'Write': case 'Edit': case 'MultiEdit': case 'NotebookEdit':
         return h('code', { class: 'ic path', dir: 'ltr' }, relPath(tab, input.file_path || input.notebook_path || ''));
       case 'Grep': return h('span', null, h('code', { class: 'ic', dir: 'ltr' }, input.pattern || ''), input.path ? [' in ', h('code', { class: 'ic', dir: 'ltr' }, relPath(tab, input.path))] : null);
@@ -315,8 +315,10 @@
   function toolDetail(tab, name, input) {
     input = input || {};
     switch (name) {
-      case 'Bash': return [input.description ? h('div', { class: 'tool-desc', dir: 'auto' }, input.description) : null, preBox(input.command, 'cmd')];
-      case 'Edit': return diffView(input.old_string, input.new_string);
+      case 'Run': case 'Bash': return [input.description ? h('div', { class: 'tool-desc', dir: 'auto' }, input.description) : null, preBox(input.command, 'cmd')];
+      case 'Edit': return input.old_string == null && input.new_string == null
+        ? h('span', { class: 'muted' }, 'Change details unavailable')
+        : diffView(input.old_string, input.new_string);
       case 'MultiEdit': return (input.edits || []).map(function (e) { return diffView(e.old_string, e.new_string); });
       case 'Write': return diffView('', input.content);
       case 'TodoWrite': return todoList(input.todos);
@@ -505,7 +507,7 @@
     var upload = h('input', { type: 'file', multiple: true, class: 'hidden', onchange: function (e) {
       self.addFiles(Array.from(e.target.files)); e.target.value = '';
     } });
-    var composer = this.composerEl = h('div', { class: 'chat-composer' }, this.slashEl, this.devsEl, this.kidsEl, this.agentsEl, this.statusEl, this.watchBar, this.attachEl,
+    var composer = this.composerEl = h('div', { class: 'chat-composer' }, this.queueEl = h('div', { class: 'codex-queue' }), this.slashEl, this.devsEl, this.kidsEl, this.agentsEl, this.statusEl, this.watchBar, this.attachEl,
       h('div', { class: 'cbox' }, this.ta,
         h('div', { class: 'cbar' },
           upload, h('button', { class: 'clip', title: 'Attach images or text files', 'aria-label': 'Attach files',
@@ -975,6 +977,8 @@
     this.lastUser = null;
     this.echoes = [];
     this.steerRows = new Map();
+    this.queueEl.textContent = '';
+    this.liveChoices = false;
     this.histStart = 0;
     this.topEl = null;
     this.agents = {};
@@ -1592,6 +1596,15 @@
       this.refusalShown = true;
     }
     (msg.content || []).forEach(function (b) {
+      // Codex MCP calls, including replayed messages, wrap the tool fields in arguments.
+      if (b.type === 'tool_use' && b.input && b.input.arguments &&
+          /^(Edit|Write|Read|Grep|Glob|Run)$/.test(pcTool(b.name))) {
+        var args = b.input.arguments;
+        if (typeof args === 'string') {
+          try { args = JSON.parse(args); } catch (_) { args = null; }
+        }
+        if (args && typeof args === 'object' && !Array.isArray(args)) b.input = args;
+      }
       var f = b.type === 'tool_use' && b.input && (b.input.file_path || b.input.notebook_path);
       if (typeof f === 'string' && f[0] === '/') self.usedFiles[f] = 1;
     });
@@ -1612,6 +1625,9 @@
       else put();
       self.collectActivity(final);
     });
+    if (this.codex && !this.replaying && !this.watching && !Object.keys(this.perms).length) {
+      if (this.codexChoices((msg.content || []).filter(b => b.type === 'text').map(b => b.text).join('\n'))) this.liveChoices = true;
+    }
     if (msg.model && !this.replaying) this.modelName = msg.model;
     this.scrollEnd();
   };
@@ -1684,31 +1700,62 @@
     var self = this;
     var btn = h('button', { class: 'btn sm steer', title: 'Send into the current Codex turn instead of waiting',
       onclick: function () {
-        if (self.send({ t: 'steer', key: key })) { btn.disabled = drop.disabled = true; btn.textContent = 'Steering…'; }
+        if (self.send({ t: 'steer', key: key })) { edit.disabled = btn.disabled = drop.disabled = true; btn.textContent = 'Steering…'; }
       } }, '↪ Steer');
     var drop = h('button', { class: 'btn sm', title: 'Remove from queue', 'aria-label': 'Remove from queue',
       onclick: function () {
         if (self.send({ t: 'drop_queued', key: key })) btn.disabled = drop.disabled = true;
       } }, '×');
-    var row = h('div', { class: 'qlabel steer-row', dir: 'ltr' }, 'Queued', btn, drop);
+    var body = bubble.querySelector('.ubody');
+    var edit = h('button', { class: 'btn sm', onclick: function () {
+      var field = row.querySelector('textarea');
+      if (!field) {
+        field = h('textarea', { dir: 'auto', 'aria-label': 'Queued message' });
+        field.value = body.textContent;
+        row.append(field);
+        edit.textContent = 'Save';
+        btn.disabled = true;
+        field.focus();
+      } else if (field.value.trim() && self.send({ t: 'edit_queued', key: key, text: field.value })) {
+        edit.disabled = true;
+      }
+    } }, 'Edit');
+    var row = h('div', { class: 'qlabel steer-row', dir: 'ltr' }, 'Queued', btn, body && body.textContent ? edit : null, drop);
+    row.controls = { btn, edit, drop, body };
+    if (bubble.parentNode !== this.queueEl) this.queueEl.append(bubble);
     bubble.append(row);
     if (!this.steerRows) this.steerRows = new Map();
     this.steerRows.set(key, row);
+    return true;
   };
 
   P.queueState = function (e) {
     var row = this.steerRows && this.steerRows.get(e.key);
     if (!row) return;
+    if (e.state === 'edited') {
+      var c = row.controls;
+      c.body.textContent = e.text;
+      var field = row.querySelector('textarea');
+      if (field) field.remove();
+      c.edit.textContent = 'Edit';
+      c.edit.disabled = c.btn.disabled = false;
+      return;
+    }
     if (e.state === 'queued') {
       var btn = row.querySelector('button');
-      row.lastChild.disabled = btn.disabled = false;
+      row.controls.edit.disabled = row.controls.drop.disabled = btn.disabled = false;
       btn.textContent = '↪ Steer';
       if (!this.replaying) toast('Could not steer. Message is still queued.', 'warn');
       return;
     }
     this.steerRows.delete(e.key);
-    if (e.state === 'removed') row.parentNode.remove();
-    else if (e.state === 'started') row.remove();
+    var bubble = row.parentNode;
+    bubble.remove();
+    if (e.state === 'removed') return;
+    this.closePerm('codex-text', 'Closed');
+    this.add(bubble);
+    this.lastUser = bubble;
+    if (e.state === 'started') row.remove();
     else if (e.state === 'steered') row.textContent = '↪ Steered';
     else row.textContent = 'Delivery unconfirmed · Check the conversation before resending';
   };
@@ -1758,7 +1805,7 @@
       return;
     }
     if (texts.length || images) {
-      this.closePerm('codex-text', 'Closed');
+      if (!e.queueKey) this.closePerm('codex-text', 'Closed');
       this.activityRun = null;
       this.turnText = false;
       this.turnSpeech = [];
@@ -1775,7 +1822,7 @@
       var bubble = h('div', { class: 'umsg' }, h('div', { class: 'ubody', dir: 'auto' }, texts.join('\n\n')),
         said ? h('div', { class: 'ufa', dir: 'auto', title: 'What you wrote' }, said) : null,
         srcs.length ? thumbs(srcs) : images ? h('div', { class: 'uimg' }, images + (images === 1 ? ' image' : ' images')) : null);
-      this.steerButton(bubble, e.queueKey);
+      if (this.steerButton(bubble, e.queueKey)) return;
       this.add(bubble);
       this.lastUser = bubble;
       if (!this.replaying) { this.stick = true; this.scrollEnd(); }
@@ -1907,7 +1954,9 @@
     if (modelUse && modelUse.contextWindow && this.ctxTok) this.setCtx(this.ctxTok, modelUse.contextWindow);
     this.turnFilesLine();
     if (!Object.keys(this.perms).length) this.el.classList.remove('bell');      // nothing waits for you any more
-    if (this.codex && !err && !this.replaying && !this.watching && !(this.echoes || []).length &&
+    var liveChoices = this.liveChoices;
+    this.liveChoices = false;
+    if (!liveChoices && this.codex && !err && !this.replaying && !this.watching && !(this.echoes || []).length &&
         !Object.keys(this.perms).length && lastReply && this.codexChoices(lastReply)) return;
     if (this.mark('done')) {
       var self = this;
@@ -2040,10 +2089,12 @@
 
   P.answer = function (rid, allow, always, message, input, permissions) {
     if (rid === 'codex-text') {
-      if (!this.perms[rid] || this.watching || this.busy) return;
+      if (!this.perms[rid] || this.watching) return;
       if (allow) {
         var text = Object.values(input.answers).join('\n');
-        if (!this.send({ t: 'send', content: [{ type: 'text', text: text }] })) return;
+        var reply = { t: 'send', content: [{ type: 'text', text: text }] };
+        if (this.busy) reply.answer = true;
+        if (!this.send(reply)) return;
         this.setBusy(true);
         this.setPhase('work', 'sending…');
       }
@@ -2150,7 +2201,7 @@
     if (SW.sound && kind) SW.sound(kind, this);
   };
 
-  // A plain-text choice ends the turn. Its answer starts a new turn, never a permission reply.
+  // Plain choices can arrive mid-turn or in a final reply.
   P.codexChoices = function (text) {
     if (text.includes('```')) return false;
     var lines = text.split(/\r?\n/).map(function (l) { return l.trim(); }).filter(Boolean);
@@ -2712,14 +2763,15 @@
     if (text) content.push({ type: 'text', text: text });
     if (fa) content.push({ type: 'text', text: EN_REPLY });   // hidden in the chat (stripReminders)
     if (!this.send({ t: 'send', content: content })) return;
-    this.closePerm('codex-text', 'Closed');
+    if (!queued) this.closePerm('codex-text', 'Closed');
     // show it right away; Claude echoes it back a few seconds later
     var el = h('div', { class: 'umsg pending' + (queued ? ' queued' : '') }, text ? h('div', { class: 'ubody', dir: 'auto' }, text) : null,
       fa ? h('div', { class: 'ufa', dir: 'auto', title: 'What you wrote' }, fa) : null,
       this.attachments.filter(function (a) { return a.name; }).map(function (a) { return h('div', { class: 'file-sent', dir: 'auto' }, a.name); }),
       thumbs(this.attachments.filter(function (a) { return a.url; }).map(function (a) { return a.url; })),
       queued ? h('div', { class: 'qlabel', title: this.who + ' reads it as soon as it can — usually right after the current step' }, 'queued') : null);
-    this.add(el);
+    if (queued && this.codex) this.queueEl.append(el);
+    else this.add(el);
     (this.echoes = this.echoes || []).push({ text: content.filter(function (b) { return b.type === 'text' && b.text !== EN_REPLY; })
       .map(function (b) { return b.text; }).join('\n\n').trim(), el: el });
     if (text) { this.history.push(text); this.histPos = -1; }

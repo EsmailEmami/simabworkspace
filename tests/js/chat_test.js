@@ -717,6 +717,21 @@ const tests = {
     global.apiImpl = () => Promise.resolve({});
   },
 
+  'Codex MCP cards show the edited file, diff and command'() {
+    const { tab, feed } = newTab();
+    tab.codex = true;
+    const args = { file_path: '/home/esi/p/web/app.ts', old_string: 'oldValue', new_string: 'newValue' };
+    feed({ t: 'e', e: { type: 'assistant', message: { id: 'tools', content: [
+      { type: 'tool_use', id: 'edit', name: 'Edit', input: { path: '', arguments: args } },
+      { type: 'tool_use', id: 'run', name: 'Run', input: { command: null, arguments: { command: 'git status' } } },
+      { type: 'tool_use', id: 'json', name: 'mcp__simab_pc__Edit', input: { arguments: JSON.stringify(args) } }
+    ] } } });
+    for (const id of ['edit', 'json']) {
+      assert.match(tab.cards[id].querySelector('.tsum').textContent, /app\.ts/);
+      assert.match(tab.cards[id].querySelector('.tool-body').textContent, /oldValue.*newValue/s);
+    }
+    assert.strictEqual(tab.cards.run.querySelector('.tsum').textContent, 'git status');
+  },
   'after a turn: the files Claude changed, with Review changes'() {
     const { tab, feed } = newTab();
     feed({ t: 's', events: [], state: { alive: true, busy: false } });
@@ -1183,6 +1198,18 @@ const tests = {
     assert.strictEqual(ws.sent.length, count);
     assert.strictEqual(tab.codexChoices('Changes:\n- A\n- B'), false);
   },
+  'Codex live choices answer the active turn once'() {
+    const { tab, feed, ws } = newTab();
+    ws.onopen();
+    tab.codex = true;
+    tab.setBusy(true);
+    const text = 'کدام؟\n- اول\n- دوم';
+    feed({ t: 'e', e: { type: 'assistant', message: { id: 'live', content: [{ type: 'text', text }] } } });
+    byClass(tab.msgs, 'q-opt')[1].click();
+    assert.deepStrictEqual(ws.sent.pop(), { t: 'send', answer: true, content: [{ type: 'text', text: 'دوم' }] });
+    feed({ t: 'e', e: { type: 'result', result: text } });
+    assert.ok(!tab.perms['codex-text']);
+  },
   'Codex preserves answers for identical question texts'() {
     const { tab, feed, ws } = newTab();
     tab.codex = true;
@@ -1202,7 +1229,13 @@ const tests = {
     tab.applyInit({ projectRules: ['AGENTS.md'] });
     assert.deepStrictEqual(tab.projectRules, ['AGENTS.md']);
     feed({ t: 'e', e: { type: 'user', queueKey: 'key', message: { content: [{ type: 'text', text: 'later' }] } } });
-    const row = byClass(tab.msgs, 'steer-row')[0];
+    const row = byClass(tab.queueEl, 'steer-row')[0];
+    row.controls.edit.click();
+    row.querySelector('textarea').value = 'edited';
+    row.controls.edit.click();
+    assert.deepStrictEqual(ws.sent.pop(), { t: 'edit_queued', key: 'key', text: 'edited' });
+    feed({ t: 'e', e: { type: '_codex_queue', key: 'key', state: 'edited', text: 'edited' } });
+    assert.strictEqual(row.controls.body.textContent, 'edited');
     row.lastChild.click();
     assert.deepStrictEqual(ws.sent.pop(), { t: 'drop_queued', key: 'key' });
     feed({ t: 'e', e: { type: '_codex_queue', key: 'key', state: 'removed' } });
@@ -1217,7 +1250,8 @@ const tests = {
     tab.ta.value = 'change course';
     tab.submit();
     feed({ t: 'e', e: { type: 'user', isReplay: true, queueKey: 'key', message: { content: [{ type: 'text', text: 'change course' }] } } });
-    const button = byClass(tab.msgs, 'steer')[0];
+    assert.strictEqual(byClass(tab.msgs, 'umsg').length, 0);
+    const button = byClass(tab.queueEl, 'steer')[0];
     button.click();
     assert.deepStrictEqual(ws.sent.pop(), { t: 'steer', key: 'key' });
     assert.ok(button.disabled);

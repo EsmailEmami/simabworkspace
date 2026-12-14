@@ -811,7 +811,8 @@ class CodexBridge(Bridge):
                 policy = {"type": "workspaceWrite", "writableRoots": [self.cwd], "networkAccess": False} if self.mode in ("acceptEdits", "auto") else {"type": "readOnly"}
                 args = {"threadId": self.sid, "input": inputs, "model": self.model,
                         "effort": "xhigh" if self.effort == "max" else self.effort,
-                        "approvalPolicy": "never" if plan or self.mode == "auto" else "on-request",
+                        # Mounted tools request consent through simab_pc even in auto mode.
+                        "approvalPolicy": "never" if plan or (self.mode == "auto" and not getattr(self, "mounted", False)) else "on-request",
                         "sandboxPolicy": policy}
                 res = self.call("turn/start", args, timeout=90)
                 self.turn = res["turn"]["id"]
@@ -843,6 +844,11 @@ class CodexBridge(Bridge):
             if (not getattr(self, "mounted", False) or self.mode == "plan" or p.get("mode") != "form"
                     or not isinstance(schema, dict) or schema.get("properties") or not p.get("message")):
                 self.send({"id": m["id"], "result": {"action": "decline"}})
+                return
+            # Only the mounted helper's empty confirmation forms. Run still
+            # goes through the connected computer's own command rules.
+            if self.mode == "auto":
+                self.send({"id": m["id"], "result": {"action": "accept", "content": {}}})
                 return
             name, inp = "Local computer", {"description": p["message"]}
         elif method == "item/tool/requestUserInput":

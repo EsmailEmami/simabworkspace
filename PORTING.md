@@ -2669,3 +2669,6 @@ gui/static/chat.js notice confirms account-wide suppression on live Local only w
 
 ## 274. Codex sidebar usage (v1.99.18)
 Port the local and server meters in gui/static/index.html, app.css and app.js renderCodexUsage. Reuse account status and the usage dialog. tests/js/app_test.js covers zero usage and calls onclick directly because the DOM stub only dispatches registered listeners.
+
+## 275. Mounted Codex auto mode (v1.99.19)
+gui/acp_bridge.py CodexBridge uses on-request for mounted auto turns so Codex can request MCP consent. Accept only simab_pc confirmation forms without fields in auto. Keep plan read-only and retain laptop command checks. tests/test_codex.py covers turn policy and form handling.

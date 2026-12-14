@@ -90,6 +90,13 @@ class Codex(unittest.TestCase):
         self.b._agent_request(msg)
         self.assertEqual(self.b.send.call_args.args[0]["result"]["action"], "decline")
 
+        self.b.mode = "auto"
+        self.b._agent_request(msg)
+        self.assertEqual(self.b.send.call_args.args[0]["result"], {"action": "accept", "content": {}})
+        msg["params"]["requestedSchema"]["properties"]["secret"] = {"type": "string"}
+        self.b._agent_request(msg)
+        self.assertEqual(self.b.send.call_args.args[0]["result"]["action"], "decline")
+
     def test_safety_notices(self):
         b = self.b
         b.sid, b.started, b.finished = "a", 0, threading.Event()
@@ -370,6 +377,23 @@ for line in sys.stdin:
         self.assertEqual(sw.codex_prefs({"agent": "codex-server"}, pp), ("default", "low"))
         self.assertEqual(sw.codex_prefs({"agent": "codex"}, pp), ("plan", "xhigh"))
         self.assertEqual((pp["chatMode"], pp["chatEffort"]), ("auto", "high"))
+
+    def test_auto_mcp_policy(self):
+        b = self.b
+        b.ready.set()
+        b.finished = threading.Event()
+        b.call = Mock(return_value={"turn": {"id": "t1"}})
+        for mounted, policy in [(True, "on-request"), (False, "never")]:
+            b.mode, b.mounted = "auto", mounted
+            b.finished.set()
+            b.queued["first"] = [{"type": "text", "text": "hello"}]
+            b.call.side_effect = lambda *a, **kw: b.finished.set() or {"turn": {"id": "t1"}}
+            b.prompts.get = Mock(side_effect=["first", StopIteration])
+            with self.assertRaises(StopIteration):
+                b._prompt_loop()
+            args = b.call.call_args.args[1]
+            self.assertEqual(args["approvalPolicy"], policy)
+            self.assertEqual(args["sandboxPolicy"]["type"], "workspaceWrite")
 
     def test_plan_and_image(self):
         b = self.b

@@ -2672,3 +2672,9 @@ Port the local and server meters in gui/static/index.html, app.css and app.js re
 
 ## 275. Mounted Codex auto mode (v1.99.19)
 gui/acp_bridge.py CodexBridge uses on-request for mounted auto turns so Codex can request MCP consent. Accept only simab_pc confirmation forms without fields in auto. Keep plan read-only and retain laptop command checks. tests/test_codex.py covers turn policy and form handling.
+
+## 276. Codex history after resume
+gui/acp_bridge.py CodexBridge.history_turns loads full items in ascending pages when resume returns empty history or a cursor. Replace the inline tail to avoid duplicate messages. Fall back to thread/read on older servers without thread/turns/list. tests/test_codex.py covers both paths.
+
+## 277. Restore live Codex messages and resolve pending auto confirmations (v1.99.20)
+gui/server.py ChatSession requests offset -2 for resumed server Codex chats. CHAT_RELAY_PY sends display-only user and assistant messages from the last 8 MiB before following live output. Never replay old control requests. Existing pending questions still use unanswered(). ChatSession handles exact simab_pc Run, Edit and Write confirmations from older bridges in auto and when switching to auto. Keep computer-side checks intact. tests/test_chat_relay.py and tests/test_codex.py cover both paths.

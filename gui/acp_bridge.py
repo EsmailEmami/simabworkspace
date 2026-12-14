@@ -687,7 +687,7 @@ class CodexBridge(Bridge):
             thread = res["thread"]
             self.sid, self.model = thread["id"], self.available_model(res["model"]) or res["model"]
             self.loading = True
-            for turn in thread.get("turns") or []:
+            for turn in self.history_turns(res):
                 for item in turn.get("items") or []:
                     self.item(item, True)
                 if turn.get("error"):
@@ -703,6 +703,38 @@ class CodexBridge(Bridge):
                 self.ready_error += " Check that this thread belongs to the selected machine."
         finally:
             self.ready.set()
+
+    def history_turns(self, response):
+        thread = response["thread"]
+        inline = thread.get("turns") or []
+        if not self.resume or (any(t.get("items") for t in inline)
+                               and not response.get("turnsBackwardsCursor")
+                               and not response.get("itemsBackwardsCursor")
+                               and not any(t.get("itemsView") == "notLoaded" for t in inline)):
+            return inline
+        # Fetch from the beginning, replacing any inline tail to avoid duplicates.
+        params = {"threadId": self.sid, "sortDirection": "asc", "itemsView": "full", "limit": 30}
+        turns, seen = [], set()
+        try:
+            while True:
+                page = self.call("thread/turns/list", dict(params), 90)
+                turns.extend(page["data"])
+                cursor = page.get("nextCursor")
+                if not cursor:
+                    return turns or inline
+                if cursor in seen:
+                    raise RuntimeError("Repeated history cursor")
+                seen.add(cursor)
+                params["cursor"] = cursor
+        except (AgentError, RuntimeError, KeyError) as exc:
+            if isinstance(exc, AgentError) and exc.code == -32601:
+                try:
+                    result = self.call("thread/read", {"threadId": self.sid, "includeTurns": True}, 90)
+                    return result["thread"]["turns"] or inline
+                except (AgentError, RuntimeError, KeyError) as fallback:
+                    exc = fallback
+            self.notice("History unavailable", str(exc), historical=True)
+            return inline or turns
 
     def available_model(self, model):
         if model and self.models and not any(m["value"] == model for m in self.models):

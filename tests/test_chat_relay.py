@@ -91,7 +91,7 @@ class ChatRelay(unittest.TestCase):
         self.addCleanup(env.stop)
         self.calls = []
 
-    def make(self, key, restored=False, resume="", fake=None):
+    def make(self, key, restored=False, resume="", fake=None, agent=""):
         script = f"exec {shlex.quote(sys.executable)} -c {shlex.quote(fake or SLOW_CLAUDE)}"
 
         def make_argv(mode, model, resume, effort="", relay=None):
@@ -99,9 +99,27 @@ class ChatRelay(unittest.TestCase):
             return ["sh", "-c", sw.chat_relay_command(relay[0], relay[1], relay[2], script, relay[3] if len(relay) > 3 else "")]
         built = {"make_argv": make_argv, "cwd": str(self.home), "title": "Claude · p", "resume": resume, "mode": "default",
                  "model": "", "relay": key, "relay_restored": restored, "spec": {"kind": "chat", "project": "p", "where": "server"}}
+        built["agent"] = agent
         s = sw.ChatSession("c1", built)
         s.start()
         return s
+
+    def test_codex_reopen_live_history(self):
+        key = "1234123412341234"
+        fake = SLOW_CLAUDE.replace('        sess =', '        out({"type": "user", "message": m["message"], "session_id": SID})\n        sess =')
+        s = self.make(key, fake=fake, agent="codex-server")
+        self.addCleanup(s.kill, True)
+        self.assertTrue(wait_for(lambda: s.init is not None))
+        s.handle({"t": "send", "content": "hello"})
+        self.assertTrue(wait_for(lambda: "step1" in self.texts(s)))
+        s.shutdown()
+        restored = self.make(key, restored=True, resume=s.session_id, agent="codex-server")
+        self.addCleanup(restored.kill, True)
+        self.assertTrue(wait_for(lambda: "step2" in self.texts(restored)))
+        self.assertEqual(self.texts(restored), ["step1", "step2"])
+        users = [e["message"]["content"][0]["text"] for e in restored.events if e["type"] == "user"]
+        self.assertEqual(users, ["hello"])
+        self.assertFalse(restored.pending)
 
     def texts(self, s):
         return [b["text"] for e in s.events if e.get("type") == "assistant" for b in e["message"]["content"]]

@@ -35,7 +35,8 @@ class Codex(unittest.TestCase):
             b.call = Mock(side_effect=[{}, {"account": {"type": "chatgpt"}},
                 {"data": [{"model": "gone", "hidden": True}, {"model": "gpt-6.2-sol", "isDefault": True}],
                  "nextCursor": "more"}, {"data": [{"model": "other"}]},
-                {"thread": {"id": "test"}, "model": expected}])
+                {"thread": {"id": "test", "turns": [{"items": [{"type": "agentMessage", "text": "old"}]}]},
+                 "model": expected}])
             b.setup()
             self.assertFalse(b.ready_error)
             method, args, _ = b.call.call_args.args
@@ -248,6 +249,28 @@ for line in sys.stdin:
             self.assertEqual(bridge.main(["--name", "Codex", "--", "codex", "app-server"]), 127)
         self.assertEqual([(e["type"], e["issue"]) for e in self.events], [("_codex_setup", "install")])
 
+    def test_paginated_resume(self):
+        b = self.b
+        b.resume = "c1"
+        first = {"items": [{"type": "userMessage", "content": [{"type": "text", "text": "first"}]}]}
+        last = {"items": [{"type": "agentMessage", "text": "last"}]}
+        b.call = Mock(side_effect=[{}, {"account": {}}, {},
+            {"model": "m", "thread": {"id": "c1", "turns": [last]}, "turnsBackwardsCursor": "anchor"},
+            {"data": [first], "nextCursor": "page2"}, {"data": [last]}])
+        b.setup()
+        self.assertFalse(b.ready_error)
+        self.assertEqual([e["message"]["content"][0]["text"] for e in self.events], ["first", "last"])
+        self.assertEqual(b.call.call_args.args[:2], ("thread/turns/list", {
+            "threadId": "c1", "sortDirection": "asc", "itemsView": "full", "limit": 30, "cursor": "page2"}))
+
+    def test_empty_resume_legacy_reader(self):
+        b = self.b
+        b.resume = b.sid = "saved"
+        b.call = Mock(side_effect=[bridge.AgentError(-32601, "unknown method"),
+                                   {"thread": {"turns": [{"id": "old"}]}}])
+        self.assertEqual(b.history_turns({"thread": {"turns": []}}), [{"id": "old"}])
+        self.assertEqual(b.call.call_args.args[:2], ("thread/read", {"threadId": "saved", "includeTurns": True}))
+
     def test_resume_and_stream(self):
         b = self.b
         Path(self.cwd, "CLAUDE.md").write_text("Project rules")
@@ -377,6 +400,23 @@ for line in sys.stdin:
         self.assertEqual(sw.codex_prefs({"agent": "codex-server"}, pp), ("default", "low"))
         self.assertEqual(sw.codex_prefs({"agent": "codex"}, pp), ("plan", "xhigh"))
         self.assertEqual((pp["chatMode"], pp["chatEffort"]), ("auto", "high"))
+
+    def test_pending_pc_confirmation_on_auto(self):
+        tab = sw.ChatSession("test", {"agent": "codex-server", "title": "Codex", "spec": {"kind": "chat"}})
+        tab._write = Mock()
+        def ask(key, tool):
+            tab._handle_event({"type": "control_request", "request_id": key, "request": {
+                "subtype": "can_use_tool", "tool_name": "Local computer",
+                "input": {"description": f'Allow the simab_pc MCP server to run tool "{tool}"?'}}})
+        ask("one", "Run")
+        ask("other", "Unknown")
+        self.assertEqual(set(tab.pending), {"one", "other"})
+        tab.handle({"t": "mode", "mode": "auto"})
+        self.assertEqual(set(tab.pending), {"other"})
+        ask("two", "Write")
+        self.assertEqual(set(tab.pending), {"other"})
+        self.assertEqual(tab.events[-1]["type"], "_perm_done")
+        self.assertTrue(tab.events[-1]["allow"])
 
     def test_auto_mcp_policy(self):
         b = self.b

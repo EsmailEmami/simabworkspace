@@ -59,7 +59,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.99.19"
+VERSION = "1.99.20"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -2328,6 +2328,7 @@ if mode == "start" and os.environ.pop("SW_AUTH", "") == "1":
     except (ValueError, AttributeError):
         TOKEN = ""
 off = int(sys.argv[3])
+codex_history = off == -2
 reopened = off < 0                       # a tab of a restarted app: it has seen nothing of this Claude
 conv = sys.argv[5] if mode == "start" and len(sys.argv) > 5 else ""
 pid = pid_alive()
@@ -2425,6 +2426,29 @@ if state != "replay":
         open(os.path.join(P("clients"), str(os.getpid())), "w").close()
     except OSError:
         pass
+if state == "attached" and codex_history and off:
+    # Read a bounded snapshot. Leave an unfinished JSON line for the live reader.
+    with open(P("out.log"), "rb") as history:
+        start = max(0, off - 8 * 1024 * 1024)
+        history.seek(start)
+        data = history.read(off - start)
+    end = data.rfind(b"\n") + 1
+    if end:
+        off = start + end
+    elif not start:
+        off = 0
+    for line in data[:end].splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict) or event.get("type") not in ("user", "assistant"):
+            continue
+        if conv and event.get("session_id") not in (None, conv):
+            continue
+        msg = event.get("message")
+        if isinstance(msg, dict) and msg.get("content"):
+            say({"type": "_sw_relay", "state": "history", "event": {"type": event["type"], "message": msg}})
 say({"type": "_sw_relay", "state": state, "off": off, "key": key, "pid": os.getpid(),
      "status": claude_status(pid) if state == "attached" else ""})
 if state == "attached" and reopened:
@@ -4258,7 +4282,9 @@ class ChatSession:
         self.relay_key = built.get("relay") or ""
         if self.relay_key:
             self.spec["relay"] = self.relay_key
-        self.relay_off = -1 if built.get("relay_restored") else 0    # bytes of Claude's output read so far
+        self.relay_off = -1 if built.get("relay_restored") else 0
+        if self.agent == "codex-server" and self.session_id:
+            self.relay_off = -2  # include saved messages if the existing relay is still running
         self._hb, self._rx_at = False, time.time()       # relay heartbeat seen / last byte from it
         self.relay_on = False         # this connection goes through the relay
         self.linking = False          # connecting to the relay; not known yet whether Claude still works
@@ -4423,6 +4449,11 @@ class ChatSession:
         if st == "hb":                            # the relay sends these: a silent link is a dead one
             self._hb = True
             return
+        if st == "history":
+            entry = ev.get("event") or {}
+            if self.agent == "codex-server" and entry.get("type") in ("user", "assistant"):
+                self._log(entry)  # display only, never process historical requests
+            return
         if st == "pending":                       # an unanswered question from before the app was reopened
             if isinstance(ev.get("event"), dict):
                 self._handle_event(ev["event"])
@@ -4538,6 +4569,15 @@ class ChatSession:
             except Exception as e:  # noqa: BLE001 - a notification must never break the chat
                 log_line(f"notify: {e}")
 
+    def _auto_pc_request(self, req):
+        # Older live Codex bridges can still forward these after an update.
+        return (self.agent == "codex-server" and self.mode == "auto"
+                and req.get("tool_name") == "Local computer"
+                and (req.get("input") or {}).get("description") in (
+                    'Allow the simab_pc MCP server to run tool "Run"?',
+                    'Allow the simab_pc MCP server to run tool "Edit"?',
+                    'Allow the simab_pc MCP server to run tool "Write"?'))
+
     def _handle_event(self, ev: dict):
         t = ev.get("type")
         # Codex allocates an ID on thread/start but has no saved rollout until a turn.
@@ -4604,6 +4644,9 @@ class ChatSession:
                 with self.lock:
                     fresh = ev.get("request_id") not in self.pending
                     self.pending[ev.get("request_id")] = ev
+                if self._auto_pc_request(req):
+                    self.answer_permission(ev.get("request_id"), True, False, "")
+                    return
                 auto = pc_edit_verdict(req.get("tool_name"), self.mode)
                 if auto is not None:            # Local only Edit / Write on the computer: as Claude's own would be
                     self.answer_permission(ev.get("request_id"), auto, False,
@@ -4732,6 +4775,12 @@ class ChatSession:
                 self.remember(self.spec.get("project"), mode=self.mode)
             self._request({"subtype": "set_permission_mode", "mode": self.mode})
             self._log({"type": "_mode", "mode": self.mode})
+            if self.mode == "auto" and self.agent == "codex-server":
+                with self.lock:
+                    waiting = list(self.pending.items())
+                for rid, event in waiting:
+                    if self._auto_pc_request(event.get("request") or {}):
+                        self.answer_permission(rid, True, False, "")
         elif t == "model" and isinstance(m.get("model"), str) and (AGENT_MODEL_RE if self.agent else re.compile(r"[A-Za-z0-9.\[\]_-]{0,60}")).fullmatch(m["model"]):
             self.model = m["model"] if self.agent else chat_model(m["model"])
             if getattr(self, "remember", None):

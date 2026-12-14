@@ -59,7 +59,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.99.22"
+VERSION = "1.99.23"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -5376,7 +5376,7 @@ def build_chat(spec: dict, conf: ServerConf, store: Store, projects: list, prefe
                     bridge = "-c " + shlex.quote('import base64,zlib;exec(zlib.decompress(base64.b64decode("' + payload + '")))')
                 opts = ["--name", "Codex", "--cwd", ".", "--mode", mode_, "--model", model_, "--resume", resume_,
                         "--effort", chat_effort(effort_), "--", "codex", "app-server"]
-                mounted = rpath.startswith("~/.simab-mnt/") or (project or {}).get("localOnly")
+                mounted = "/.simab-mnt/" in rpath or (project or {}).get("localOnly")
                 if mounted:
                     opts[:0] = ["--mount", "yes"]
                     if relay and RELAY_KEY_RE.fullmatch(relay[1]):

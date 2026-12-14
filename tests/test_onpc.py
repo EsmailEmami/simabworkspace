@@ -1073,6 +1073,13 @@ class LocalOnlyApp(unittest.TestCase):
                 if provider == "codex-server":
                     self.assertIn("mountpoint -q", cmd)
                     self.assertIn("--mount yes", cmd)
+                    absolute = dict(p, remote="/home/test/.simab-mnt/mine")
+                    absolute.pop("localOnly", None)
+                    resumed = sw.build_chat(dict(spec, resume="12345678-1234-4234-8234-123456789abc"),
+                                            self.app.conf, self.store, [absolute])
+                    argv = resumed["make_argv"]("default", "", "", relay=("start", resumed["relay"], 0))
+                    self.assertIn("--mount yes", argv[-1])
+                    self.assertIn("mountpoint -q", argv[-1])
                 else:
                     self.assertIn("onpc", cmd)
 

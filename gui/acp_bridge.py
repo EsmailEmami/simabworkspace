@@ -673,7 +673,9 @@ class CodexBridge(Bridge):
                                  ". Follow applicable project rules, including referenced memory instructions. "
                                  "Prefer the applicable Codex AGENTS instructions if project files disagree.")
             if getattr(self, "mounted", False):
-                instructions += (" This project is a live mount of the user's computer. Use simab_pc Read, Grep, Glob, "
+                instructions += (" This project is Local only. The server mount can be read-only while PC tools can edit. "
+                                 "Check access through simab_pc, never infer PC permissions from mount flags or old chat history. "
+                                 "Use simab_pc Read, Grep, Glob, "
                                  "Edit and Write for project files. Use simab_pc Run for every command including "
                                  "git, builds and tests. If the computer disconnects stop and tell the user. "
                                  "Never substitute a server checkout or run project commands on the server.")

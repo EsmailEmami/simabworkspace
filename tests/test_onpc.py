@@ -1041,6 +1041,41 @@ class LocalOnlyApp(unittest.TestCase):
         self.envp.stop()
         self.tmp.cleanup()
 
+    def test_connect_existing_folder_without_sync(self):
+        self.app._shared["mine"] = (time.time(), [])
+        pc = self.app.pc
+        self.store.db.put("pc", dict(pc.cfg(), on=True))
+        self.store.add_manual({"name": "mine", "local": self.folder}, device_only=True)
+        request = {"name": "mine", "local": self.folder, "connectExisting": True}
+        with mock.patch.object(sw, "remote_python") as remote, mock.patch.object(pc, "mount", return_value={"mine": "ok"}):
+            with self.assertRaises(sw.ApiError):
+                self.app.pc_add_local(request)
+            pc.state = "connected"
+            with self.assertRaises(sw.ApiError):
+                self.app.pc_add_local(dict(request, local=self.tmp.name))
+            remote.assert_not_called()
+            remote.return_value = {"error": "busy"}
+            with self.assertRaises(sw.ApiError):
+                self.app.pc_add_local(request)
+            self.assertTrue(self.store.manual()[0]["deviceOnly"])
+            remote.return_value = {}
+            linked = self.app.pc_add_local(request)
+            self.assertEqual(linked["mount"], "ok")
+            p = pc.local_projects()[0]
+            self.assertEqual((p["local"], p["remote"], p["sync"]), (self.folder, "~/.simab-mnt/mine", None))
+            pc.home = "/home/test"
+            self.assertEqual(pc.map_path("/home/test/.simab-mnt/mine")[1], self.folder)
+            for provider in ("claude", "codex-server"):
+                spec = {"project": "mine", "agent": provider}
+                chat = sw.build_chat(spec, self.app.conf, self.store, [p])
+                self.assertEqual(chat["rpath"], "~/.simab-mnt/mine")
+                cmd = chat["make_argv"]("default", "", "", relay=("start", chat["relay"], 0))[-1]
+                if provider == "codex-server":
+                    self.assertIn("mountpoint -q", cmd)
+                    self.assertIn("--mount yes", cmd)
+                else:
+                    self.assertIn("onpc", cmd)
+
     def test_detach_manual_without_a_mount(self):
         self.app._shared["mine"] = (time.time(), [])
         paths = {"local": self.folder, "remote": "/srv/mine"}

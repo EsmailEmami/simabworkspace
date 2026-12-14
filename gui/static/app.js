@@ -3091,6 +3091,7 @@
   // the Chat button: which AI the new chat talks to — Claude on the server, or one on the user's computer
   function chatMenu(p, anchor) {
     var r = !p || hasRemote(p);
+    var link = !S.web && p && p.deviceOnly && p.localExists && serverReady();
     var items = [{ header: 'New chat' + (p ? ' · ' + p.name : ' (no project)') }];
     var preferred = claudeDefault() ? 'claude' : S.web ? 'codex-server' : S.settings.chatProvider;
     var providers = ['claude', 'codex-server'];
@@ -3098,11 +3099,26 @@
     if (providers.includes(preferred)) providers.unshift(providers.splice(providers.indexOf(preferred), 1)[0]);
     providers.forEach(function (id) {
       items.push({ label: id === 'claude' ? 'Claude' : 'Codex', k: id === 'codex' ? '⌂ this computer' : 'server',
-        disabled: id !== 'codex' && !r, action: function () {
+        disabled: id !== 'codex' && !r && !link, action: function () {
           var spec = { kind: 'chat', project: p ? p.name : undefined };
           if (id === 'claude') spec.provider = 'claude';
           else spec.agent = id;
-          openSession(spec);
+          if (id === 'codex' || !link) return openSession(spec);
+          if (!S.pc || !S.pc.on) {
+            toast('Connect this computer to use server chats.', 'warn');
+            if (window.SWComputers) SWComputers.open();
+            return;
+          }
+          confirmDlg('Let server chats access ' + p.local + ' while this computer is connected? Files stay on this computer. No sync or copy.', 'Connect folder')
+            .then(function (yes) {
+              if (!yes) return;
+              return api('POST', 'pc/local', { name: p.name, local: p.local, connectExisting: true }).then(function (d) {
+                return refreshProjects().then(function () {
+                  if (d.mount !== 'ok') return toast(d.mount || 'Folder not connected. Reconnect this computer.', 'warn');
+                  return openSession(spec);
+                });
+              });
+            }).catch(fail);
         } });
     });
     agentItems(p, '').forEach(function (it) {

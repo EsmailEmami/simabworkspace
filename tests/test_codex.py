@@ -52,6 +52,25 @@ class Codex(unittest.TestCase):
         self.assertNotIn("model", self.b.call.call_args.args[1])
         self.assertEqual(self.b.model, "offered")
 
+    def test_mounted_tools_and_approval(self):
+        opts = bridge.mounted_codex_options("abc")
+        self.assertIn("features.shell_tool=false", opts)
+        self.assertIn("features.unified_exec=false", opts)
+        self.assertIn("--mcp-serve", opts[-1])
+        self.assertIn("--codex", opts[-1])
+        self.b.mounted = True
+        self.b.sid = "a"
+        msg = {"id": 5, "method": "mcpServer/elicitation/request",
+               "params": {"threadId": "a", "serverName": "simab_pc", "message": "Run tests?", "mode": "form",
+                          "requestedSchema": {"type": "object", "properties": {}}}}
+        self.b._agent_request(msg)
+        self.b.send.assert_not_called()
+        self.b.answer_ask(self.events[-1]["request_id"], {"behavior": "allow"})
+        self.assertEqual(self.b.send.call_args.args[0]["result"]["action"], "accept")
+        self.b.mode = "plan"
+        self.b._agent_request(msg)
+        self.assertEqual(self.b.send.call_args.args[0]["result"]["action"], "decline")
+
     def test_safety_notices(self):
         b = self.b
         b.sid, b.started, b.finished = "a", 0, threading.Event()

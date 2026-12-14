@@ -59,7 +59,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.99.15"
+VERSION = "1.99.16"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -5304,14 +5304,28 @@ def build_chat(spec: dict, conf: ServerConf, store: Store, projects: list, prefe
             script = ""
             if not relay or relay[0] == "start":
                 src = (HERE / "acp_bridge.py").read_text(encoding="utf-8")
-                bridge = '"$HOME/' + HELPERS_DIR + "/" + helper_name("codex", src) + '"' if inst else "-c " + shlex.quote(src)
+                if inst:
+                    bridge = '"$HOME/' + HELPERS_DIR + "/" + helper_name("codex", src) + '"'
+                else:
+                    # Several layers of shell quoting inside the relay can exceed Linux's per-argument limit.
+                    import zlib
+                    payload = base64.b64encode(zlib.compress(src.encode())).decode("ascii")
+                    bridge = "-c " + shlex.quote('import base64,zlib;exec(zlib.decompress(base64.b64decode("' + payload + '")))')
                 opts = ["--name", "Codex", "--cwd", ".", "--mode", mode_, "--model", model_, "--resume", resume_,
                         "--effort", chat_effort(effort_), "--", "codex", "app-server"]
+                mounted = rpath.startswith("~/.simab-mnt/") or (project or {}).get("localOnly")
+                if mounted:
+                    opts[:0] = ["--mount", "yes"]
+                    if relay and RELAY_KEY_RE.fullmatch(relay[1]):
+                        opts[:0] = ["--chat", relay[1]]
                 inner = ('unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY; '
                          'for d in "$HOME/.local/bin" "$HOME/.npm-global/bin" "$HOME"/.nvm/versions/node/*/bin '
                          '"$HOME"/.vscode-server/extensions/openai.chatgpt-*/bin/*; do '
                          'if ! command -v codex >/dev/null && [ -x "$d/codex" ]; then export PATH="$d:$PATH"; fi; done; '
                          'exec python3 -I ' + bridge + ' ' + " ".join(map(shlex.quote, opts)))
+                if mounted:
+                    inner = ('mountpoint -q . && test -x "$HOME/.local/bin/onpc" || '
+                             '{ echo "Local folder unavailable. Connect this computer." >&2; exit 98; }; ' + inner)
                 script = f'cd {remote_path_expr(rpath)} || exit 97; exec "${{SHELL:-/bin/bash}}" -lc ' + shlex.quote("exec sh -c " + shlex.quote(inner))
             auth = False
         else:
@@ -9249,13 +9263,18 @@ MCP_TOOLS = [
 MCP_RO = {"Grep", "Glob", "Read"}
 
 
-def mcp_serve():
+def mcp_serve(codex=False):
     """MCP server (stdio, JSON lines) Claude starts for a Local only project: its file tools run on the
     user's computer instead of crawling the sshfs mount one file at a time. Tool calls run side by
     side (Claude often sends 5 Reads at once: one round trip, not five)."""
     import threading
     lock = threading.Lock()
     mux = Mux()
+    tools = list(MCP_TOOLS)
+    if codex:
+        tools.append({"name": "Run", "description": "Run a shell command in this project on the connected computer.",
+                      "inputSchema": {"type": "object", "properties": {"command": {"type": "string"}},
+                                      "required": ["command"]}})
 
     def reply(out):
         with lock:
@@ -9264,7 +9283,24 @@ def mcp_serve():
 
     def call(mid, prm):
         name, args = prm.get("name"), prm.get("arguments") or {}
-        if name not in ("Grep", "Glob", "Read", "Edit", "Write") or not isinstance(args, dict):
+        if codex and name == "Run" and isinstance(args, dict):
+            import subprocess, tempfile
+            cmd = args.get("command")
+            cwd = os.path.realpath(os.getcwd())
+            owner = load("pins.json", {}).get(cwd)
+            j, err = {}, "Local project not connected"
+            if (isinstance(cmd, str) and cmd.strip() and len(cmd) <= 20000 and
+                    owner and project_on(cwd)[0] == "local" and os.path.ismount(cwd)):
+                try:
+                    with tempfile.TemporaryFile() as output:
+                        r = subprocess.run([sys.executable, os.path.abspath(sys.argv[0]), "--on", owner, cmd],
+                                           stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, timeout=600)
+                        output.seek(0)
+                        text = output.read(100000).decode("utf-8", "replace")
+                    j, err = {"text": text}, ("Exit %d\n%s" % (r.returncode, text)) if r.returncode else ""
+                except (ValueError, OSError, subprocess.TimeoutExpired) as e:
+                    err = str(e)[:300]
+        elif name not in ("Grep", "Glob", "Read", "Edit", "Write") or not isinstance(args, dict):
             j, err = {}, "no such tool"
         else:
             j, err = mux.call(name.lower(), args)
@@ -9287,7 +9323,7 @@ def mcp_serve():
             res = {"protocolVersion": prm.get("protocolVersion") or "2024-11-05", "capabilities": {"tools": {}},
                    "serverInfo": {"name": "pc", "version": "1"}}
         elif meth == "tools/list":
-            res = {"tools": [dict(t, annotations={"readOnlyHint": t["name"] in MCP_RO}) for t in MCP_TOOLS]}
+            res = {"tools": [dict(t, annotations={"readOnlyHint": t["name"] in MCP_RO}) for t in tools]}
         elif meth == "tools/call":
             t = threading.Thread(target=call, args=(m["id"], prm), daemon=True)
             t.start()
@@ -9397,7 +9433,7 @@ def main(a):
                                          **({"env": env} if env else {}))}}))
         return 0
     if a[:1] == ["--mcp-serve"]:
-        return mcp_serve()
+        return mcp_serve(a[1:] == ["--codex"])
     if a[:1] == ["--git"] and len(a) == 4:         # --git PROG ARGV-JSON REPO: git on the computer, its output as git's
         try:
             argv = json.loads(a[2])
@@ -9537,6 +9573,11 @@ elif op == "remove":
     print("{}")
 elif op == "builds":
     r = os.path.realpath(os.path.expanduser(sys.argv[2]))
+    if sys.argv[5:] == ["connect-existing"]:
+        owner = load("pins.json", {}).get(r)
+        if (owner and owner != sys.argv[4]) or (os.path.ismount(r) and not owner):
+            print(json.dumps({"error": "This folder is already linked to another computer."}))
+            sys.exit(0)
     os.makedirs(D, exist_ok=True)
     os.chmod(D, 0o700)
     m = load("projects.json", {})
@@ -16669,15 +16710,32 @@ class App:
         if not os.path.isdir(local):
             raise ApiError(400, f"no such folder on this computer: {local}")
         name = clean_str(b.get("name"), 64, "name") or os.path.basename(local.rstrip("/\\"))
-        if any(p["name"] == name for p in self.projects(max_age=0)):
+        existing = next((p for p in self.projects(max_age=0) if p["name"] == name), None)
+        linking = b.get("connectExisting") is True
+        if linking:
+            if not (existing and existing.get("deviceOnly") and existing.get("local") == local
+                    and not existing.get("remote") and valid_name(name)):
+                raise ApiError(409, "Local folder changed. Refresh projects and try again.")
+            if self.pc.state != "connected":
+                raise ApiError(409, "Connect this computer first in Settings → Computers.")
+        elif existing:
             raise ApiError(409, f"there is already a project named {name}")
         remote = "~/.simab-mnt/" + name
-        item = self.store.add_manual({"name": name, "local": local, "remote": remote})
+        if not valid_name(name):
+            raise ApiError(400, "Invalid project name")
+        result = remote_python(self.conf, PC_ADMIN_PY, ["builds", remote, "local", c["id"]] +
+                               (["connect-existing"] if linking else []))
+        if (result or {}).get("error"):
+            raise ApiError(409, result["error"])
         with self.store.lock:
+            if linking and not any(m.get("deviceOnly") and m.get("name") == name and m.get("local") == local
+                                   for m in self.store.data["manual"]):
+                raise ApiError(409, "Local folder changed. Refresh projects and try again.")
+            item = self.store.add_manual({"name": name, "local": local, "remote": remote})
             self.store.data["projects"].setdefault(name, {})["localOnly"] = c["id"]
             self.store.save()
+        self.pc.real.pop(name, None)
         self.invalidate()
-        remote_python(self.conf, PC_ADMIN_PY, ["builds", remote, "local", c["id"]])
         self._pc_cache = None
         mounts = self.pc.mount([name]) if self.pc.state == "connected" else {}
         return {"project": item, "mount": mounts.get(name, "")}

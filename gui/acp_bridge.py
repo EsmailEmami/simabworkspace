@@ -615,7 +615,8 @@ def parse(argv):
     opts, cmd = argv[:i], argv[i + 1:]
     if not cmd:
         raise SystemExit("acp_bridge: no agent command")
-    o = {"cwd": "", "resume": "", "model": "", "mode": "default", "name": cmd[0], "probe": False, "effort": "medium"}
+    o = {"cwd": "", "resume": "", "model": "", "mode": "default", "name": cmd[0], "probe": False,
+         "effort": "medium", "mount": "", "chat": ""}
     k = 0
     while k < len(opts):
         a = opts[k]
@@ -664,6 +665,11 @@ class CodexBridge(Bridge):
                 instructions += (" Before working, review the project rules in " + ", ".join(effective) +
                                  ". Follow applicable project rules, including referenced memory instructions. "
                                  "Prefer the applicable Codex AGENTS instructions if project files disagree.")
+            if getattr(self, "mounted", False):
+                instructions += (" This project is a live mount of the user's computer. Use simab_pc Read, Grep, Glob, "
+                                 "Edit and Write for project files. Use simab_pc Run for every command including "
+                                 "git, builds and tests. If the computer disconnects stop and tell the user. "
+                                 "Never substitute a server checkout or run project commands on the server.")
             args["developerInstructions"] = instructions
             selected = self.available_model(self.want_model)
             if selected:
@@ -825,6 +831,13 @@ class CodexBridge(Bridge):
             name, inp = "Permissions", {"permissions": p.get("permissions") or {}, "reason": p.get("reason") or ""}
         elif method == "item/fileChange/requestApproval":
             name, inp = "Edit", {"file_path": p.get("grantRoot") or self.cwd, "description": p.get("reason") or ""}
+        elif method == "mcpServer/elicitation/request" and p.get("serverName") == "simab_pc":
+            schema = p.get("requestedSchema") or {}
+            if (not getattr(self, "mounted", False) or self.mode == "plan" or p.get("mode") != "form"
+                    or not isinstance(schema, dict) or schema.get("properties") or not p.get("message")):
+                self.send({"id": m["id"], "result": {"action": "decline"}})
+                return
+            name, inp = "Local computer", {"description": p["message"]}
         elif method == "item/tool/requestUserInput":
             if any(q.get("isSecret") for q in p["questions"]):
                 self.send({"id": m["id"], "result": {"answers": {}}})
@@ -833,7 +846,7 @@ class CodexBridge(Bridge):
         else:
             return super()._agent_request(m)
         rid = "codex-" + uuid.uuid4().hex
-        self.asks[rid] = (m["id"], inp.get("questions"), inp.get("permissions"))
+        self.asks[rid] = (m["id"], inp.get("questions"), inp.get("permissions"), method)
         out({"type": "control_request", "request_id": rid, "request": {"subtype": "can_use_tool",
              "tool_name": name, "input": inp, "tool_use_id": p.get("itemId") or rid,
              "decision_reason": p.get("reason") if name == "Edit" else None}})
@@ -842,10 +855,12 @@ class CodexBridge(Bridge):
         pending = self.asks.pop(rid, None)
         if not pending:
             return
-        jid, questions, permissions = pending
+        jid, questions, permissions, method = pending
         allow = (resp or {}).get("behavior") == "allow"
         result = {"decision": "accept" if allow else "decline"}
-        if permissions is not None:
+        if method == "mcpServer/elicitation/request":
+            result = {"action": "accept", "content": {}} if allow else {"action": "decline"}
+        elif permissions is not None:
             result = {"permissions": permissions if allow else {}, "scope": "turn"}
         elif questions:
             data = (resp.get("updatedInput") or {}) if allow else {}
@@ -959,12 +974,25 @@ class CodexBridge(Bridge):
             self.finished.set()
 
 
+def mounted_codex_options(chat):
+    # Keep the native server shell out of mounted projects. The laptop applies
+    # its existing Computers permissions to commands routed through onpc.
+    helper = os.path.expanduser("~/.local/bin/onpc")
+    config = ('mcp_servers.simab_pc={command=' + json.dumps(sys.executable) +
+              ',args=[' + json.dumps(helper, ensure_ascii=False) + ',"--mcp-serve","--codex"],cwd=' +
+              json.dumps(os.getcwd(), ensure_ascii=False) + ',env={SIMAB_CHAT=' + json.dumps(chat) +
+              '},tool_timeout_sec=630,required=true}')
+    return ["-c", "features.shell_tool=false", "-c", "features.unified_exec=false", "-c", config]
+
+
 def main(argv):
     o, cmd = parse(argv)
     cls = CodexBridge if cmd[1:] == ["app-server"] and o["name"] == "Codex" else Bridge
     if cls is CodexBridge and not o["probe"]:
-        cmd = [cmd[0], "-c", "features.default_mode_request_user_input=true", *cmd[1:]]
+        extra = mounted_codex_options(o["chat"]) if o["mount"] == "yes" else []
+        cmd = [cmd[0], "-c", "features.default_mode_request_user_input=true", *extra, *cmd[1:]]
     b = cls(cmd, o["cwd"], o["name"], o["resume"], o["model"], o["mode"])
+    b.mounted = o["mount"] == "yes"
     b.effort = o["effort"]
     if o["probe"]:
         return probe(b)

@@ -3635,6 +3635,32 @@ const tests = {
     localStorage.setItem('sw-set-tab', '');
   },
 
+  async 'Local folder chat connects through Computers only on explicit server selection'() {
+    const p = global.SW.project('cheshmeh'), before = { ...p }, pc = global.SW.S.pc;
+    const start = calls.length;
+    try {
+      global.SW.S.pc = { on: true };
+      Object.assign(p, { remote: '', local: '/work/cheshmeh', deviceOnly: true, localExists: true });
+      byText('.act', 'Chat').click();
+      const items = q('button', q('.menu').pop()).filter(b => /^(Claude|Codex).*server/.test(b.textContent));
+      assert.strictEqual(items.length, 2);
+      assert.ok(items.every(b => !b.disabled));
+      items.find(b => /^Codex/.test(b.textContent)).click();
+      assert.ok(!calls.slice(start).some(c => c.url === '/api/pc/local'));
+      q('button').find(b => b.textContent === 'Connect folder').click();
+      for (let i = 0; i < 6; i++) await settle();
+      const posts = calls.slice(start).filter(c => c.method === 'POST');
+      assert.deepStrictEqual(posts.find(c => c.url === '/api/pc/local').body,
+        { name: 'cheshmeh', local: '/work/cheshmeh', connectExisting: true });
+      assert.ok(posts.some(c => c.url === '/api/sessions' && c.body.agent === 'codex-server'));
+      assert.ok(!posts.some(c => c.url.startsWith('/api/sync')));
+    } finally {
+      global.SW.S.pc = pc;
+      delete p.deviceOnly;
+      Object.assign(p, before);
+    }
+  },
+
 };
 
 (async () => {

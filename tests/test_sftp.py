@@ -186,6 +186,29 @@ class OnpcMcp(unittest.TestCase):
         return subprocess.run([sys.executable, self.f, *a], cwd=self.proj, input=stdin, capture_output=True,
                               timeout=20, env=dict(os.environ, HOME=self.home))
 
+    def test_codex_command_targets_only_the_owner(self):
+        ns = {"__name__": "onpc_test"}
+        exec(sw.ONPC_PY, ns)
+        ns["load"] = lambda *a: {os.path.realpath(os.getcwd()): "abc123"}
+        ns["project_on"] = lambda cwd: ("local", cwd)
+        request = {"id": 1, "method": "tools/call", "params": {"name": "Run", "arguments": {"command": "git status"}}}
+        with mock.patch.object(sys, "stdin", io.StringIO(json.dumps(request))), mock.patch.object(sys, "stdout", io.StringIO()) as out, \
+                mock.patch.object(os.path, "ismount", return_value=True), mock.patch.object(subprocess, "run") as run:
+            run.return_value.returncode = 0
+            ns["mcp_serve"](True)
+            self.assertEqual(run.call_args.args[0][-3:], ["--on", "abc123", "git status"])
+            self.assertFalse(json.loads(out.getvalue())["result"]["isError"])
+
+    def test_codex_tools_fail_closed_when_not_mounted(self):
+        msgs = [{"id": 1, "method": "tools/list"},
+                {"id": 2, "method": "tools/call", "params": {"name": "Run", "arguments": {"command": "echo hi"}}}]
+        data = "\n".join(map(json.dumps, msgs)).encode()
+        out = self.onpc("--mcp-serve", "--codex", stdin=data)
+        tools, result = [json.loads(x)["result"] for x in out.stdout.splitlines()]
+        self.assertIn("Run", [t["name"] for t in tools["tools"]])
+        self.assertTrue(result["isError"])
+        self.assertIn("not connected", result["content"][0]["text"])
+
     def test_mcp_config(self):
         cfg = json.loads(self.onpc("--mcp").stdout)
         self.assertEqual(cfg["mcpServers"]["pc"]["args"][-1], "--mcp-serve")

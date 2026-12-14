@@ -3143,6 +3143,37 @@
 
 
   // remove a project: from the list only, or also delete its folder on the server and/or this computer
+  function workspaceDevices() {
+    var body = h('div'), md = openModal({ title: 'Workspace computers', body: body });
+    function load(action, key) {
+      api('POST', 'workspace-devices', { action: action, key: key }).then(function (d) {
+        if (action !== 'list') refreshProjects();
+        body.replaceChildren(h('p', { class: 'muted' }, 'Removing a computer stops workspace sharing. Files and separate access credentials stay unchanged.'));
+        function row(label, button, act, id) {
+          body.append(h('div', { style: 'margin:12px 0;overflow-wrap:anywhere' }, label, ' ',
+            h('button', { class: 'btn sm', onclick: function () {
+              confirmDlg(button + ' — ' + label + '?', button, act === 'forget').then(function (ok) {
+                if (ok) load(act, id);
+              });
+            } }, button)));
+        }
+        var names = d.devices.map(function (v) { return v.name.toLowerCase(); });
+        d.devices.forEach(function (v) {
+          var age = Date.now()/1000 - v.at, duplicate = names.indexOf(v.name.toLowerCase()) !== names.lastIndexOf(v.name.toLowerCase());
+          row(v.name + ' · ' + v.id.slice(-6) + ' · ' + (age < 90 ? 'Online' : 'Offline') +
+            ' · ' + new Date(v.at*1000).toLocaleString() + (duplicate ? ' · Similar name' : '') +
+            (age > 7*86400 ? ' · Inactive' : '') + ' — ' + (v.projects.join(', ') || 'No projects'), 'Remove', 'forget', v.id);
+        });
+        if (!d.devices.length) body.append(h('p', null, 'No other computers'));
+        Object.keys(d.removed.devices).forEach(function (id) {
+          row(d.removed.devices[id] + ' · ' + id.slice(-6), 'Reconnect', 'reconnect', id);
+        });
+        Object.keys(d.removed.projects).forEach(function (path) { row(path, 'Restore', 'restore', path); });
+      }).catch(fail);
+    }
+    load('list');
+  }
+
   function removeProjectDialog(p) {
     var sides = [], shared = p.source === 'shared';
     if (!shared && p.remote && !p.localOnly) sides.push(['server', 'Delete the folder on the server too', p.remote]);
@@ -3167,6 +3198,13 @@
         return h('label', { class: 'check', style: 'margin:8px 0 0', title: x[2] }, cb, x[1]);
       }),
       h('div', { class: 'muted', style: 'margin-top:8px' }, sides.length ? 'Nothing ticked: files stay where they are. Deleting cannot be undone.' : 'Files are not touched.'));
+    if (p.remote && !p.endpoint?.host) body.append(h('button', { class: 'btn danger', onclick: function () {
+      confirmDlg('Remove ' + p.remote + ' from all workspace lists? Files and sync jobs stay in place.', 'Remove from all devices', true).then(function (ok) {
+        if (ok) api('POST', 'workspace-devices', { action: 'hide', key: p.name }).then(function () {
+          md.close(); refreshProjects();
+        }).catch(fail);
+      });
+    } }, 'Remove from all devices'));
     md = openModal({ title: 'Remove project', size: 'sm', body: body,
       foot: [h('button', { class: 'btn', onclick: function () { md.close(); } }, 'Cancel'), go] });
   }
@@ -4302,6 +4340,7 @@
     if (!shown.length) rows.push(h('div', { class: 'side-note' }, S.projectView === 'tabs' ? 'No matching projects with tabs.' :
       S.projectView === 'git' ? 'No matching Git changes.' : 'No matching projects.'));
     rows.push(h('button', { class: 'add-link', style: 'margin:6px 2px', onclick: addManualProject }, '+ add project'));
+    rows.push(h('button', { class: 'add-link', onclick: workspaceDevices }, 'Computers · Clean up'));
     root._list.replaceChildren.apply(root._list, [tools].concat(rows));
   }
 
@@ -4604,7 +4643,7 @@
       sync ? h('button', { class: 'act git sync', title: 'Sync: ' + syncBadgeInfo(p)[2] + ' — click for everything about the sync', onclick: function () { syncDetails(p); } }, actionIcon('sync'), 'Sync', syncBadge(p)) : null,
       h('button', { class: 'act more', title: 'Terminal, VS Code, Docker, ports, history…', onclick: function (e) { e.stopPropagation(); projectMenu(p, e.currentTarget); } }, '⋯')));
     var onPc = (p.buildsOn === 'computers' || p.buildsOn === 'local') && (p.localExists || S.web);   // builds on the user's computer
-    var cmdRows = [];
+    var cmdRows = [], offlineRows = [];
     p.commands.forEach(function (c0) {
       var c = onPc ? Object.assign({}, c0, { where: 'local' }) : c0;      // its run commands run there too
       if (S.web && c.where !== 'server') {
@@ -4613,7 +4652,7 @@
         var pcName = c.devName || 'your computer';
         var up = C && (c.fromDev ? (S.remoteOn || []).indexOf(c.fromDev) >= 0 : S.remoteOnline);
         if (!up) {
-          cmdRows.push(h('div', { class: 'cmd off', title: c.cmd + '\nruns on ' + pcName + ' — it is off or not connected (open Simab Workspace there)' },
+          offlineRows.push(h('div', { class: 'cmd off', title: c.cmd + '\nruns on ' + pcName + ' — it is off or not connected (open Simab Workspace there)' },
             h('span', { class: 'ic' }, '▶'), h('span', { class: 'nm' }, c.name), h('span', { class: 'tag' }, '⚒ ' + pcName + ' · off')));
           return;
         }
@@ -4641,6 +4680,7 @@
       body.append(block);
       return block;
     }
+    if (offlineRows.length) cmdRows.push(h('details', null, h('summary', { class: 'muted' }, 'Offline (' + offlineRows.length + ')'), offlineRows));
     var commands = section('terminal', 'Commands', cmdRows);
     if (S.cmdsOpen.has(p.name)) body.classList.add('all-cmds');
     if (extra.length) commands.append(h('button', { class: 'add-link cmd-more', onclick: function (e) {

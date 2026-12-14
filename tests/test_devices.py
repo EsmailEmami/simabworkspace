@@ -312,6 +312,60 @@ class Devices(base.TmpHome):
         self.assertEqual(sorted(x for w, x in made if not w), ["c2", "files"], "the desk's chat stays on the desk")
         self.assertEqual(sorted(x for w, x in made if w), ["c1", "c2", "files"], "the web follows every chat")
 
+    def test_workspace_local_removal_hides_shared_alias(self):
+        self.web.store.add_manual({"name": "shop", "remote": "/home/esi/shop"})
+        self.laptop.share_sync()
+        self.web.share_sync()
+        self.web.remove_project("shop")
+        self.web.share_sync()
+        self.assertNotIn("shop", self.names(self.web))
+        self.assertIn("shop", self.names(self.laptop))
+
+    def test_workspace_cleanup_across_clients(self):
+        self.laptop.share_sync()
+        self.web.share_sync()
+        desk = self.laptop.device_id()
+        self.web.manage_devices(dict(action="hide", key="shop"))
+        self.laptop.share_sync()
+        for app in (self.web, self.laptop):
+            self.assertNotIn("shop", self.names(app))
+        self.web.manage_devices(dict(action="restore", key="~/shop"))
+        self.laptop.share_sync()
+        self.laptop.share_sync()
+        self.web.share_sync()
+        self.assertIn("shop", self.names(self.web))
+        self.web.manage_devices(dict(action="forget", key=desk))
+        self.laptop.share_sync()
+        self.web.share_sync()
+        self.assertEqual(self.names(self.web), ["blog"])
+        self.assertIn("shop", self.names(self.laptop))
+
+    def test_workspace_remove_by_pc_id(self):
+        self.share("a", "desk", [dict(name="shop", remote="~/shop", pc="abc")])
+        self.web.share_sync()
+        d = self.web.manage_devices(dict(action="forgetPC", key="abc"))
+        self.assertEqual(d["removed"]["devices"], {"a": "desk"})
+        self.assertEqual(self.web._removed_pcs, {"abc"})
+        self.assertEqual(self.names(self.web), ["blog"])
+        self.web.manage_devices(dict(action="reconnect", key="a"))
+        self.assertFalse(self.web._removed_pcs)
+
+    def test_workspace_exclusions(self):
+        def exchange(**op):
+            return self.fake(None, sw.SHARE_PY, [], stdin=json.dumps(op).encode())
+        project = dict(name="shop", remote="~/shop/", commands=[dict(id="one")])
+        self.share("a", "desk", [project])
+        self.share("b", "DESK", [project])
+        exchange(device="web", manage="forget", key="a")
+        self.assertTrue(exchange(device="a", projects=[project])["blocked"])
+        d = exchange(device="web", manage="list")
+        self.assertEqual(list(d["devices"]), ["b"])
+        exchange(device="web", manage="hide", key="~/shop")
+        self.assertEqual(exchange(device="b", projects=[project])["devices"]["b"]["projects"], [])
+        exchange(device="web", manage="restore", key="~/shop")
+        exchange(device="web", manage="reconnect", key="a")
+        self.assertEqual(exchange(device="a", projects=[project])["devices"]["a"]["projects"], [project])
+
     def share(self, dev, name, projects=(), add=()):
         self.fake(None, sw.SHARE_PY, [], stdin=json.dumps({"device": dev, "name": name, "projects": list(projects), "add": list(add)}).encode())
 

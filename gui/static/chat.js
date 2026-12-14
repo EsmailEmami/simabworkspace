@@ -591,6 +591,8 @@
     // only ONE socket per tab: two reconnect paths (the onclose timer and "connection back")
     // could both open one, and every event then showed twice in the chat
     if (this.ws && !this.ws.swDead && this.ws.readyState <= 1) return;
+    this.stateSeen = false;
+    this.renderStatus();
     retireWs(this.ws);
     var ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws?id=' + encodeURIComponent(this.id) + '&t=' + encodeURIComponent(SW.token));
     this.ws = ws;
@@ -621,8 +623,24 @@
         else self.setPhase('idle', 'ready');
         self.stick = true;
         self.scrollEnd();
-        self.prefillStarter();
         self.stateSeen = true;
+        self.historyFailed = !!st.historyFailed;
+        if (self.historyFailed) {
+          var retryHistory = h('button', { class: 'btn sm', onclick: function () {
+            retryHistory.disabled = true;
+            api('POST', 'retry-history/' + encodeURIComponent(self.id), {}).then(function () {
+              if (self.ws === ws) { retireWs(ws); self.ws = null; self.connect(); }
+            }).catch(function (e) { retryHistory.disabled = false; fail(e); });
+          } }, 'Retry');
+          self.msgs.append(retryHistory);
+        }
+        self.pendingStarter = st.newChat && !self.starterChecked && !st.busy && !st.linking && !self.historyFailed;
+        if (self.pendingStarter && (!self.codex || self.setupState === 'ready')) {
+          self.pendingStarter = false;
+          self.prefillStarter();
+        }
+        self.starterChecked = true;
+        self.renderStatus();
         self.sendQueued();
       } else if (m.t === 'e') {
         self.onEvent(m.e);
@@ -639,6 +657,8 @@
         if (!m.busy && self.phaseKind === 'work') self.setPhase('idle', 'ready');
       } else if (m.t === 'clear') {
         self.reset();
+        self.pendingStarter = false;
+        self.historyFailed = false;
         self.sessionId = '';                       // a new conversation: the old one is gone from this tab
         if (self.info.spec) delete self.info.spec.resume;
         self.setCtx(0);
@@ -828,7 +848,7 @@
 
   P.updateWelcome = function () {
     if (!this.welcome) return;
-    this.welcome.classList.toggle('hidden', !!(this.msgs.children.length || this.watching || this.info.spec.resume));
+    this.welcome.classList.toggle('hidden', !!(!this.stateSeen || this.historyFailed || this.msgs.children.length || this.watching || this.info.spec.resume));
     this.welcomeModel.textContent = this.modelName || this.model || '';
     var ok = this.conn === 'online' && this.alive && (!this.codex || this.setupState === 'ready');
     this.welcomeState.textContent = ok ? 'Connected' : this.conn === 'online' && !this.alive ? 'Offline' : 'Connecting…';
@@ -1210,7 +1230,9 @@
     // no connection: nothing can be sent, so the message box says so (the text you type is kept)
     var off = !!conn && !this.watching;
     if (this.composerEl) this.composerEl.classList.toggle('offline', off);
-    var blocked = this.codex && this.setupState !== 'ready';
+    if (!conn && !this.stateSeen) conn = 'Loading conversation…';
+    if (!conn && this.historyFailed) conn = 'History unavailable';
+    var blocked = !this.stateSeen || this.historyFailed || (this.codex && this.setupState !== 'ready');
     if (this.actionBtn) this.actionBtn.disabled = off || blocked;
     if (blocked && !conn) conn = this.setupState === 'checking' ? 'Checking Codex…' : this.setupState === 'login' ? 'Sign in required' : 'Codex setup required';
     var kind = conn ? 'off' : (this.phaseKind || 'idle');
@@ -1418,7 +1440,11 @@
       case '_init':
         if (this.codex) this.codexState('ready');
         this.applyInit(e.info || {});
-        if (this.codex && !this.replaying && this.stateSeen) this.sendQueued();
+        if (this.codex && !this.replaying && this.stateSeen) {
+          if (this.pendingStarter && !this.busy) this.prefillStarter();
+          this.pendingStarter = false;
+          this.sendQueued();
+        }
         break;
       case '_watch': this.setWatch(e); break;
       case '_mode': this.setMode(e.mode); break;
@@ -2725,6 +2751,7 @@
   };
 
   P.submit = function (fa) {
+    if (this.stateSeen === false || this.historyFailed) return;
     if (this.codex && this.setupState !== 'ready') { this.scrollEnd(); return; }
     if (this.watching || this.trBusy) return;    // translating: the Persian original must not slip out
     var text = this.ta.value.trim();
@@ -3051,7 +3078,7 @@
   };
 
   P.sendQueued = function () {
-    if (!this.autoSend || this.busy || this.watching || (this.codex && this.setupState === 'checking')) return;
+    if (this.stateSeen === false || this.historyFailed || !this.autoSend || this.busy || this.watching || (this.codex && this.setupState === 'checking')) return;
     var text = this.autoSend, starter = this.ta.value.trim();
     this.autoSend = '';
     this.ta.value = starter ? starter + '\n\n' + text : text;

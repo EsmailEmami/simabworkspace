@@ -2684,3 +2684,7 @@ gui/static/chat.js recognizes question lists on completed assistant messages and
 
 ## 279. Show Codex MCP edit details
 In gui/static/chat.js onAssistant unwrap MCP arguments before file tracking and rendering, including replayed calls. Edit shows the path and before/after diff. Run shows the command. tests/js/chat_test.js covers object and JSON arguments.
+
+## 280. Workspace cleanup and chat readiness
+gui/server.py SHARE_PY keeps devices.json.removed under the devices lock so older writers cannot erase exclusions. POST workspace-devices manages shared lists by device ID and server path. pc/remove also excludes matching PC snapshots. gui/static/app.js adds Computers · Clean up, restore, all-device list removal and collapsed offline commands. computers.js explains the scope. Files, sync processes and credentials remain separate. Upgrade all clients for consistent filtering.
+ChatSession sends newChat and historyFailed. chat.js waits for snapshot replay and Codex init before starter insertion, preserves drafts and offers POST retry-history for failed Claude history. Tests in test_devices.py, test_gui_server.py and js/chat_test.js.

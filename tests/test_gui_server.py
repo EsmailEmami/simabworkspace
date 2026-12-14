@@ -919,6 +919,17 @@ for line in sys.stdin:
 
 
 class ChatProtocol(unittest.TestCase):
+    def test_new_chat_needs_no_resume_or_history(self):
+        built = dict(title="chat", spec={"kind": "chat"}, cwd="/tmp", make_argv=lambda *a: [])
+        fresh = sw.ChatSession("fresh", built)
+        self.assertTrue(fresh.state()["newChat"])
+        fresh._log({"type": "user"})
+        self.assertFalse(fresh.state()["newChat"])
+        old = sw.ChatSession("saved", dict(built, resume="saved", history_error="offline"))
+        self.assertFalse(old.state()["newChat"])
+        self.assertTrue(old.state()["historyFailed"])
+
+
     def make(self, resume=""):
         argvs = []
 
@@ -2730,7 +2741,7 @@ class BashScript(unittest.TestCase):
         self.assertEqual(subprocess.run(["bash", "-n", str(script)]).returncode, 0)
         text = script.read_text()
         self.assertIn("gui)", text)
-        self.assertIn('VERSION="1.99.21"', text)
+        self.assertIn('VERSION="1.99.22"', text)
 
 
 if __name__ == "__main__":

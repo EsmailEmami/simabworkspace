@@ -59,7 +59,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.99.21"
+VERSION = "1.99.22"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -4252,6 +4252,7 @@ class ChatSession:
         self.runs = 0
         self.on_change = on_change
         self.session_id = built.get("resume") or ""
+        self.new_chat = not (self.session_id or built.get("history") or built.get("history_error") or self.spec.get("resume"))
         self.mode = built.get("mode") or "default"
         self.agent = built.get("agent") or ""      # another AI agent (opencode, …) instead of Claude
         self.model = (built.get("model") or "") if self.agent else chat_model(built.get("model"))
@@ -4699,6 +4700,8 @@ class ChatSession:
 
     def _log(self, ev):
         with self.lock:
+            if ev.get("type") in ("user", "assistant", "_history", "_prompt"):
+                self.new_chat = False
             self.events.append(ev)
             self._broadcast({"t": "e", "e": ev})
 
@@ -4713,6 +4716,8 @@ class ChatSession:
     def state(self) -> dict:
         return {"busy": self.busy, "linking": self.linking, "alive": self.alive, "code": self.exit_code, "mode": self.mode,
                 "model": self.model, "effort": self.effort, "sessionId": self.session_id, "init": self.init,
+                "newChat": getattr(self, "new_chat", False) and not self.session_id,
+                "historyFailed": bool(self.built.get("history_error")),
                 **({"codexIssue": self.codex_issue} if self.codex_issue else {})}
 
     # websocket
@@ -4982,6 +4987,8 @@ class ChatSession:
         if fresh:
             with self.lock:
                 self.events.clear()
+                self.new_chat = True
+                self.built.pop("history_error", None)
                 self.session_id = ""
                 self.spec.pop("resume", None)
                 self.spec.pop("named", None)
@@ -7516,7 +7523,41 @@ devs = {k: v for k, v in (data.get("devices") or {}).items() if isinstance(v, di
 tabs = {k: v for k, v in (data.get("tabs") or {}).items() if isinstance(v, dict)}
 closed = {k: v for k, v in (data.get("closed") or {}).items() if isinstance(v, dict) and now - float(v.get("at") or 0) < 7 * 86400}
 me = op.get("device") or ""
-if me:
+# Older clients rewrite devices.json. Keep exclusions separately under the same lock.
+policy = f + ".removed"
+try:
+    with open(policy, encoding="utf-8") as fh:
+        rules = json.load(fh)
+except FileNotFoundError:
+    rules = {}
+blocked = rules.setdefault("devices", {})
+hidden = rules.setdefault("projects", {})
+action = op.get("manage")
+key = op.get("key")
+if action == "forget" and key in devs and key != me and devs[key].get("name") != "Web":
+    blocked[key] = devs[key].get("name") or key
+    rules.setdefault("pc", {})[key] = sorted({p["pc"] for p in devs[key].get("projects", [])
+                                               if isinstance(p, dict) and isinstance(p.get("pc"), str) and p["pc"]})
+elif action == "forgetPC":
+    for dev, record in devs.items():
+        if dev != me and record.get("name") != "Web" and any(isinstance(p, dict) and p.get("pc") == key for p in record.get("projects", [])):
+            blocked[dev] = record.get("name") or dev
+            rules.setdefault("pc", {})[dev] = [key]
+elif action == "reconnect":
+    blocked.pop(key, None)
+    rules.setdefault("pc", {}).pop(key, None)
+elif action == "hide" and key:
+    hidden[key] = now
+elif action == "restore":
+    hidden.pop(key, None)
+if action:
+    with open(policy + ".tmp", "w", encoding="utf-8") as fh:
+        json.dump(rules, fh)
+    os.replace(policy + ".tmp", policy)
+if me in blocked:
+    print(json.dumps({"blocked": True, "tabs": {}, "devices": {}, "removed": rules}))
+    sys.exit()
+if me and not action:
     rec = devs.get(me) or {}
     rec.update(name=op.get("name") or "", at=now)
     if isinstance(op.get("projects"), list):
@@ -7574,12 +7615,19 @@ for ch in op.get("layout") or []:      # newest change wins; at 0 = a device's f
             v = v[:60] if isinstance(v, str) else None
         if v is not None and newer(sets.get(ch["n"]), v, at):
             sets[ch["n"]] = [v, at]
+for device in blocked:
+    devs.pop(device, None)
+tabs = {k: t for k, t in tabs.items() if t.get("by") not in blocked}
+for rec in devs.values():
+    rec["projects"] = [p for p in rec.get("projects") or [] if isinstance(p, dict) and
+                       str(p.get("remote") or "").rstrip("/") not in hidden]
 data = {"devices": devs, "tabs": tabs, "closed": closed,
         "layout": {"groups": groups, "colors": colors, "order": order, "fields": fields, "settings": sets}}
 tmp = f + ".tmp"
 with open(tmp, "w", encoding="utf-8") as fh:
     json.dump(data, fh, ensure_ascii=False)
 os.replace(tmp, f)
+data["removed"] = rules
 print(json.dumps(data))
 """
 
@@ -13324,6 +13372,8 @@ class App:
         if time.time() - t < max_age:
             return cached
         p = merge_projects([] if self.web else mutagen_sessions(), self.store.manual(), self.store.data["projects"])
+        removed = getattr(self, "_removed_projects", ())
+        p = [x for x in p if (x.get("remote") or "").rstrip("/") not in removed]
         for x in p:
             if copy_base(x.get("remote")):
                 x["copyOf"] = copy_base(x.get("remote"))      # this computer's own server copy of a shared folder
@@ -13338,14 +13388,16 @@ class App:
             if pl:                      # paused for longer than guardPausedMin: the window keeps telling
                 x["sync"]["pausedSince"] = pl
         have ={x["name"] for x in p} | {x.get("remote") for x in p if x.get("remote")}
-        hidden = set(self.store.db.get("hiddenShared", []) or [])      # shared projects removed from this device's list
+        hidden = {home_rel(path) for path in self.store.db.get("hiddenShared", []) or []}
         for sp in self._share_projects:
             sp = dict(sp)
-            if (self.web and copy_base(sp["remote"]) and sp["remote"] not in have and sp["remote"] not in hidden
+            if home_rel(sp["remote"]) in hidden:
+                continue
+            if (self.web and copy_base(sp["remote"]) and sp["remote"] not in have
                     and sp["name"] in have):           # web: a computer's own copy is a project of its own
                 sp["name"] = sp["name"] + "@" + COPY_RE.match(sp["remote"].rstrip("/")).group(2)
                 sp["title"] = sp.get("title") or ""
-            if sp["name"] in have or sp["remote"] in have or sp["remote"] in hidden:
+            if sp["name"] in have or sp["remote"] in have:
                 continue
             have |= {sp["name"], sp["remote"]}
             own = self.store.data["projects"].get(sp["name"]) or {}      # renamed / coloured here
@@ -13694,6 +13746,43 @@ class App:
                 out[k] = s
         return out
 
+    def apply_exclusions(self, res):
+        removed = res.get("removed") or {}
+        pcs = {i for ids in removed.get("pc", {}).values() for i in ids}
+        if pcs != getattr(self, "_removed_pcs", set()):
+            self._removed_pcs = pcs
+            self._pc_cache = None
+            self.invalidate()
+        hidden = set(removed.get("projects") or {})
+        if hidden != getattr(self, "_removed_projects", None):
+            self._removed_projects = hidden
+            self._projects_cache = (0.0, [])
+
+    def manage_devices(self, body):
+        action, key = body.get("action", "list"), body.get("key", "")
+        if action not in ("list", "forget", "forgetPC", "reconnect", "hide", "restore") or not isinstance(key, str):
+            raise ApiError(400, "Invalid selection")
+        if action == "hide":
+            project = next((p for p in self.projects(0) if p["name"] == key), None)
+            key = ((project or {}).get("remote") or "").rstrip("/")
+            if not key:
+                raise ApiError(400, "No shared folder")
+        if not self.share_on():
+            raise ApiError(400, "Enable device sharing first")
+        me = self.device_id()
+        with self._share_lock:
+            res = remote_python(self.conf, SHARE_PY, [], stdin=json.dumps(
+                dict(device=me, manage=action, key=key)).encode(), timeout=30)
+            self.apply_exclusions(res)
+            self._share_devs = {k: v for k, v in getattr(self, "_share_devs", {}).items() if k in res["devices"]}
+            self._share_projects = [p for p in self._share_projects if p.get("sharedDev") in res["devices"]
+                                    and p["remote"].rstrip("/") not in self._removed_projects]
+            self.invalidate()
+        return {"removed": res["removed"], "devices": [
+            dict(id=k, name=d.get("name") or k, at=d.get("at", 0),
+                 projects=[p["name"] for p in d.get("projects", []) if p.get("name")])
+            for k, d in res["devices"].items() if k != me and d.get("name") != "Web"]}
+
     def share_sync(self) -> dict:
         """One round: publish my projects and tab changes, then open the tabs other devices opened
         and close the ones they closed. Answers what changed here (for tests / logs)."""
@@ -13726,6 +13815,11 @@ class App:
             if not isinstance(res, dict) or "tabs" not in res:
                 with self._layout_lock:
                     self._layout_out = lay_out + self._layout_out      # sent again next round
+                return {}
+            self.apply_exclusions(res)
+            if res.get("blocked"):
+                self._share_devs, self._share_projects = {}, []
+                self.invalidate()
                 return {}
             seen =(seen | {t["key"] for t in add}) - {t["key"] for t in remove}
             for k in keep:
@@ -15120,6 +15214,9 @@ class App:
             self.guard.forget(name)
         self.pc_forget_local(name)
         self.store.remove_manual(name)
+        if p.get("remote") and not (p.get("endpoint") or {}).get("host"):
+            hidden = [x for x in (self.store.db.get("hiddenShared", []) or []) if x != p["remote"]]
+            self.store.db.put("hiddenShared", (hidden + [p["remote"]])[-500:])
         with self.store.lock:
             self.store.data["projects"].pop(name, None)
             self.store.save()
@@ -16326,6 +16423,8 @@ class App:
                 raise ApiError(400, "invalid computer")
             if not self.web and did == self.pc.cfg()["id"]:
                 self.pc.update({"on": False})
+            if self.share_on():
+                self.manage_devices({"action": "forgetPC", "key": did})
             remote_python(self.conf, PC_ADMIN_PY, ["remove", did])
             return self.pc_devices()
         if key == ("GET", "remote-asks"):
@@ -16858,6 +16957,8 @@ class App:
         out = {"devices": r.get("devices") or [], "builds": r.get("builds") or {}, "pins": r.get("pins") or {},
                "default": r.get("default") or "", "chats": r.get("chats") if isinstance(r.get("chats"), dict) else {},
                "self": "" if self.web else self.pc.cfg()["id"]}
+        if getattr(self, "_removed_pcs", None):
+            out["devices"] = [d for d in out["devices"] if d.get("id") not in self._removed_pcs]
         if not self.web:              # my Local only projects made before the owner was kept on the server
             for p in self.projects():
                 if p.get("localOnly") == out["self"] and out["builds"].get(p["name"]) == "local" \
@@ -19280,6 +19381,8 @@ class Handler(BaseHTTPRequestHandler):
             app.invalidate()
             app.layout_changed(fields=[(parts[1], "color")])
             return {"color": c}
+        if route == ("POST", "workspace-devices"):
+            return app.manage_devices(self._body())
         if route == ("POST", "manual"):
             item = app.store.add_manual(self._body())
             app.invalidate()
@@ -19634,6 +19737,17 @@ class Handler(BaseHTTPRequestHandler):
                                     str(b.get("project") or ""))
             threading.Thread(target=app.history_push, daemon=True).start()    # the other devices see it gone too
             return {"deleted": n}
+        if route == ("POST", "retry-history") and len(parts) == 2:
+            s = app.get(parts[1])
+            if not isinstance(s, ChatSession) or not s.built.get("history_error"):
+                raise ApiError(409, "History already changed")
+            page = app.chat_history_page(parts[1], 2147483647)
+            with s.lock:
+                if s.built.pop("history_error", None):
+                    if s.events and s.events[0].get("type") == "_error":
+                        s.events.popleft()
+                    s.events.appendleft(dict(page, type="_history"))
+            return {"ok": True}
         if route == ("GET", "chat-history") and len(parts) == 2:
             b = (query.get("before") or ["0"])[0]
             return app.chat_history_page(parts[1], int(b) if b.isdigit() else 0)

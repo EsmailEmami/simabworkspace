@@ -185,6 +185,7 @@ const tests = {
       for (const agent of ['codex', 'codex-server']) {
         const tab = new ChatTab({ id: agent, title: 'Codex', spec: { kind: 'chat', agent, agentName: 'Codex', project: 'p' }, alive: true });
         tab.conn = 'online';
+        tab.onMessage({ t: 's', state: { alive: true }, events: [] });
         const sent = [];
         tab.send = m => { sent.push(m); return true; };
         tab.ta.value = 'سلام';
@@ -681,6 +682,9 @@ const tests = {
     const ws2 = global.sockets[global.sockets.length - 1];
     assert.match(ws2.url, /id=c9/);
     ws2.onopen();
+    assert.ok(tab.actionBtn.disabled);
+    assert.match(tab.stText.textContent, /Loading conversation/);
+    ws2.onmessage({ data: JSON.stringify({ t: 's', state: { alive: true }, events: [] }) });
     assert.ok(!tab.composerEl.classList.contains('offline') && !tab.actionBtn.disabled);
     global.apiImpl = () => Promise.resolve({});
   },
@@ -765,6 +769,7 @@ const tests = {
   'your message shows at once and the echo does not duplicate it'() {
     const { tab, feed, ws } = newTab();
     ws.onopen();
+    feed({ t: 's', state: { alive: true }, events: [] });
     tab.ta.value = 'سلام، یک تست';
     tab.submit();
     assert.deepStrictEqual(ws.sent[ws.sent.length - 1].content, [{ type: 'text', text: 'سلام، یک تست' }]);
@@ -1135,7 +1140,16 @@ const tests = {
     const old = global.SW.project;
     global.SW.project = () => ({ remote: '/home/esi/p', starter: 'Read memory/README.md first. پاسخ فارسی.' });
     const { tab, feed } = newTab();
-    feed({ t: 's', state: { alive: true }, events: [] });
+    const pending = newTab();
+    pending.tab.ta.value = 'draft';
+    pending.tab.submit();
+    assert.strictEqual(pending.tab.ta.value, 'draft');
+    pending.tab.ta.value = '';
+    pending.feed({ t: 's', state: { alive: true }, events: [] });
+    assert.strictEqual(pending.tab.ta.value, '');
+    pending.feed({ t: 's', state: { alive: true, newChat: true }, events: [] });
+    assert.strictEqual(pending.tab.ta.value, '');
+    feed({ t: 's', state: { alive: true, newChat: true }, events: [] });
     assert.strictEqual(tab.ta.value, 'Read memory/README.md first. پاسخ فارسی.\n\n');
     assert.strictEqual(tab.ta.selectionStart, tab.ta.value.length, 'you type your request after it');
     // what you wrote is never replaced
@@ -1265,6 +1279,7 @@ const tests = {
   'a message sent while Claude works is queued, then picked up'() {
     const { tab, feed, ws } = newTab();
     ws.onopen();
+    feed({ t: 's', state: { alive: true }, events: [] });
     tab.ta.value = 'first';
     tab.submit();
     feed({ t: 'e', e: { type: 'user', isReplay: true, parent_tool_use_id: null, message: { content: [{ type: 'text', text: 'first' }] } } });
@@ -1309,6 +1324,7 @@ const tests = {
   'background agents stay listed after the turn until Claude says they are done'() {
     const { tab, feed, ws } = newTab();
     ws.onopen();
+    feed({ t: 's', state: { alive: true }, events: [] });
     feed({ t: 'e', e: { type: 'assistant', parent_tool_use_id: null, message: { id: 'm1', content: [
       { type: 'tool_use', id: 'bg1', name: 'Agent', input: { description: 'Build invoice UI', subagent_type: 'general-purpose', run_in_background: true } }] } } });
     feed({ t: 'e', e: { type: 'system', subtype: 'task_started', task_id: 'a09', tool_use_id: 'bg1', description: 'Build invoice UI', task_type: 'local_agent', is_backgrounded: true } });

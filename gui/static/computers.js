@@ -322,7 +322,7 @@
               unlockDlg(d.id, d.name).then(renderDevs);
             } }, 'Unlock…')) : null,
           h('button', { class: 'btn sm danger', title: 'Forget this computer on the server', onclick: function () {
-            SW.confirmDlg('Remove “' + (d.name || '?') + '”? Claude can no longer run commands there until it connects again.', 'Remove', true).then(function (ok) {
+            SW.confirmDlg('Remove “' + (d.name || '?') + '”? Its shared projects and commands will disappear. Use Computers · Clean up to reconnect sharing.', 'Remove', true).then(function (ok) {
               if (ok) api('POST', 'pc/remove', { id: d.id }).then(function (x) { devs = x; setInfo(x); load(); }).catch(fail);
             });
           } }, 'Remove'));

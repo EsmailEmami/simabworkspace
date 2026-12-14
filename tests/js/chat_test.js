@@ -67,6 +67,14 @@ const tests = {
       global.SW.confirmDlg = async () => true;
       buttons[0].click(); await Promise.resolve();
       assert.deepStrictEqual(calls, [['POST', 'codex-trust', { project: 'p' }]]);
+      const warning = 'Under-development features enabled: default_mode_request_user_input. Set suppress_unstable_features_warning = true';
+      tab.notice('System warning', warning, true);
+      tab.notice('Safety warning', warning);
+      tab.notice('System warning', warning);
+      const quiet = tab.msgs.querySelectorAll('button').filter(b => b.textContent === 'Trust');
+      assert.strictEqual(quiet.length, 1);
+      quiet[0].click(); await Promise.resolve();
+      assert.deepStrictEqual(calls[1], ['POST', 'codex-trust', { project: 'p', quietOnly: true }]);
     } finally { global.SW.project = old; global.apiImpl = oldApi; global.SW.confirmDlg = confirm; }
   },
   'Safety cards preserve text and mark only live inactive chats'() {

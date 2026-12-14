@@ -730,6 +730,8 @@ select.inl-sel { font-size: 12px; padding: 1px 4px; border: 1px solid var(--line
 
 /* Claude usage */
 .usage { display: flex; gap: 10px; margin: 0 10px 8px; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--muted); }
+.codex-meter { align-items: center; flex-wrap: wrap; gap: 5px; font: 11px var(--mono); }
+.codex-meter .um { min-width: 82px; }
 .usage:hover { border-color: var(--line2); color: var(--text); }
 .side-files-btn { justify-content: space-between; font: 11px var(--mono); }
 .side-files-btn b { font-weight: 400; color: var(--text); }

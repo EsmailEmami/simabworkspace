@@ -27,6 +27,15 @@ class ProjectTrust(unittest.TestCase):
         self.config.parent.mkdir()
         self.config.write_text('model = "old"\n[features]\nfoo = true\n')
 
+    def test_quiet_without_project_trust(self):
+        import tomllib
+        with patch.object(Path, "is_mount", return_value=True):
+            for initial in ["", "suppress_unstable_features_warning = false # keep\n"]:
+                self.config.write_text(initial + "[features]\nfoo = true\n")
+                self.configure(self.home, "demo", suppress=True)
+                self.assertEqual(tomllib.loads(self.config.read_text()),
+                                 {"features": {"foo": True}, "suppress_unstable_features_warning": True})
+
     def test_scoped_backup_idempotent(self):
         import tomllib
         old = self.config.read_bytes()

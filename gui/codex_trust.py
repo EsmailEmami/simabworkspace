@@ -30,7 +30,7 @@ def configure(home, name=None, *, suppress=False):
     if name is not None:
         if name not in mounts or not mounts[name].is_mount():
             raise ValueError("Connect this project first")
-        paths = [mounts[name]]
+        paths = [] if suppress else [mounts[name]]
     else:
         paths = list(mounts.values())
     directory = home / ".codex"
@@ -43,6 +43,9 @@ def configure(home, name=None, *, suppress=False):
         old = config.read_bytes() if config.exists() else b""
         text = old.decode()
         previous = tomllib.loads(text)
+        if suppress and name is not None and previous.get("suppress_unstable_features_warning") is False:
+            text = re.sub(r"(?m)^([ \t]*suppress_unstable_features_warning[ \t]*=[ \t]*)false\b",
+                          r"\g<1>true", text, count=1)
         if suppress and "suppress_unstable_features_warning" not in previous:
             text = "suppress_unstable_features_warning = true\n" + text
         added = 0
@@ -56,6 +59,8 @@ def configure(home, name=None, *, suppress=False):
             text += '\n[projects.' + json.dumps(key, ensure_ascii=False) + ']\ntrust_level = "trusted"\n'
             added += 1
         updated = tomllib.loads(text)
+        if suppress and name is not None and updated != {**previous, "suppress_unstable_features_warning": True}:
+            raise ValueError("Check the warning setting in config.toml")
         if any(updated["projects"][str(p)]["trust_level"] != "trusted" for p in paths):
             raise ValueError("Could not verify project configuration")
         if text.encode() != old:
@@ -72,4 +77,4 @@ def configure(home, name=None, *, suppress=False):
 
 
 if __name__ == "__main__":
-    print(json.dumps(configure(Path.home(), sys.argv[1])))
+    print(json.dumps(configure(Path.home(), sys.argv[1], suppress=sys.argv[2:] == ["--quiet-only"])))

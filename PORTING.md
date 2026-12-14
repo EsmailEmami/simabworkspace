@@ -2663,3 +2663,9 @@ gui/acp_bridge.py asks for request_user_input on every choice. In gui/static/cha
 ## 272. UTF-8 chat transport and New chat in the tab menu (v1.99.17)
 gui/acp_bridge.py reads panel JSON from bytes to avoid locale decoding and writes UTF-8. Its json_line and gui/server.py ChatSession._write replace lone surrogates before sending JSON to Codex. tests/test_codex.py covers cp1252 input and invalid Unicode alongside Persian and emoji.
 gui/static/app.js newTabMenu opens the sidebar chatMenu on every New chat selection, including local folders and Home without a project. Preserve the existing Files and terminal actions. tests/js/app_test.js checks repeated selection.
+
+## 273. Trust on Codex experimental feature warnings
+gui/static/chat.js notice confirms account-wide suppression on live Local only warnings. gui/server.py codex-trust forwards quietOnly as --quiet-only to gui/codex_trust.py. Validate the mount and only change suppress_unstable_features_warning, never grant folder trust. Cover with tests/js/chat_test.js and tests/test_codex_trust.py.
+
+## 274. Codex sidebar usage (v1.99.18)
+Port the local and server meters in gui/static/index.html, app.css and app.js renderCodexUsage. Reuse account status and the usage dialog. tests/js/app_test.js covers zero usage and calls onclick directly because the DOM stub only dispatches registered listeners.

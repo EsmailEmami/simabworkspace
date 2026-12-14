@@ -1306,6 +1306,27 @@
         body.append(trust);
       }
     }
+    if (body && !historical && !this.replaying && this.agent === 'codex-server' &&
+        title === 'System warning' && /^Under-development features enabled:/i.test(text) &&
+        text.includes('suppress_unstable_features_warning')) {
+      var folder = this.info.spec.project, mount = folder && SW.project(folder);
+      if (mount && mount.remote === '~/.simab-mnt/' + folder) {
+        var quiet = h('button', { class: 'btn sm', onclick: async function () {
+          if (quiet.disabled) return;
+          quiet.disabled = true;
+          try {
+            if (!await SW.confirmDlg('Hide experimental feature warnings for all projects on this Codex server account? Project trust stays unchanged.', 'Trust', true)) {
+              quiet.disabled = false;
+              return;
+            }
+            await api('POST', 'codex-trust', { project: folder, quietOnly: true });
+            quiet.textContent = 'Trusted · Restart chat';
+            toast('Warning hidden for future chats.', 'ok');
+          } catch (e) { quiet.disabled = false; fail(e); }
+        } }, 'Trust');
+        body.append(quiet);
+      }
+    }
     this.add(h('div', { class: 'perm-card ai-notice' + (danger ? ' blocked' : ''), role: 'note' },
       h('strong', null, title), body));
     if (!historical && this.mark('has-warning')) {

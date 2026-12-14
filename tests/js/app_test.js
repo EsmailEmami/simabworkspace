@@ -11,7 +11,7 @@ global.location.hash = '#t=testtoken';
 
 // page skeleton (ids used by app.js)
 ['sidebar', 'projects', 'proj-filter', 'resizer', 'layout', 'empty', 'restore-box', 'toasts', 'menu-root', 'modal-root',
-  'btn-claude', 'btn-tasks', 'btn-palette', 'btn-history', 'btn-settings', 'btn-usage', 'update-note', 'usage', 'side-files-btn', 'server-stats', 'btn-hide-side', 'show-side', 'st-ssh', 'st-sync', 'pc-net'].forEach((id) => {
+  'btn-claude', 'btn-tasks', 'btn-palette', 'btn-history', 'btn-settings', 'btn-usage', 'update-note', 'usage', 'codex-local', 'codex-server', 'side-files-btn', 'server-stats', 'btn-hide-side', 'show-side', 'st-ssh', 'st-sync', 'pc-net'].forEach((id) => {
   const el = new Element(id.startsWith('btn') || id === 'show-side' ? 'button' : 'div');
   el.setAttribute('id', id);
   document.body.append(el);
@@ -175,7 +175,7 @@ global.fetch = (url, opts) => {
   else if (url === '/api/tunnels') res = { tunnels };
   else if (url.startsWith('/api/tunnels/cheshmeh/')) { tunnels = tunnels.map((t) => Object.assign({}, t, { on: body.on, state: body.on ? 'connecting' : 'off' })); res = { tunnels }; }
   else if (url === '/api/tunnels/cheshmeh') { tunnels = body.tunnels.map((t) => Object.assign({ project: 'cheshmeh', state: 'connecting', error: '' }, t, { id: t.id || 'n' + t.remotePort })); res = { tunnels }; }
-  else if (url.startsWith('/api/ai-status/')) res = { state: 'connected', limits: { secondary: { usedPercent: 13, windowDurationMins: 10080, resetsAt: 1800000000 } } };
+  else if (url.startsWith('/api/ai-status/')) res = { state: 'connected', limits: { secondary: { usedPercent: url.endsWith("/local") ? 0 : 13, windowDurationMins: 10080, resetsAt: now + 86400 } } };
   else if (url === '/api/usage') res = usage;
   else if (url === '/api/admin-usage') res = adminUsage;
   else if (url === '/api/codex-version') res = body.action === 'update' ? { version: body.version, updated: true } :
@@ -834,6 +834,13 @@ const tests = {
   },
 
   async 'Claude usage: limits in the sidebar, details on click'() {
+    const local = document.body.querySelector('#codex-local');
+    assert.match(local.textContent, /Local7d0%/);
+    assert.match(document.body.querySelector('#codex-server').textContent, /Server7d13%/);
+    local.onclick(); // The DOM stub only dispatches addEventListener handlers.
+    await settle();
+    assert.match(q('.modal').pop().textContent, /Weekly0% used/);
+    q('.icon-btn', q('.modal').pop())[0].click();
     const el = document.body.querySelector('#usage');
     assert.ok(!el.classList.contains('hidden'));
     assert.deepStrictEqual(q('.um', el).map((m) => m.textContent), ['5h38%', '7d12%']);
@@ -852,7 +859,7 @@ const tests = {
     modal.querySelector('.usage-codex').click();
     await settle();
     assert.doesNotMatch(modal.textContent, /API prices|Claude · Server/);
-    document.body.querySelector('#modal-root').replaceChildren();
+    q('.icon-btn', modal)[0].click();
     // close to the limit → one warning
     usage.limits.windows.five_hour.used = 0.85;
     global.dispatchEvent && global.dispatchEvent(new CustomEvent('sw-usage'));

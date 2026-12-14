@@ -765,6 +765,7 @@
           badge.textContent = ({ connected: 'Signed in', login: 'Sign in required', missing: 'Not installed',
             unconfigured: 'Not configured' })[r.state] || 'Unavailable';
           if (id === 'claude') return;
+          renderCodexUsage(id, r);
           var rows = limitRows(r.limits);
           extra.replaceChildren.apply(extra, rows.length ? rows : [h('small', null, r.state === 'connected' ?
             'No usage windows reported for this account.' : r.state === 'login' ? (id === 'server' ? 'Server terminal · codex login --device-auth' : 'Local terminal · codex login') : '')]);
@@ -6481,7 +6482,35 @@
     timer = setInterval(load, 4000);
   }
 
+  function renderCodexUsage(id, status) {
+    var el = $('#codex-' + id);
+    if (!el) return;
+    var name = id === 'local' ? 'Local' : 'Server';
+    var tip = ['Codex · ' + name];
+    var items = [actionIcon('codex'), name];
+    ['primary', 'secondary'].forEach(function (key) {
+      var w = status.limits && status.limits[key];
+      if (!w || !Number.isFinite(w.usedPercent) || (w.resetsAt && w.resetsAt <= Date.now() / 1000)) return;
+      var n = w.windowDurationMins;
+      var label = !n ? '' : n % 1440 === 0 ? n / 1440 + 'd' : n % 60 === 0 ? n / 60 + 'h' : n + 'm';
+      var reset = resetIn(w.resetsAt);
+      tip.push(limitLabel(w) + ': ' + w.usedPercent + '% used' + (reset ? ', resets in ' + reset : ''));
+      items.push(statMeter(label, w.usedPercent, tip[tip.length - 1]));
+    });
+    if (items.length === 2) {
+      items.push(({ connected: 'No limits reported', login: 'Sign in required', missing: 'Not installed',
+        unconfigured: 'Not configured' })[status.state] || 'Unavailable');
+    }
+    el.replaceChildren.apply(el, items);
+    el.title = tip.join('\n') + '\nClick for details';
+    el.onclick = function () { usageDialog('codex'); };
+    el.classList.remove('hidden');
+  }
+
   function refreshUsage() {
+    (S.web ? ['server'] : ['local', 'server']).forEach(function (id) {
+      checkAI(id, false).then(function (status) { renderCodexUsage(id, status); });
+    });
     return api('GET', 'usage').then(function (u) { S.usage = u; renderUsage(); }).catch(function () {});
   }
 

@@ -59,7 +59,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.99.17"
+VERSION = "1.99.18"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -16122,7 +16122,7 @@ class App:
             return None
         return sh.token
 
-    def trust_codex_mount(self, name):
+    def trust_codex_mount(self, name, quiet=False):
         if not isinstance(name, str) or not valid_name(name):
             raise ApiError(400, "Invalid project name")
         project = self._project(name)
@@ -16131,7 +16131,8 @@ class App:
         conf = self._project_conf(project)
         if not conf.configured:
             raise ApiError(409, "Connect to the server first.")
-        return remote_python(conf, (HERE / "codex_trust.py").read_text(encoding="utf-8"), [name],
+        return remote_python(conf, (HERE / "codex_trust.py").read_text(encoding="utf-8"),
+                             [name, "--quiet-only"] if quiet else [name],
                              multiplex=bool(self.store.settings.get("sshMultiplex")), timeout=20)
 
     def codex_version(self, action, version=None):
@@ -19445,7 +19446,8 @@ class Handler(BaseHTTPRequestHandler):
         if route == ("GET", "admin-usage"):
             return app.admin_usage()
         if route == ("POST", "codex-trust"):
-            return app.trust_codex_mount(self._body().get("project"))
+            body = self._body()
+            return app.trust_codex_mount(body.get("project"), body.get("quietOnly") is True)
         if route == ("POST", "codex-version"):
             body = self._body()
             return app.codex_version(body.get("action"), body.get("version"))

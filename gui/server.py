@@ -59,7 +59,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.99.13"
+VERSION = "1.99.14"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -5113,8 +5113,11 @@ try:
     proc.stdin.write(b'{"method":"initialized","params":{}}\n')
     acct = call(2, "account/read", {})
     if acct.get("account"):
-        status["state"] = "connected"
+        # For a shared login, a cached account alone cannot confirm server access.
+        if sys.argv[2:] != ["shared"]:
+            status["state"] = "connected"
         rate = call(3, "account/rateLimits/read", {}).get("rateLimits") or {}
+        status["state"] = "connected"
         status["limits"] = {k: {f: w[f] for f in ("usedPercent", "windowDurationMins", "resetsAt")
                                 if isinstance(w.get(f), (int, float))}
                             for k, w in rate.items() if k in ("primary", "secondary") and isinstance(w, dict)}
@@ -12604,6 +12607,81 @@ class SharedClaudeLogin:
             self.db.run("DELETE FROM web_claude_shared WHERE k = 'main'")
 
 
+# The login runs on the SSH host, independently of the settings window. Only
+# the short-lived device code crosses SSH. Stage a replacement before swapping.
+CODEX_SHARED_PY = r'''
+import fcntl, json, os, re, subprocess, sys, tempfile
+from pathlib import Path
+os.umask(0o077)
+root = Path("/var/lib/codex-login/shared")
+exe = "/usr/local/bin/codex"
+auth = root / "auth.json"
+def reply(state, **extra):
+    print(json.dumps(dict(state=state, **extra)))
+    sys.exit(0)
+if not os.path.ismount(root) or not os.access(root, os.W_OK | os.X_OK):
+    reply("unconfigured")
+if not os.access(exe, os.X_OK):
+    reply("missing")
+folder = Path.home() / ".cache/simabworkspace/codex-device"
+folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+state = folder / "state"
+guard = (folder / "lock").open("a")
+try:
+    fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    code = state.read_text().strip() if state.exists() else ""
+    reply("pending", code=code if re.fullmatch(r"[A-Z0-9]{4,6}-[A-Z0-9]{4,6}", code) else "")
+if sys.argv[1] == "start":
+    state.write_text("")
+    worker = r"""
+import fcntl, json, os, re, subprocess, sys, tempfile
+from pathlib import Path
+exe, root, state, fd = sys.argv[1:]
+root, state = Path(root), Path(state)
+result = "failed"
+try:
+    with tempfile.TemporaryDirectory() as work:
+        env = dict(os.environ, CODEX_HOME=work, NO_COLOR="1")
+        for key in ("CODEX_ACCESS_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY"):
+            env.pop(key, None)
+        with subprocess.Popen(["timeout", "910", exe, "login", "--device-auth"],
+                              cwd=work, env=env, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True, errors="replace") as proc:
+            for line in proc.stdout:
+                plain = re.sub(r"\x1b\[[0-9;]*m", "", line).strip()
+                if re.fullmatch(r"[A-Z0-9]{4,6}-[A-Z0-9]{4,6}", plain):
+                    state.write_text(plain)
+        if proc.returncode == 0:
+            data = (Path(work) / "auth.json").read_bytes()
+            info = json.loads(data)
+            if info.get("auth_mode") == "chatgpt" and info["tokens"]["refresh_token"]:
+                with (root / "auth.json.lock").open("a") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    with tempfile.NamedTemporaryFile(dir=root, delete=False) as out:
+                        out.write(data)
+                    os.replace(out.name, root / "auth.json")
+                result = "saved"
+finally:
+    state.write_text(result)
+"""
+    subprocess.Popen([sys.executable, "-I", "-c", worker, exe, str(root), str(state), str(guard.fileno())],
+                     pass_fds=(guard.fileno(),), start_new_session=True, stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    reply("pending", code="")
+if sys.argv[1] == "poll" and (not state.exists() or state.read_text() != "saved"):
+    reply("failed")
+if not auth.is_file():
+    reply("login")
+# Keep app-server state separate from both the admin's own account and the shared directory.
+home = tempfile.TemporaryDirectory()
+os.symlink(auth, Path(home.name) / "auth.json")
+os.environ["CODEX_HOME"] = home.name
+for key in ("CODEX_ACCESS_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY"):
+    os.environ.pop(key, None)
+sys.argv[1:] = [exe, "shared"]
+''' + CODEX_STATUS_PY
+
 ADMIN_USAGE_PY = r'''
 import json, getpass, grp, os
 def sudoer(me):
@@ -15985,11 +16063,12 @@ class App:
         title = {"logs": "logs", "shell": "shell", "rebuild": "rebuild"}[action] + " · " + (c.get("service") or c["name"])
         return {"inner": docker_tab_inner(c, action), "title": title, "container": c["name"], "action": action}
 
-    def admin_usage(self) -> dict:
+    def admin_usage(self, conf=None) -> dict:
         """Claude use of every user on the server; {admin: False} for anyone not in its admin list."""
-        if not self.conf.configured:
+        conf = conf or self.conf
+        if not conf.configured:
             return {"admin": False}
-        return remote_python(self.conf, ADMIN_USAGE_PY, [], multiplex=bool(self.store.settings.get("sshMultiplex")),
+        return remote_python(conf, ADMIN_USAGE_PY, [], multiplex=bool(self.store.settings.get("sshMultiplex")),
                              timeout=20) or {"admin": False}
 
     claude_shared = None      # web: the gate's SharedClaudeLogin (one admin's setup-token for users without a login)
@@ -16000,6 +16079,15 @@ class App:
         if not (self.web and sh) or (conf.user, conf.host, str(conf.port)) != (self.conf.user, self.conf.host, str(self.conf.port)):
             return None
         return sh.token
+
+    def codex_shared_login(self, action):
+        conf = self.conf
+        if not conf.configured or not self.admin_usage(conf).get("admin"):
+            raise ApiError(403, "Server admin required")
+        if action not in ("status", "start", "poll"):
+            raise ApiError(400, "Invalid Codex login action")
+        return remote_python(conf, CODEX_SHARED_PY, [action],
+                             multiplex=bool(self.store.settings.get("sshMultiplex")), timeout=20)
 
     def shared_login(self, body=None) -> dict:
         """GET (body None) → {on, by, at, admin}; POST {token} — admins only; "" removes it. The token is never returned."""
@@ -19270,6 +19358,10 @@ class Handler(BaseHTTPRequestHandler):
             return app.usage.summary()
         if route == ("GET", "admin-usage"):
             return app.admin_usage()
+        if route == ("GET", "codex-shared-login"):
+            return app.codex_shared_login("status")
+        if route == ("POST", "codex-shared-login"):
+            return app.codex_shared_login(self._body().get("action"))
         if route == ("GET", "shared-login"):
             return app.shared_login()
         if route == ("POST", "shared-login"):

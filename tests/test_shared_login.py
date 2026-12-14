@@ -226,13 +226,79 @@ class SharedLoginSetting(unittest.TestCase):
             self.assertEqual(os.stat(st).st_mode & 0o777, 0o600)
 
 
+class CodexSharedLogin(unittest.TestCase):
+    def test_api_checks_admin_before_every_action(self):
+        app = mock.Mock(conf=sw.ServerConf("user", "server"))
+        with mock.patch.object(sw, "remote_python", return_value={"state": "login"}) as run:
+            app.admin_usage.return_value = {"admin": False}
+            for action in ("status", "start", "poll"):
+                with self.assertRaises(sw.ApiError) as err:
+                    sw.App.codex_shared_login(app, action)
+                self.assertEqual(err.exception.status, 403)
+            run.assert_not_called()
+            app.admin_usage.return_value = {"admin": True}
+            app.store.settings = {}
+            with self.assertRaises(sw.ApiError):
+                sw.App.codex_shared_login(app, "logout")
+            self.assertEqual(sw.App.codex_shared_login(app, "start"), {"state": "login"})
+            self.assertEqual(run.call_args.args[2], ["start"])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux SSH helper")
+    def test_device_login_stages_credentials_and_preserves_old_on_failure(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cli = root / "codex"
+            auth = root / "auth.json"
+            auth.write_text("old")
+            script = sw.CODEX_SHARED_PY.replace("/var/lib/codex-login/shared", tmp).replace(
+                "/usr/local/bin/codex", str(cli)).replace("os.path.ismount(root)", "True")
+            def call(action):
+                raw = subprocess.check_output([sys.executable, "-c", script, action],
+                                              env=dict(os.environ, HOME=tmp), timeout=5)
+                self.assertNotIn(b"secret", raw)
+                return json.loads(raw)
+            for success in (False, True):
+                cli.write_text("""#!/usr/bin/env python3
+import os, sys, json, time
+from pathlib import Path
+if sys.argv[1] == "app-server":
+    for line in sys.stdin:
+        msg = json.loads(line)
+        if "id" in msg:
+            print(json.dumps({"id":msg["id"], "result":{"account":{"type":"chatgpt"}}}), flush=True)
+    sys.exit()
+print("  ABCD-12345", flush=True)
+time.sleep(0.6)
+Path(os.environ["CODEX_HOME"], "auth.json").write_text(json.dumps({"auth_mode":"chatgpt","tokens":{"refresh_token":"secret"}}))
+sys.exit(%d)
+""" % (0 if success else 1))
+                cli.chmod(0o700)
+                self.assertEqual(call("start")["state"], "pending")
+                time.sleep(.15)
+                self.assertEqual(call("start").get("code"), "ABCD-12345")
+                self.assertEqual(auth.read_text(), "old")
+                for _ in range(30):
+                    result = call("poll")
+                    if result["state"] != "pending":
+                        break
+                    time.sleep(.08)
+                self.assertEqual(result["state"], "connected" if success else "failed")
+                if not success:
+                    self.assertEqual(auth.read_text(), "old")
+            self.assertIn("secret", auth.read_text())
+
+
 class SharedLoginBoxInDialog(unittest.TestCase):
     def test_card_sits_in_settings_claude_tab(self):
         """both Settings bodies (web + installed app) carry the card right under the Claude tab; Claude usage no longer does"""
         js = open(os.path.join(os.path.dirname(__file__), "..", "gui", "static", "app.js"), encoding="utf-8").read()
-        self.assertEqual(js.count("h('div', { class: 'sec' }, 'Claude'),\n"), 2)
-        self.assertEqual(js.count("'Claude'),\n      sharedLoginCard(),") + js.count("'Claude'),\n        sharedLoginCard(),"), 2)
-        usage = js[js.index("function usageDialog"):js.index("function sharedLoginCard")]
+        self.assertEqual(js.count("...sharedPages,"), 2)
+        pages = js[js.index("var sharedPages ="):js.index("var sharing = page(")]
+        self.assertLess(pages.index("page('Claude'"), pages.index("claudeLogin),"))
+        self.assertLess(pages.index("claudeLogin),"), pages.index("page('Codex'"))
+        self.assertIn("access: claudeLogin.admin", pages)
+        usage = js[js.index("function usageDialog"):js.index("function codexAdminCard")]
         self.assertNotIn("shared-login", usage)
 
 

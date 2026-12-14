@@ -494,6 +494,7 @@
       var words = search.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
       var matches = 0;
       groups.forEach(function (g, i) {
+        if (g.access && !g.allowed) return;
         var visible = !words.length && i === selected;
         g.cards.forEach(function (card) {
           var text = (g.title + ' ' + card.textContent + ' ' + (card.dataset.keywords || '')).toLowerCase();
@@ -506,6 +507,8 @@
         g.pane.classList.toggle('hidden', !visible);
         if (!visible) return;
         matches++;
+        var login = g.pane.querySelector('.codex-admin');
+        if (login) login.refresh();
         var panel = g.pane.querySelector('.service-panel');
         if (panel && !panel.closest('.setting-card').classList.contains('hidden') &&
             (!panel.childNodes.length || !words.length)) panel.refresh(false);
@@ -518,9 +521,22 @@
       g.button = h('button', { class: 'set-tab', onclick: function () {
         selected = i; search.value = ''; localStorage.setItem('sw-set-tab', g.title); show();
       } }, actionIcon(g.icon), g.title);
-      rail.append(g.button);
+      if (g.access) {
+        var slot = h('div', { style: 'display:contents' });
+        var paneSlot = h('div', { style: 'display:contents' });
+        panes.append(paneSlot);
+        rail.append(slot);
+        g.access.then(function (allowed) {
+          if (allowed) {
+            g.allowed = true;
+            slot.append(g.button);
+            paneSlot.append(g.pane);
+          } else if (selected === i) selected = 0;
+          show();
+        });
+      } else rail.append(g.button);
       g.pane = h('div', { class: 'set-group hidden' }, h('div', { class: 'set-title' }, g.title), g.cards);
-      panes.append(g.pane);
+      if (!g.access) panes.append(g.pane);
     });
     panes.append(empty);
     search.addEventListener('input', show);
@@ -3033,7 +3049,7 @@
       { icon: 'history', label: 'Continue last chat', disabled: !r, action: function () { resumeLatest(p.name); } },
       { icon: 'history', label: 'History…', action: function () { historyDialog(p.name); } },
       { icon: 'claude', label: claudeDefault() ? 'Sessions — running and past…' : 'Claude sessions — running and past…', disabled: !r, k: runningOf(p.name).length ? runningOf(p.name).length + ' running' : '', action: function () { claudeSessionsDialog(p); } },
-      { icon: 'edit', label: 'Starter message…', disabled: !r, k: p.starter ? 'on' : '', action: function () { starterDialog(p); } },
+      { icon: 'edit', label: 'Starter message…', disabled: !r && !p.deviceOnly && !p.local, k: p.starter ? 'on' : '', action: function () { starterDialog(p); } },
       { icon: 'claude', label: 'Claude text terminal (TUI)', disabled: !r || !!p.localOnly, action: function () { openSession({ kind: 'claude', where: 'server', project: p.name }); } },
       { header: 'Files & editors', icon: 'files' },
       { icon: 'files', label: 'Files', disabled: !r && !p.localExists, action: function () { openFiles(p); } },
@@ -5129,10 +5145,11 @@
     function page(title, icon, category) {
       return { title: title, icon: icon, category: category, cards: Array.prototype.slice.call(arguments, 3).filter(Boolean) };
     }
+    var claudeLogin = sharedLoginCard();
     var sharedPages = [
       page('Claude', 'claude', 'Assistants',
         card('Claude login', 'claude',
-          sharedLoginCard()),
+          claudeLogin),
         card('Command and permissions', 'terminal',
           h('div', { class: 'row' },
             field('Command', inp('claudeCmd', { class: 'inp mono' })),
@@ -5144,6 +5161,8 @@
           h('div', { class: 'row' }, field('Auto-compact a quiet chat after (min, 0 = off)', inp('autoCompactMin', { type: 'number', min: 0, max: 55, class: 'inp mono', title: 'Claude keeps a chat cached for 1 hour; compacting before that keeps the next message cheap' })),
             field('…when its context is at least (k tokens)', inp('autoCompactK', { type: 'number', min: 10, max: 1000, class: 'inp mono' }))),
           h('div', { class: 'row' }, field('Auto-compact while working at (k tokens, 0 = off)', inp('autoCompactWorkK', { type: 'number', min: 0, max: 1000, class: 'inp mono', title: 'As soon as an answer ends with this much context, the chat is compacted (cheap while cached)' }))))),
+      Object.assign(page('Codex', 'codex', 'Assistants',
+        card('Shared server login', 'codex', codexAdminCard())), { access: claudeLogin.admin }),
       page('AI', 'codex', 'Assistants',
         card('New conversations', 'chat',
           providerField()),
@@ -6503,10 +6522,52 @@
     }).catch(function () {});
   }
 
+  function codexAdminCard() {
+    var box = h('div', { class: 'slogin codex-admin' }), busy = false, timer;
+    function load(action) {
+      if (busy) return;
+      busy = true;
+      clearTimeout(timer);
+      if (action !== 'poll') box.replaceChildren(h('span', { class: 'muted' }, action ? 'Starting sign-in…' : 'Checking…'));
+      api(action ? 'POST' : 'GET', 'codex-shared-login', action ? { action: action } : undefined)
+        .then(function (r) {
+          busy = false;
+          if (box.isConnected === false) return;
+          var pending = r.state === 'pending', ok = r.state === 'connected';
+          var label = { connected: 'Signed in', login: 'Sign in required', missing: 'Codex is not installed',
+            unconfigured: 'Shared login storage is unavailable', failed: 'Sign-in failed or expired',
+            pending: r.code ? 'Waiting for approval' : 'Getting device code…' }[r.state] || 'Unable to verify login';
+          var head = h('div', { class: 'slogin-head', role: 'status' },
+            h('span', { class: 'sdot ' + (ok ? 'on' : pending ? '' : 'err') }), h('b', null, label));
+          box.replaceChildren(head);
+          if (pending) {
+            if (r.code) box.append(h('div', { class: 'svc' },
+              h('b', { class: 'mono', style: 'user-select:all' }, r.code),
+              h('button', { class: 'btn sm', onclick: function () { copyText(r.code); } }, 'Copy code'),
+              h('a', { class: 'btn primary', href: 'https://auth.openai.com/codex/device', target: '_blank', rel: 'noopener noreferrer' }, 'Open ChatGPT ↗')));
+            timer = setTimeout(function () { if (document.body.contains(box)) load('poll'); }, 3000);
+            return;
+          }
+          head.append(h('button', { class: 'btn sm', onclick: function () { load(); } }, 'Refresh'));
+          if (r.state !== 'unconfigured' && r.state !== 'missing') {
+            box.append(h('div', { class: 'muted' }, 'Signing in updates all linked server users. Personal logins stay separate.'),
+              h('button', { class: 'btn primary', onclick: function () { load('start'); } }, ok ? 'Sign in again' : 'Sign in with ChatGPT'));
+          }
+          if (r.limits) box.append.apply(box, limitRows(r.limits));
+        }).catch(function () {
+          busy = false;
+          box.replaceChildren(h('span', { class: 'add-err' }, 'Could not check server login. '),
+            h('button', { class: 'btn sm', onclick: function () { load(); } }, 'Retry'));
+        });
+    }
+    box.refresh = function () { if (!box.childNodes.length) load(); };
+    return box;
+  }
+
   // Settings → Claude: one admin's Claude login for users without their own; a live dot shows its state
   function sharedLoginCard() {
     var box = h('div', { class: 'slogin' }, h('div', { class: 'slogin-head' }, h('span', { class: 'sdot' }), h('b', null, 'Shared Claude login'), h('span', { class: 'muted' }, 'Checking…')));
-    api('GET', 'shared-login').then(function (r) { sharedLoginBox(box, r); }).catch(function (e) {
+    box.admin = api('GET', 'shared-login').then(function (r) { sharedLoginBox(box, r); return r.admin === true; }).catch(function (e) {
       box.textContent = '';
       box.append(h('div', { class: 'slogin-head' }, h('span', { class: 'sdot err' }), h('b', null, 'Shared Claude login'), h('span', { class: 'add-err' }, 'Could not load: ' + ((e && e.message) || 'no answer from the app'))));
     });
@@ -6701,7 +6762,6 @@
         items.push({ label: n + ': ' + chatName(), grp: n, action: function () { openSession({ kind: 'chat', project: n }); } });
         items.push({ label: n + ': ' + chatName() + ', continue last chat', grp: n, action: function () { resumeLatest(n); } });
         items.push({ label: n + ': Claude sessions — running and past', grp: n, action: function () { claudeSessionsDialog(p); } });
-        items.push({ label: n + ': starter message for new chats', grp: n, action: function () { starterDialog(p); } });
         agentItems(p, n + ': ').forEach(function (it) { if (!it.disabled) items.push(Object.assign({ grp: n }, it)); });
         items.push({ label: n + ': Claude, past chats…', grp: n, action: function () { pickClaudeSession(n, function (sid, title) { openSession({ kind: 'chat', project: n, resume: sid, title: 'Claude · ' + title }); }); } });
         items.push({ label: n + ': server terminal', grp: n, action: function () { openSession({ kind: 'shell', where: 'server', project: n }); } });
@@ -6709,6 +6769,7 @@
         items.push({ label: n + ': docker containers — logs, restart, ports', grp: n, action: function () { dockerDialog(p); } });
         items.push({ label: n + ': port forwarding', grp: n, action: function () { tunnelsDialog(p); } });
       }
+      if (hasRemote(p) || p.deviceOnly || p.local) items.push({ label: n + ': starter message for new chats', grp: n, action: function () { starterDialog(p); } });
       projectTunnels(n).forEach(function (t) {
         items.push({ id: n + ': tunnel ' + t.name, label: n + ': ' + (t.on ? 'disconnect ' : 'connect ') + t.name + ' (localhost:' + t.localPort + ')', grp: n, action: function () { toggleTunnel(t); } });
       });

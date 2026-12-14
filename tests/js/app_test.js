@@ -178,6 +178,7 @@ global.fetch = (url, opts) => {
   else if (url.startsWith('/api/ai-status/')) res = { state: 'connected', limits: { secondary: { usedPercent: 13, windowDurationMins: 10080, resetsAt: 1800000000 } } };
   else if (url === '/api/usage') res = usage;
   else if (url === '/api/admin-usage') res = adminUsage;
+  else if (url === '/api/codex-shared-login') res = body ? { state: 'pending', code: 'ABCD-12345' } : { state: 'login' };
   else if (url === '/api/shared-login' && global.sharedLoginErr) return Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({ error: global.sharedLoginErr }) });
   else if (url === '/api/shared-login' && body && body.use) res = { on: true, by: '', admin: true, own: 'live', pref: body.use, using: body.use === 'own' ? 'own' : 'shared' };
   else if (url === '/api/shared-login') res = Object.assign({ on: !!(body && body.token), by: 'esi', at: 1, admin: true }, global.sharedLogin || {});
@@ -351,6 +352,27 @@ const tests = {
     assert.deepStrictEqual(post.body, { text: '  Read the memory files first.  ' });
     assert.strictEqual(global.SW.project('cheshmeh').starter, 'Read the memory files first.');
     document.body.querySelector('#modal-root').replaceChildren();
+  },
+
+  async 'device-only project can save a starter without a remote'() {
+    const p = global.SW.project('cheshmeh');
+    const before = { ...p };
+    try {
+      Object.assign(p, { remote: '', deviceOnly: true, localExists: true });
+      q('.act.more')[0].click();
+      const button = q('button').find(b => b.textContent.startsWith('Starter message…'));
+      assert.ok(!button.disabled);
+      button.click();
+      const modal = q('.modal').pop();
+      modal.querySelector('textarea').value = 'Local instructions';
+      q('.btn.primary', modal).pop().click();
+      await settle();
+      assert.strictEqual(p.starter, 'Local instructions');
+    } finally {
+      delete p.deviceOnly;
+      Object.assign(p, before);
+      document.body.querySelector('#modal-root').replaceChildren();
+    }
   },
 
   async 'Local only confirms both paths before detaching the existing project'() {
@@ -3573,6 +3595,32 @@ const tests = {
     assert.ok(tab.effortSel.classList.contains('hidden'), 'no Claude effort for another AI');
     global.SW.closeTab(tab); await settle();
     global.fakeAgents.forEach((a) => { a.on = false; });
+  },
+  async 'Settings → Codex is admin-only and starts server device login'() {
+    for (const admin of [false, true]) {
+      global.sharedLogin = { admin };
+      document.body.querySelector('#modal-root').replaceChildren();
+      document.body.querySelector('#btn-settings').click();
+      q('button').find(b => b.textContent.trim() === 'Settings…').click();
+      for (let i = 0; i < 6; i++) await settle();
+      const m = q('.modal').pop(), tabs = q('.set-tab', m);
+      const idx = tabs.findIndex(b => b.textContent === 'Codex');
+      if (!admin) {
+        assert.strictEqual(idx, -1);
+        assert.strictEqual(q('.codex-admin', m).length, 0);
+        continue;
+      }
+      assert.strictEqual(idx, tabs.findIndex(b => b.textContent === 'Claude') + 1);
+      tabs[idx].click();
+      await settle();
+      const box = q('.codex-admin', m)[0];
+      q('button', box).find(b => b.textContent === 'Sign in with ChatGPT').click();
+      await settle();
+      assert.match(box.textContent, /ABCD-12345/);
+      assert.ok(calls.some(c => c.url === '/api/codex-shared-login' && c.body && c.body.action === 'start'));
+    }
+    delete global.sharedLogin;
+    localStorage.setItem('sw-set-tab', '');
   },
 
 };

@@ -59,7 +59,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.99.12"
+VERSION = "1.99.13"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -5140,6 +5140,20 @@ print(json.dumps(status))
 
 
 def codex_executable():
+    if IS_WIN:
+        # npm also ships an extensionless POSIX shell script that CreateProcess rejects.
+        for name in ("codex.exe", "codex.cmd", "codex.bat"):
+            exe = which(name)
+            if exe:
+                return exe
+        machine = os.getenv("PROCESSOR_ARCHITEW6432") or os.getenv("PROCESSOR_ARCHITECTURE", "")
+        arch = {"AMD64": "x64", "ARM64": "arm64", "X86": "ia32"}.get(machine.upper())
+        if arch:
+            pattern = f".vscode/extensions/openai.chatgpt-*/bin/win32-{arch}/codex.exe"
+            matches = [p for p in Path.home().glob(pattern) if p.is_file()]
+            if matches:
+                return str(max(matches, key=lambda p: p.stat().st_mtime))
+        return "codex.exe"
     exe = which("codex")
     if exe:
         return exe

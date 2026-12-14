@@ -2628,3 +2628,12 @@ In gui/acp_bridge.py setup and init_answer list root rule filenames only. AGENTS
 ## 262. Codex restart recovery (1.99.12, 42e69c7)
 
 Codex thread/start assigns IDs before an empty thread has a rollout. gui/server.py ChatSession._handle_event hides transient init IDs until user events so _save_live skips blank chats. App.install_update checks active Codex sessions, POST update accepts interruptCodex only on confirmation in gui/static/app.js. gui/acp_bridge.py reports missing history separately. gui/static/chat.js offers history, new chat or retry without silently replacing a missing thread. Test test_codex, Updates, BashScript syntax, chat_test.js and app_test.js.
+
+## 263. Chat safety notices and network approvals (v1.99.13)
+- gui/acp_bridge.py CodexBridge forwards guardian warnings, review denials, retry/error details and safety events as _notice. Replay failed turns from thread/resume. Include network destination and extra permissions in command cards. Answer item/permissions/requestApproval with the original profile or {}, scoped to this turn. No changes to sandbox defaults.
+- gui/static/chat.js onEvent, onStream, onAssistant and onPermission render plain-text copyable warnings, Claude refusal, blocked paths, retries, denials and full result errors. app.css styles cards and the unread indicator. app.js activate clears it. Existing ChatSession event replay only, no separate permanent log or new endpoints. Provider history may omit transient notices.
+- Tests: python3 -m unittest discover -s tests -p test_codex.py and node tests/js/chat_test.js.
+
+## 264. Windows local Codex launch (v1.99.13)
+- gui/server.py codex_executable selects explicit .exe/.cmd/.bat names to avoid launching npm's POSIX script (WinError 193). Restrict VS Code fallback to win32 and host architecture. Shared by local chat and account status. Existing bridge handles batch files. No UI or SSH changes.
+- Tests: python3 -m unittest discover -s tests -p test_codex.py (simulated Windows lookup and batch arguments).

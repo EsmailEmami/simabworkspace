@@ -1271,6 +1271,29 @@
     }
   };
 
+  function noticeText(parts) {
+    return parts.filter(function (x) { return typeof x === 'string' && x.trim(); }).join('\n');
+  }
+
+  function noticeBody(text) {
+    return h('div', { class: 'notice-body' },
+      h('pre', { dir: 'auto' }, text),
+      h('button', { class: 'btn sm', onclick: function () {
+        Promise.resolve().then(function () { return navigator.clipboard.writeText(text); })
+          .then(function () { toast('Copied', 'ok'); }).catch(fail);
+      } }, 'Copy'));
+  }
+
+  P.notice = function (title, text, historical) {
+    var danger = /violation|denied|blocked|error/i.test(title);
+    this.add(h('div', { class: 'perm-card ai-notice' + (danger ? ' blocked' : ''), role: 'note' },
+      h('strong', null, title), text ? noticeBody(text) : null));
+    if (!historical && this.mark('has-warning')) {
+      var self = this;
+      toast(title + ' — ' + this.info.title, 'warn', { onclick: function () { SW.activate(self); } });
+    }
+  };
+
   P.onEvent = function (e) {
     var self = this;
     if (e && typeof e.session_id === 'string' && /^[0-9a-f-]{36}$/.test(e.session_id)) this.sessionId = e.session_id;
@@ -1285,14 +1308,34 @@
           this.system('— resumed —', 'mark');
         }
         break;
+      case '_notice':
+        this.notice(e.title, e.text, e.historical);
+        if (!e.historical) this.lastNoticeError = e.errorMessage;
+        break;
+      case 'warning': case 'error': case 'safety_warning': case 'safeguard':
+        this.notice(e.type === 'error' ? 'Agent error' : 'Warning',
+          noticeText([e.message, e.text, e.error && e.error.message, e.reason]));
+        break;
       case 'stream_event': this.onStream(e); break;
       case 'assistant': this.onAssistant(e); this.activity(); break;
       case 'user': this.onUser(e); break;
       case 'result':
+        if (Array.isArray(e.errors)) {
+          var details = noticeText(e.errors.filter(function (x) { return x !== e.result; }));
+          if (details) this.notice('Agent error', details);
+        }
+        if (e.stop_reason === 'refusal' && !this.refusalShown) this.notice('Response declined', 'refusal');
+        this.refusalShown = false;
+        if (Array.isArray(e.permission_denials) && e.permission_denials.length) {
+          this.notice('Permission denied', noticeText(e.permission_denials.map(function (d) {
+            return noticeText([d.tool_name, d.reason, d.blocked_path]);
+          })));
+        }
         if (this.codex && e.is_error && /codex login|not logged in|401 unauthorized|authentication required/i.test(e.result)) {
           this.setBusy(false);
           this.codexState('login', e.result);
         } else this.onResult(e);
+        this.lastNoticeError = null;
         break;
       case 'system':
         if (e.subtype === 'init') {
@@ -1303,6 +1346,13 @@
           if (this.codex && e.model) { this.model = e.model; this.setModelValue(e.model); }
         } else if (/^task_(started|progress|notification)$/.test(e.subtype || '')) {
           this.onTask(e);
+        } else if (e.subtype === 'api_retry') {
+          this.notice('API retry', noticeText([e.attempt ? 'Attempt ' + e.attempt + (e.max_retries ? ' of ' + e.max_retries : '') : '',
+            e.retry_delay_ms != null ? 'Retry in ' + e.retry_delay_ms + ' ms' : '',
+            e.error_status ? 'HTTP ' + e.error_status : '', e.error, e.message]));
+        } else if (/warning|safety|safeguard|policy|sandbox|denied|blocked|api_error/i.test(e.subtype || '')) {
+          this.notice(e.subtype.replace(/_/g, ' '), noticeText([e.message, e.text, e.reason, e.error,
+            e.error && e.error.message, e.blocked_path, e.details]));
         } else if (e.subtype === 'compact_boundary') {
           this.system('— conversation compacted —', 'mark');
         }
@@ -1380,6 +1430,10 @@
   P.onStream = function (e) {
     var ev = e.event || {};
     if (e.parent_tool_use_id) return;
+    if (ev.type === 'message_delta' && ev.delta && ev.delta.stop_reason === 'refusal' && !this.refusalShown) {
+      this.notice('Response declined', 'refusal');
+      this.refusalShown = true;
+    }
     if (ev.type === 'message_start') {
       this.draft = { id: ev.message && ev.message.id, blocks: {} };
       this.setBusy(true);
@@ -1492,6 +1546,10 @@
   P.onAssistant = function (e) {
     var self = this;
     var msg = e.message || {};
+    if (msg.stop_reason === 'refusal' && !this.refusalShown) {
+      this.notice('Response declined', 'refusal');
+      this.refusalShown = true;
+    }
     (msg.content || []).forEach(function (b) {
       var f = b.type === 'tool_use' && b.input && (b.input.file_path || b.input.notebook_path);
       if (typeof f === 'string' && f[0] === '/') self.usedFiles[f] = 1;
@@ -1791,7 +1849,7 @@
     if (speech.trim() && window.SWSound && window.speechSynthesis) line.append(this.readBtn(speech));
     if (err && e.result) {
       var hint = !this.agent && apiErrorHint(String(e.result));
-      line.append(h('div', { dir: 'auto' }, String(e.result).slice(0, 500)));
+      if (this.lastNoticeError !== e.result) line.append(noticeBody(String(e.result)));
       if (hint) line.append(h('div', { class: 'rl-hint' }, hint));
       var again = (this.history || [])[this.history.length - 1];
       if (hint && again && !this.replaying) {
@@ -1915,8 +1973,13 @@
     reason.addEventListener('keydown', function (ev) { if (ev.key === 'Enter') { ev.preventDefault(); self.answer(rid, false, false, reason.value); } });
     var card = h('div', { class: 'perm-card' },
       h('div', { class: 'perm-title' }, 'Allow ', h('b', null, TOOL_FA[name] || name), ' ', toolSummary(this, name, req.input)),
+      req.input && req.input.network ? noticeBody('Network access\n' + JSON.stringify(req.input.network, null, 2)) : null,
+      req.input && req.input.additionalPermissions ? noticeBody('Additional permissions\n' + JSON.stringify(req.input.additionalPermissions, null, 2)) : null,
+      name === 'Permissions' ? h('strong', null, 'This turn only') : null,
+      req.blocked_path ? noticeBody('Blocked path: ' + req.blocked_path) : null,
+      req.message && req.message !== req.decision_reason ? noticeBody(String(req.message)) : null,
       req.decision_reason ? h('div', { class: 'perm-reason', dir: 'auto' }, String(req.decision_reason)) : null,
-      h('div', { class: 'perm-detail' }, toolDetail(this, name, req.input)),
+      h('div', { class: 'perm-detail' }, name === 'Permissions' ? noticeBody(JSON.stringify(req.input, null, 2)) : toolDetail(this, name, req.input)),
       actions, reason);
     this.perms[rid] = card;
     this.add(card);

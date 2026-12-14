@@ -150,7 +150,7 @@ class Bridge:
             raise RuntimeError(f"{self.name} did not answer {method}")
         if w[2] is not None:
             e = w[2]
-            raise AgentError(e.get("code"), str(e.get("message") or e)[:500], e.get("data"))
+            raise AgentError(e.get("code"), str(e.get("message") or e), e.get("data"))
         return w[1] if isinstance(w[1], dict) else {}
 
     def notify(self, method, params):
@@ -497,7 +497,7 @@ class Bridge:
             txt = ro.get("output") if isinstance(ro, dict) and isinstance(ro.get("output"), str) else \
                 ro if isinstance(ro, str) else json.dumps(ro, ensure_ascii=False)[:20000]
         out({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid,
-                                                                       "content": txt or "", "is_error": t.get("status") == "failed"}]},
+                                                                       "content": txt or "", "is_error": t.get("status") in ("failed", "declined", "denied")}]},
              "session_id": self.sid, "parent_tool_use_id": None})
 
     def finish_tools(self):
@@ -670,6 +670,8 @@ class CodexBridge(Bridge):
             for turn in thread.get("turns") or []:
                 for item in turn.get("items") or []:
                     self.item(item, True)
+                if turn.get("error"):
+                    self.error_notice(turn["error"], historical=True)
             self.loading = False
         except Exception as e:
             login_error = any(word in str(e).lower() for word in ("unauthorized", "401", "not logged in", "authentication required", "token expired"))
@@ -797,8 +799,18 @@ class CodexBridge(Bridge):
 
     def _agent_request(self, m):
         method, p = m["method"], m.get("params") or {}
+        if p.get("threadId") not in (None, self.sid):
+            self.send({"id": m["id"], "error": {"code": -32602, "message": "Wrong thread"}})
+            return
         if method == "item/commandExecution/requestApproval":
             name, inp = "Bash", {"command": p.get("command") or "", "description": p.get("reason") or ""}
+            if p.get("networkApprovalContext"):
+                inp["network"] = {k: v for k, v in p["networkApprovalContext"].items()
+                                  if k in ("host", "protocol", "port")}
+            if p.get("additionalPermissions"):
+                inp["additionalPermissions"] = p["additionalPermissions"]
+        elif method == "item/permissions/requestApproval":
+            name, inp = "Permissions", {"permissions": p.get("permissions") or {}, "reason": p.get("reason") or ""}
         elif method == "item/fileChange/requestApproval":
             name, inp = "Edit", {"file_path": p.get("grantRoot") or self.cwd, "description": p.get("reason") or ""}
         elif method == "item/tool/requestUserInput":
@@ -809,18 +821,21 @@ class CodexBridge(Bridge):
         else:
             return super()._agent_request(m)
         rid = "codex-" + uuid.uuid4().hex
-        self.asks[rid] = (m["id"], inp.get("questions"))
+        self.asks[rid] = (m["id"], inp.get("questions"), inp.get("permissions"))
         out({"type": "control_request", "request_id": rid, "request": {"subtype": "can_use_tool",
-             "tool_name": name, "input": inp, "tool_use_id": p.get("itemId") or rid}})
+             "tool_name": name, "input": inp, "tool_use_id": p.get("itemId") or rid,
+             "decision_reason": p.get("reason") if name == "Edit" else None}})
 
     def answer_ask(self, rid, resp):
         pending = self.asks.pop(rid, None)
         if not pending:
             return
-        jid, questions = pending
+        jid, questions, permissions = pending
         allow = (resp or {}).get("behavior") == "allow"
         result = {"decision": "accept" if allow else "decline"}
-        if questions:
+        if permissions is not None:
+            result = {"permissions": permissions if allow else {}, "scope": "turn"}
+        elif questions:
             data = (resp.get("updatedInput") or {}) if allow else {}
             answers = data.get("answers", {})
             field = "id" if data.get("byQuestionId") else "question"
@@ -854,6 +869,20 @@ class CodexBridge(Bridge):
                 self.tool_done(tid)
                 del self.tools[tid]
 
+    def notice(self, title, *parts, historical=False, error_message=None):
+        text = "\n".join(str(x) for x in parts if isinstance(x, (str, int)) and x)
+        out({"type": "_notice", "title": title, "text": text, "historical": historical, "errorMessage": error_message})
+
+    def error_notice(self, error, retry=False, historical=False):
+        info = error.get("codexErrorInfo")
+        code = next(iter(info), "") if isinstance(info, dict) else str(info or "")
+        title = "API retry" if retry else "Agent error"
+        if "policy" in code.lower() or "safety" in code.lower():
+            title = "Policy violation"
+        elif "sandbox" in code.lower():
+            title = "Sandbox restriction"
+        self.notice(title, error.get("message"), error.get("additionalDetails"), code, historical=historical, error_message=error.get("message"))
+
     def event(self, method, p):
         if method == "account/rateLimits/updated":
             rate = p.get("rateLimits") or {}
@@ -863,9 +892,30 @@ class CodexBridge(Bridge):
             if windows:
                 out({"type": "_codex_limits", "limits": windows, "at": int(time.time())})
             return
+        if p.get("threadId") not in (None, self.sid):
+            return
+        if method in ("warning", "configWarning", "deprecationNotice", "guardianWarning"):
+            self.notice("Safety warning" if method == "guardianWarning" else "System warning",
+                        p.get("summary"), p.get("message"), p.get("details"))
+            return
         if not self.sid or p.get("threadId") != self.sid:
             return
-        if method == "thread/tokenUsage/updated":
+        if method == "error":
+            error = p.get("error") or {}
+            self.last_error = None if p.get("willRetry") else error
+            self.error_notice(error, p.get("willRetry"))
+        elif method == "item/autoApprovalReview/completed":
+            review = p.get("review") or {}
+            if review.get("status") != "approved":
+                self.notice("Permission denied" if review.get("status") == "denied" else "Approval review",
+                            review.get("status"), review.get("riskLevel"), review.get("rationale"), review.get("reason"))
+        elif method == "autoApprovalReview/strictReviewRequired":
+            self.notice("Strict review required", p.get("message"), p.get("reason"))
+        elif method == "model/safetyBuffering/updated":
+            self.notice("Safety review", p.get("status"), p.get("message"), p.get("model"))
+        elif any(k in method.lower() for k in ("warning", "safeguard", "safety", "policyviolation", "sandbox")):
+            self.notice("Safety warning", method, p.get("message"), p.get("reason"), p.get("details"))
+        elif method == "thread/tokenUsage/updated":
             usage = p.get("tokenUsage") or {}
             last = usage.get("last") or {}
             out({"type": "_context", "used": last.get("totalTokens"), "limit": usage.get("modelContextWindow")})
@@ -888,6 +938,10 @@ class CodexBridge(Bridge):
                 out({"type": "_turn_diff", "diff": self.turn_diff[:500000], "truncated": len(self.turn_diff) > 500000})
                 self.turn_diff = ""
             ok = turn["status"] == "completed"
+            error = turn.get("error")
+            if error and error != getattr(self, "last_error", None):
+                self.error_notice(error)
+            self.last_error = None
             self.result(self.started, "success" if ok else "error_during_execution",
                         "".join(self.turn_text) if ok else (turn.get("error") or {}).get("message") or turn["status"])
             self.finished.set()

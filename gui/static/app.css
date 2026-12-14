@@ -377,6 +377,13 @@ details.thinking.live summary { animation: pulse 1.4s infinite; }
 .sysline.err { text-align: left; color: #f7a1b0; background: #1c1013; border: 1px solid #5a2633; border-radius: 7px; padding: 7px 10px; font: 12.5px var(--ui); }
 .result-line { font: 11px var(--mono); color: var(--faint); }
 .result-line.err { color: var(--err); }
+.tab.has-warning .ttl::before { content: "⚠ "; color: var(--warn); }
+.ai-notice { border-inline-start: 3px solid var(--warn); }
+.ai-notice strong { color: var(--warn); }
+.ai-notice.blocked { border-inline-start-color: var(--err); }
+.ai-notice.blocked strong { color: var(--err); }
+.notice-body { min-width: 0; max-width: 100%; }
+.notice-body pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 45vh; overflow: auto; font: inherit; user-select: text; }
 .result-line .rl-hint { color: var(--muted, var(--faint)); margin-top: 2px; font-family: var(--sans, inherit); }
 .result-line .rl-retry { margin-top: 4px; font: 11px var(--mono); padding: 2px 8px; }
 .result-line .rl-fresh .rl-retry { margin-right: 6px; }

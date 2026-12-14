@@ -2111,7 +2111,7 @@
     S.active = tab;
     $('#empty').classList.add('hidden');
     g.renderEmpty();
-    tab.el.classList.remove('activity', 'bell', 'done');
+    tab.el.classList.remove('activity', 'bell', 'done', 'has-warning');
     tab.ensureOpen();
     sessionStorage.setItem('sw-active', tab.id);
     tab.el.scrollIntoView({ block: 'nearest', inline: 'nearest' });

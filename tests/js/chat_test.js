@@ -47,6 +47,36 @@ function newTab() {
 const byClass = (el, c) => el.querySelectorAll('.' + c);
 
 const tests = {
+  'Safety cards preserve text and mark only live inactive chats'() {
+    const { tab } = newTab();
+    tab.inView = () => false;
+    tab.replaying = true;
+    tab.onEvent({type:'system', subtype:'api_retry', attempt:2, retry_delay_ms:1200});
+    assert.ok(tab.msgs.textContent.includes('1200 ms'));
+    assert.ok(!tab.el.classList.contains('has-warning'));
+    tab.replaying = false;
+    const message = 'x'.repeat(800) + '<end>';
+    tab.onEvent({type:'_notice', title:'Policy violation', text:message, errorMessage:message});
+    tab.onEvent({type:'result', is_error:true, result:message});
+    assert.ok(tab.el.classList.contains('has-warning'));
+    assert.strictEqual(tab.msgs.textContent.split(message).length, 2);
+    tab.onEvent({type:'result', is_error:true, result:message + 'tail', permission_denials:[{tool_name:'Read'}]});
+    assert.ok(tab.msgs.textContent.includes(message + 'tail'));
+    assert.ok(tab.msgs.textContent.includes('Permission denied'));
+  },
+  'Claude refusal appears once across stream and result'() {
+    const { tab } = newTab();
+    tab.onEvent({type:'stream_event', event:{type:'message_delta',delta:{stop_reason:'refusal'}}});
+    tab.onEvent({type:'result',stop_reason:'refusal',is_error:true,errors:['Provider explanation']});
+    assert.strictEqual(tab.msgs.textContent.split('Response declined').length, 2);
+    assert.ok(tab.msgs.textContent.includes('Provider explanation'));
+  },
+  'Permission cards expose network context and Claude blocked paths'() {
+    const { tab } = newTab();
+    tab.onEvent({type:'control_request', request_id:'n', request:{subtype:'can_use_tool',tool_name:'Bash',
+      input:{command:'echo test',network:{host:'test.invalid'}},blocked_path:'/example',message:'Check access'}});
+    for (const piece of ['test.invalid','/example','Check access']) assert.ok(tab.perms.n.textContent.includes(piece));
+  },
   'Composer groups native pickers, attachment and conversation controls'() {
     const { tab } = newTab();
     const bar = tab.composerEl.querySelector('.cbar');

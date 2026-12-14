@@ -25,6 +25,57 @@ class Codex(unittest.TestCase):
         self.b.send = Mock()
         self.store = sw.Store(Path(self.cwd) / "gui.json")
 
+    def test_safety_notices(self):
+        b = self.b
+        b.sid, b.started, b.finished = "a", 0, threading.Event()
+        b.event("guardianWarning", {"threadId": "b", "message": "other"})
+        self.assertFalse(self.events)
+        b.event("guardianWarning", {"threadId": "a", "message": "blocked", "secret": "omit"})
+        self.assertEqual(self.events[-1]["text"], "blocked")
+        b.event("item/autoApprovalReview/completed", {"threadId": "a", "review": {
+            "status": "denied", "rationale": "reason"}})
+        self.assertIn("reason", self.events[-1]["text"])
+        error = {"message": "x" * 800, "codexErrorInfo": "misalignmentPolicyViolation"}
+        b.event("error", {"threadId": "a", "error": error})
+        b.event("turn/completed", {"threadId": "a", "turn": {"status": "failed", "error": error}})
+        self.assertEqual([x["title"] for x in self.events if x["type"] == "_notice"],
+                         ["Safety warning", "Permission denied", "Policy violation"])
+        self.assertEqual(self.events[-1]["result"], error["message"])
+
+    def test_network_and_turn_only_permissions(self):
+        b = self.b
+        b.sid = "a"
+        b._agent_request({"id": 1, "method": "item/commandExecution/requestApproval",
+                          "params": {"networkApprovalContext": {"host": "test.invalid", "protocol": "https", "cookie": "omit"}}})
+        self.assertEqual(self.events[-1]["request"]["input"]["network"], {"host": "test.invalid", "protocol": "https"})
+        requested = {"network": {"enabled": True}}
+        for choice in ("allow", "deny"):
+            b._agent_request({"id": 2, "method": "item/permissions/requestApproval",
+                              "params": {"permissions": requested}})
+            b.answer_ask(self.events[-1]["request_id"], {"behavior": choice, "updatedInput": {"permissions": {"extra": True}}})
+            b.send.assert_called_with({"id": 2, "result": {"scope": "turn", "permissions": requested if choice == "allow" else {}}})
+
+    def test_windows_codex_skips_extensionless_npm_script(self):
+        files = {"codex": "C:/Program Files/npm/codex", "codex.cmd": "C:/Program Files/npm/codex.cmd"}
+        with patch.object(sw, "IS_WIN", True), patch.object(sw, "which", side_effect=files.get):
+            exe = sw.codex_executable()
+        self.assertEqual(exe, files["codex.cmd"])
+        with patch.object(bridge.os, "name", "nt"), patch.object(bridge.shutil, "which", return_value=exe):
+            self.assertEqual(bridge.resolve([exe, "app-server"]), ["cmd.exe", "/c", exe, "app-server"])
+
+    def test_windows_codex_extension_filters_platform_and_arch(self):
+        home = Path(self.cwd)
+        root = home / ".vscode/extensions/openai.chatgpt-1/bin"
+        for name in ("win32-x64/codex.exe", "win32-arm64/codex.exe", "linux-x64/codex"):
+            path = root / name
+            path.parent.mkdir(parents=True)
+            path.touch(mode=0o755)
+        with patch.object(sw, "IS_WIN", True), patch.object(sw, "which", return_value=None), \
+                patch.object(Path, "home", return_value=home), patch.dict(os.environ, {"PROCESSOR_ARCHITECTURE": "AMD64", "PROCESSOR_ARCHITEW6432": ""}):
+            self.assertEqual(sw.codex_executable(), str(root / "win32-x64/codex.exe"))
+            (root / "win32-x64/codex.exe").unlink()
+            self.assertEqual(sw.codex_executable(), "codex.exe")
+
     def test_windows_context_and_turn_diff(self):
         b = self.b
         b.event("account/rateLimits/updated", {"rateLimits": {"primary": {"usedPercent": 0, "private": "omit"}}})

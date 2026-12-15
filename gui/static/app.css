@@ -399,6 +399,13 @@ details.thinking.live summary { animation: pulse 1.4s infinite; }
 .cbox textarea.drag-over { background: color-mix(in srgb, var(--accent) 8%, transparent); }
 .cbox textarea { width: 100%; resize: none; border: none; outline: none; background: transparent; padding: 9px 12px 2px; min-height: 40px; max-height: 260px; font: var(--chat-font); unicode-bidi: plaintext; }
 .cbar { display: flex; align-items: center; gap: 4px; padding: 2px 6px 6px; }
+.saved-messages { display: grid; grid-template-columns: minmax(0,1fr); gap: 10px; }
+.saved-messages > button { justify-self: start; }
+.saved-row { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+.saved-text { flex: 1; min-width: 0; padding: 10px; border-radius: 8px; background: var(--bg2); color: var(--text);
+  text-align: start; white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3; overflow: hidden; cursor: pointer; }
+.saved-text:hover { color: var(--accent); }
 .mini-sel { height: 22px; border: none; border-radius: 4px; background: transparent; color: var(--faint); font: 11px var(--mono); outline: none; padding: 0 2px; }
 .mini-sel:hover { color: var(--text); background: var(--bg3); }
 .mini-sel option { background: var(--bg2); color: var(--text); }

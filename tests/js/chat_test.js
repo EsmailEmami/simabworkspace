@@ -47,6 +47,25 @@ function newTab() {
 const byClass = (el, c) => el.querySelectorAll('.' + c);
 
 const tests = {
+  async 'saved messages append to the project draft without sending'() {
+    const { tab } = newTab();
+    const old = global.apiImpl, modal = global.SW.openModal;
+    let body, closed = false;
+    try {
+      global.SW.openModal = opts => { body = opts.body; return { close() { closed = true; } }; };
+      global.apiImpl = async (method, url, data) => {
+        assert.deepStrictEqual([method, url, data.action], ['POST', 'saved-messages/p', 'list']);
+        return { items: [{ text: 'اول' }, { text: 'دوم\nnext' }] };
+      };
+      tab.ta.value = 'draft';
+      tab.ta.dispatchEvent = event => tab.ta.dispatch(event.type);
+      await tab.savedMessages();
+      byClass(body, 'saved-text')[1].click();
+      assert.strictEqual(tab.ta.value, 'draft\nدوم\nnext');
+      assert.strictEqual(tab.ta.selectionStart, tab.ta.value.length);
+      assert.ok(closed);
+    } finally { global.apiImpl = old; global.SW.openModal = modal; }
+  },
   async 'Trust only the live mounted Codex server project after confirmation'() {
     const { tab } = newTab();
     const old = global.SW.project, oldApi = global.apiImpl, confirm = global.SW.confirmDlg;

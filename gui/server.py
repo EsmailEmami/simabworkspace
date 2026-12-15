@@ -59,7 +59,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.99.24"
+VERSION = "1.99.25"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -669,6 +669,32 @@ class Store:
     def group_colors(self) -> dict:
         c = self.db.get("groupColors")
         return dict(c) if isinstance(c, dict) else {}
+
+    def saved_messages(self, project: str, request: dict) -> list:
+        action = request.get("action")
+        with self.lock:
+            items = list(self.data["projects"].get(project, {}).get("savedMessages", []))
+            if action == "list":
+                return items
+            if action not in ("add", "edit", "delete"):
+                raise ApiError(400, "Invalid action")
+            if action != "add":
+                index = next((i for i, item in enumerate(items) if item["id"] == request.get("id")), None)
+                if index is None:
+                    raise ApiError(404, "Message no longer exists")
+            if action == "delete":
+                items.pop(index)
+            else:
+                text = request.get("text")
+                if not isinstance(text, str) or not text.strip() or len(text) > 20000:
+                    raise ApiError(400, "Enter a message up to 20,000 characters")
+                if action == "add":
+                    items.insert(0, {"id": secrets.token_hex(12), "text": text})
+                else:
+                    items[index] = dict(items[index], text=text)
+            self.data["projects"].setdefault(project, {})["savedMessages"] = items
+            self.save()
+            return items
 
     def set_starter(self, project: str, text) -> str:
         """The text every new Claude chat of this project starts with (the user adds their request)."""
@@ -19344,6 +19370,9 @@ class Handler(BaseHTTPRequestHandler):
         if route == ("GET", "suggest") and len(parts) == 2:
             p = next((x for x in app.projects() if x["name"] == parts[1]), None)
             return {"suggestions": project_suggestions(app, p)}
+        if route == ("POST", "saved-messages") and len(parts) == 2:
+            app._project(parts[1])
+            return {"items": app.store.saved_messages(parts[1], self._body())}
         if route == ("POST", "starter") and len(parts) == 2:
             app._project(parts[1])
             t = app.store.set_starter(parts[1], self._body().get("text"))

@@ -97,6 +97,20 @@ class StoreTests(TmpHome):
             with self.assertRaises(sw.ApiError):
                 self.store.set_commands("p", bad)
 
+    def test_saved_messages(self):
+        messages = self.store.saved_messages
+        first = messages("p", dict(action="add", text="سلام\nworld"))[0]
+        self.assertEqual(sw.Store(self.store.path).saved_messages("p", dict(action="list")), [first])
+        self.assertEqual(messages("other", dict(action="list")), [])
+        second = messages("p", dict(action="add", text="two"))[0]
+        self.assertEqual(messages("p", dict(action="edit", id=first["id"], text="one")),
+                         [second, dict(first, text="one")])
+        self.assertEqual(messages("p", dict(action="delete", id=first["id"])), [second])
+        for req in (dict(action="delete", id=first["id"]), dict(action="add", text=" "),
+                    dict(action="add", text="x" * 20001)):
+            with self.assertRaises(sw.ApiError):
+                messages("p", req)
+
     def test_project_starter_message(self):
         self.assertEqual(self.store.set_starter("p", "  Read memory first.\nپاسخ فارسی  "), "Read memory first.\nپاسخ فارسی")
         self.assertEqual(sw.Store(self.store.path).data["projects"]["p"]["starter"], "Read memory first.\nپاسخ فارسی")
@@ -2741,7 +2755,7 @@ class BashScript(unittest.TestCase):
         self.assertEqual(subprocess.run(["bash", "-n", str(script)]).returncode, 0)
         text = script.read_text()
         self.assertIn("gui)", text)
-        self.assertIn('VERSION="1.99.24"', text)
+        self.assertIn('VERSION="1.99.25"', text)
 
 
 if __name__ == "__main__":

@@ -512,6 +512,8 @@
         h('div', { class: 'cbar' },
           upload, h('button', { class: 'clip', title: 'Attach images or text files', 'aria-label': 'Attach files',
             onclick: function () { upload.click(); } }, chatIcon('attach', '+')),
+          this.info.spec.project ? h('button', { class: 'clip cb-saved', title: 'Saved messages', 'aria-label': 'Saved messages',
+            onclick: function () { self.savedMessages(); } }, chatIcon('savedMessages', '▤')) : null,
           picker('mode', 'settings', this.modeSel),
           picker('model', SW.providerIcon ? SW.providerIcon(this.agent || 'claude') : 'box', this.modelSel),
           picker('effort', 'star', this.effortSel), this.optsBtn, this.enBtn,
@@ -2825,6 +2827,60 @@
     });
   };
   P.stop = function () { this.interrupt(); };
+
+  P.savedMessages = function () {
+    var tab = this, project = this.info.spec.project, items = [];
+    var body = h('div', { class: 'saved-messages' }, 'Loading…');
+    var md = SW.openModal({ title: 'Saved messages — ' + project, body: body });
+    function button(label, click, style) {
+      return h('button', { class: 'btn sm ' + (style || ''), onclick: click }, label);
+    }
+    async function update(data, trigger) {
+      if (trigger) trigger.disabled = true;
+      try {
+        var result = await api('POST', 'saved-messages/' + encodeURIComponent(project), data);
+        items = result.items;
+        list();
+      } catch (err) {
+        if (trigger) trigger.disabled = false;
+        else body.replaceChildren(button('Retry', function () { update(data); }));
+        fail(err);
+      }
+    }
+    function insert(text) {
+      var ta = tab.ta;
+      ta.value += (ta.value && !ta.value.endsWith('\n') ? '\n' : '') + text;
+      md.close();
+      ta.focus();
+      ta.setSelectionRange(ta.value.length, ta.value.length);
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    function edit(item) {
+      var ta = h('textarea', { class: 'inp starter-ta', rows: 9, dir: 'auto', maxlength: 20000, placeholder: 'Message text' });
+      ta.value = item ? item.text : tab.ta.value;
+      var save = button('Save', function () {
+        if (!ta.value.trim()) { ta.focus(); return; }
+        update({ action: item ? 'edit' : 'add', id: item && item.id, text: ta.value }, save);
+      }, 'primary');
+      body.replaceChildren(ta, h('div', { class: 'saved-row' }, button('Cancel', list), save));
+      ta.focus();
+    }
+    function list() {
+      body.replaceChildren(button('New message', function () { edit(); }, 'primary'));
+      if (!items.length) body.append(h('div', { class: 'muted' }, 'Save a message to reuse it in this project.'));
+      items.forEach(function (item) {
+        var remove = button('Delete', async function () {
+          if (await SW.confirmDlg('Delete this saved message?', 'Delete', true))
+            update({ action: 'delete', id: item.id }, remove);
+        });
+        body.append(h('div', { class: 'saved-row' },
+          h('button', { class: 'saved-text', dir: 'auto', title: 'Insert into chat',
+            onclick: function () { insert(item.text); } }, item.text),
+          button('Edit', function () { edit(item); }), remove));
+      });
+    }
+    return update({ action: 'list' });
+  };
 
   P.tryStarter = function () {
     if (!this.pendingStarter || this.starterWaitingForLink) return;

@@ -2694,3 +2694,6 @@ gui/server.py build_chat recognizes /.simab-mnt/ even without localOnly on resum
 
 ## 282. Restore starters during relay startup
 gui/static/chat.js tryStarter waits for link and Codex readiness in either order before filling an empty new chat and processing queued text. Previously the first linking snapshot consumed the one-time starter check. Keep history, busy and draft guards. No server or CSS changes. tests/js/chat_test.js covers both orders, busy and draft.
+
+## 283. Saved messages per project
+gui/server.py Store.saved_messages and POST saved-messages/<project> list, add, edit or delete individual messages by ID in project settings. Fetch on demand, no device sync. gui/static/chat.js opens Saved messages beside Attach, seeds new entries from the draft and appends selected text without submitting. Keep the app.js icon and app.css list styles. Tests in tests/test_gui_server.py and tests/js/chat_test.js cover persistence, isolation and draft insertion.

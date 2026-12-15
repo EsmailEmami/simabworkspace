@@ -2691,3 +2691,6 @@ ChatSession sends newChat and historyFailed. chat.js waits for snapshot replay a
 
 ## 281. Local only Codex on absolute mount paths
 gui/server.py build_chat recognizes /.simab-mnt/ even without localOnly on resumed chats. Keep the mountpoint and onpc checks and disable native shell via --mount yes. gui/acp_bridge.py directs Codex to check permissions through simab_pc because read-only mount flags do not describe PC edits. Existing live relays need a fresh process. No UI changes. Tests: test_onpc.LocalOnlyApp.test_connect_existing_folder_without_sync and test_codex.py.
+
+## 282. Restore starters during relay startup
+gui/static/chat.js tryStarter waits for link and Codex readiness in either order before filling an empty new chat and processing queued text. Previously the first linking snapshot consumed the one-time starter check. Keep history, busy and draft guards. No server or CSS changes. tests/js/chat_test.js covers both orders, busy and draft.

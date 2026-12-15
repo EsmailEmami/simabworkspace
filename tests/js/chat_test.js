@@ -1136,6 +1136,28 @@ const tests = {
     assert.ok(!b.tab.busy);
   },
 
+  'Local only starter waits for relay and Codex in either order'() {
+    const old = global.SW.project;
+    global.SW.project = () => ({ localOnly: true, starter: 'Start here' });
+    try {
+      for (const order of ['link-first', 'init-first', 'busy', 'draft']) {
+        const { tab, feed } = newTab();
+        tab.codex = true;
+        tab.setupState = 'checking';
+        const init = { t: 'e', e: { type: '_init', info: {} } };
+        feed({ t: 's', state: { alive: true, newChat: true, linking: true }, events: [] });
+        if (order !== 'link-first') feed(init);
+        assert.strictEqual(tab.ta.value, '');
+        if (order === 'draft') tab.ta.value = 'mine';
+        feed({ t: 'link', busy: order === 'busy' });
+        if (order === 'link-first') {
+          assert.strictEqual(tab.ta.value, '');
+          feed(init);
+        }
+        assert.strictEqual(tab.ta.value, order === 'busy' ? '' : order === 'draft' ? 'mine' : 'Start here\n\n');
+      }
+    } finally { global.SW.project = old; }
+  },
   'a project starter message fills the box of every new chat, not a continued one'() {
     const old = global.SW.project;
     global.SW.project = () => ({ remote: '/home/esi/p', starter: 'Read memory/README.md first. پاسخ فارسی.' });

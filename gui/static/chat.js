@@ -634,11 +634,9 @@
           } }, 'Retry');
           self.msgs.append(retryHistory);
         }
-        self.pendingStarter = st.newChat && !self.starterChecked && !st.busy && !st.linking && !self.historyFailed;
-        if (self.pendingStarter && (!self.codex || self.setupState === 'ready')) {
-          self.pendingStarter = false;
-          self.prefillStarter();
-        }
+        self.pendingStarter = st.newChat && !self.starterChecked && !st.busy && !self.historyFailed;
+        self.starterWaitingForLink = !!st.linking;
+        self.tryStarter();
         self.starterChecked = true;
         self.renderStatus();
         self.sendQueued();
@@ -649,6 +647,9 @@
       } else if (m.t === 'link') {
         // the relay answered: Claude still runs (maybe in the middle of work) or it was started
         self.setBusy(m.busy);
+        self.starterWaitingForLink = false;
+        self.tryStarter();
+        self.sendQueued();
         if (Object.keys(self.perms).length) self.setPhase('wait', 'waiting for you');
         else if (m.busy) self.setPhase('work', 'working… (picked up again)');
         else if (self.phaseKind === 'work' && /^reconnecting/.test(self.phaseText || '')) self.setPhase('idle', 'ready');
@@ -1441,8 +1442,7 @@
         if (this.codex) this.codexState('ready');
         this.applyInit(e.info || {});
         if (this.codex && !this.replaying && this.stateSeen) {
-          if (this.pendingStarter && !this.busy) this.prefillStarter();
-          this.pendingStarter = false;
+          this.tryStarter();
           this.sendQueued();
         }
         break;
@@ -2826,6 +2826,13 @@
   };
   P.stop = function () { this.interrupt(); };
 
+  P.tryStarter = function () {
+    if (!this.pendingStarter || this.starterWaitingForLink) return;
+    if (!this.busy && this.codex && this.setupState !== 'ready') return;
+    this.pendingStarter = false;
+    if (!this.busy) this.prefillStarter();
+  };
+
   // a new, empty conversation of a project with a starter message: the box starts with it
   P.prefillStarter = function () {
     var p = SW.project(this.info.spec.project);
@@ -3078,7 +3085,7 @@
   };
 
   P.sendQueued = function () {
-    if (this.stateSeen === false || this.historyFailed || !this.autoSend || this.busy || this.watching || (this.codex && this.setupState === 'checking')) return;
+    if (this.stateSeen === false || this.historyFailed || (this.pendingStarter && this.starterWaitingForLink) || !this.autoSend || this.busy || this.watching || (this.codex && this.setupState === 'checking')) return;
     var text = this.autoSend, starter = this.ta.value.trim();
     this.autoSend = '';
     this.ta.value = starter ? starter + '\n\n' + text : text;

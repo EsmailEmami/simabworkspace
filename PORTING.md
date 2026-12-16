@@ -2697,3 +2697,9 @@ gui/static/chat.js tryStarter waits for link and Codex readiness in either order
 
 ## 283. Saved messages per project
 gui/server.py Store.saved_messages and POST saved-messages/<project> list, add, edit or delete individual messages by ID in project settings. Fetch on demand, no device sync. gui/static/chat.js opens Saved messages beside Attach, seeds new entries from the draft and appends selected text without submitting. Keep the app.js icon and app.css list styles. Tests in tests/test_gui_server.py and tests/js/chat_test.js cover persistence, isolation and draft insertion.
+
+## 284. Reconnect computers with offline local-only projects
+gui/server.py PC_SETUP_PY expands .simab-mnt paths without filesystem lookups before ssh -R. Keep realpath for ordinary projects. ONPC_PY sftp exits on a broken receive stream so sshfs can reconnect even with stdin open. Port both changes together. Regression tests in tests/test_onpc.py ServerScripts cover blocked mounts and reset streams.
+
+## 285. Recover the computer link over unstable connections
+gui/server.py PcHub._setup sends the onpc SHA-256 first. PC_SETUP_PY requests the full helper only on mismatch, before changing the device or socket. Keep .simab-mnt paths lexical. Start the 60s opening grace after setup. pc_link_argv uses 10s keepalives, 4 misses and 20s connect timeout. PC_ADMIN_PY check calls the existing authenticated /pc/probe with no ports via the selected Unix socket. Recheck every 45s, retry after 8s and recycle only after three consecutive negative replies. A separate SSH failure resets the count. ONPC_PY sftp watches socket identity every 5s to retire stuck workers on replacement. Port the ServerScripts, LinkLog and DeadLine regressions in tests/test_onpc.py and tests/test_sftp.py.

@@ -102,6 +102,94 @@ class ServerScripts(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout.decode()
 
+    def test_check_requires_a_reply_from_the_computer(self):
+        d = Path(self.home) / ".cache/simabworkspace/pc"
+        d.mkdir(parents=True)
+        (d / "abc.json").write_text(json.dumps({"port": 1234, "secret": "test-key"}))
+        with socket.socket(socket.AF_UNIX) as listener:
+            listener.bind(str(d / "abc.sock"))
+            listener.listen()
+            requests = []
+            def reply(body):
+                with listener.accept()[0] as c:
+                    requests.append(c.recv(4096))
+                    if body:
+                        c.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + body)
+            for body, expected in [(b"", False), (b"{}", False), (b'{"open":[]}', True)]:
+                thread = threading.Thread(target=reply, args=(body,), daemon=True)
+                thread.start()
+                result = json.loads(self.py(sw.PC_ADMIN_PY, ["check", "abc"]))
+                thread.join(2)
+                self.assertEqual(result["devices"], [{"id": "abc", "online": expected}])
+                self.assertIn(b"X-PC: test-key", requests[-1])
+
+    def test_setup_reuses_only_identical_helper(self):
+        data = {"onpc_sha256": sw.hashlib.sha256(sw.ONPC_PY.encode()).hexdigest()}
+        def run():
+            return json.loads(self.py(sw.PC_SETUP_PY, [], json.dumps(data).encode()))
+        self.assertTrue(run()["need_onpc"])
+        data["onpc"] = sw.ONPC_PY
+        self.assertIn("dir", run())
+        del data["onpc"]
+        self.assertIn("dir", run())
+        (Path(self.home) / ".local/bin/onpc").write_text("older")
+        self.assertTrue(run()["need_onpc"])
+
+    def test_setup_does_not_probe_disconnected_mount(self):
+        guard = """import os
+original = os.path.realpath
+def checked(path):
+    assert ".simab-mnt" not in path, path
+    return original(path)
+os.path.realpath = checked
+"""
+        data = {"paths": {"local": "~/.simab-mnt/project", "normal": "~/proj"}}
+        out = json.loads(self.py(guard + sw.PC_SETUP_PY, [], json.dumps(data).encode()))
+        self.assertEqual(out["real"]["local"], os.path.join(self.home, ".simab-mnt/project"))
+        self.assertEqual(out["real"]["normal"], os.path.realpath(os.path.join(self.home, "proj")))
+
+    def test_sftp_releases_stuck_channel_when_socket_is_replaced(self):
+        d = Path(self.home) / ".cache/simabworkspace/pc"
+        d.mkdir(parents=True)
+        (d / "abc.json").write_text(json.dumps({"id": "abc", "port": 1234, "secret": "key"}))
+        path = str(d / "abc.sock")
+        with socket.socket(socket.AF_UNIX) as old, socket.socket(socket.AF_UNIX) as new:
+            old.bind(path)
+            old.listen()
+            old.settimeout(4)
+            with subprocess.Popen([sys.executable, "-c", sw.ONPC_PY, "--sftp", "abc", "proj"],
+                                  stdin=subprocess.PIPE, env=self.env) as proc:
+                try:
+                    with old.accept()[0] as c:
+                        c.settimeout(3)
+                        self.assertIn(b"/pc/sftp", c.recv(4096))
+                        c.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
+                        os.unlink(path)
+                        new.bind(path)
+                        new.listen()
+                        self.assertEqual(proc.wait(timeout=9), 255)
+                finally:
+                    proc.kill()
+
+    def test_sftp_reset_exits_with_stdin_open(self):
+        code = """__name__ = 'test'
+""" + sw.ONPC_PY + """
+import io
+class Broken:
+    def settimeout(self, value): pass
+    def sendall(self, data): pass
+    def makefile(self, *args, **kwargs): return io.BytesIO(b'HTTP/1.1 200 OK\\r\\n\\r\\n')
+    def recv(self, size): raise ConnectionResetError()
+load = lambda *args: {}
+reach = lambda d: Broken()
+sftp('abc', 'project')
+"""
+        with subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE, env=self.env) as proc:
+            try:
+                self.assertEqual(proc.wait(timeout=5), 255)
+            finally:
+                proc.kill()
+
     def test_setup_list_builds_remove(self):
         dev = {"id": "abcdef012345", "name": "laptop", "os": "windows", "port": 1, "secret": "s" * 40, "since": 5}
         stale = os.path.join(self.home, ".cache/simabworkspace/pc", dev["id"] + ".sock")
@@ -826,6 +914,42 @@ class LinkLog(unittest.TestCase):
             self.assertIn("error: ", log)
             self.assertRegex(pub["log"][0], r"^\d\d:\d\d:\d\d ")
             self.assertNotIn("secret", json.dumps(pub["log"]).lower())
+
+    def test_watchdog_requires_consecutive_tunnel_failures(self):
+        with tempfile.TemporaryDirectory() as t, mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": t}):
+            checks, processes, uploads = [], [], []
+            answers = iter([True, False, False, True, False, False, None, False, False, False])
+            def remote(conf, code, args, **kw):
+                if code == sw.PC_SETUP_PY:
+                    uploads.append("onpc" in json.loads(kw["stdin"]))
+                    return {"need_onpc": True} if len(uploads) == 1 else {"dir": "/d"}
+                if code != sw.PC_ADMIN_PY or args[0] != "check":
+                    return {}
+                ok = next(answers, True)
+                checks.append(ok)
+                if ok is None:
+                    raise sw.ApiError(504, "control connection unavailable")
+                return {"devices": [{"id": hub.cfg()["id"], "online": ok}]}
+            class P:
+                stderr = None
+                stopped_at = None
+                def poll(self):
+                    return 1 if self.stopped_at else None
+                def terminate(self):
+                    self.stopped_at = len(checks)
+            def spawn(argv):
+                processes.append(P())
+                return processes[-1]
+            app, hub = self.hub(t, remote, spawn)
+            with mock.patch.object(app, "projects", return_value=[]), mock.patch.object(hub, "mount"), \
+                    mock.patch.object(sw, "PC_CHECK_INTERVAL", 0), mock.patch.object(sw, "PC_CHECK_RETRY", 0):
+                try:
+                    hub.update({"on": True})
+                    self.assertTrue(wait_for(lambda: len(processes) >= 2 and hub.state == "connected", 18))
+                    self.assertEqual(processes[0].stopped_at, 10)
+                    self.assertEqual(uploads, [False, True, False])
+                finally:
+                    hub.stop()
 
     def test_retry_starts_one_new_loop_and_test_logs_steps(self):
         with tempfile.TemporaryDirectory() as t, mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": t}):

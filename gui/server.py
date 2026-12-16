@@ -59,7 +59,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.99.25"
+VERSION = "1.99.26"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -8886,11 +8886,29 @@ def run(cmd, on):
 def sftp(dev_id, project):
     """sshfs runs this as its "ssh": SFTP over the Computers link to that computer's project folder."""
     d = load(dev_id + ".json", None) if dev_id.isalnum() else None
+    # sshd can keep an old channel alive long after a new tunnel has replaced it.
+    path = os.path.join(D, dev_id + ".sock")
+    def identity():
+        try:
+            st = os.stat(path)
+            return st.st_dev, st.st_ino, st.st_ctime_ns
+        except OSError:
+            return None
+    original = identity()
     s = reach(d) if isinstance(d, dict) else None
     if s is None:
         sys.stderr.write("onpc: the computer of this project is not connected\n")
         return 255
-    s.settimeout(None)
+    import threading
+    def watch():
+        import time
+        while True:
+            time.sleep(5)
+            if identity() != original:
+                os._exit(255)  # sshfs reconnects to the replacement, even if recv is stuck
+    if original:
+        threading.Thread(target=watch, daemon=True).start()
+    s.settimeout(45)
     body = json.dumps({"project": project, "uid": os.getuid(), "gid": os.getgid()}).encode()
     s.sendall((("POST /pc/sftp HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nX-PC: %s\r\nContent-Type: application/json\r\n"
                 "Content-Length: %d\r\n\r\n") % (int(d.get("port") or 0), d.get("secret") or "", len(body))).encode() + body)
@@ -8904,14 +8922,18 @@ def sftp(dev_id, project):
     if b" 200 " not in head.split(b"\r\n")[0] + b" ":
         sys.stderr.write("onpc: " + head.split(b"\r\n")[0].decode("latin-1") + "\n")
         return 255
-    import threading
+    s.settimeout(None)
 
     def down():
-        while True:
-            b = s.recv(65536)
-            if not b:
-                break
-            os.write(1, b)
+        # A reset must wake sshfs even when the main thread is blocked reading stdin.
+        try:
+            while True:
+                b = s.recv(65536)
+                if not b:
+                    break
+                os.write(1, b)
+        except OSError:
+            os._exit(255)
         os._exit(0)
     threading.Thread(target=down, daemon=True).start()
     while True:
@@ -9624,6 +9646,16 @@ def put(path, text, mode):
         f.write(text)
     os.chmod(path + ".tmp", mode)
     os.replace(path + ".tmp", path)
+if cfg.get("onpc_sha256") and not cfg.get("onpc"):
+    import hashlib
+    try:
+        with open(os.path.expanduser("~/.local/bin/onpc"), "rb") as f:
+            current = hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        current = ""
+    if current != cfg["onpc_sha256"]:
+        print(json.dumps({"need_onpc": True}))
+        sys.exit(0)
 if cfg.get("onpc"):
     b = os.path.expanduser("~/.local/bin")
     os.makedirs(b, exist_ok=True)
@@ -9638,7 +9670,12 @@ if isinstance(dev, dict) and dev.get("id"):
         os.remove(os.path.join(D, os.path.basename(dev["id"]) + ".sock"))
     except OSError:
         pass
-real = {k: os.path.realpath(os.path.expanduser(v)) for k, v in (cfg.get("paths") or {}).items() if isinstance(v, str) and v}
+# Local-only SSHFS mounts need the very tunnel we are about to open.
+real = {}
+for k, v in (cfg.get("paths") or {}).items():
+    if isinstance(v, str) and v:
+        path = os.path.expanduser(v)
+        real[k] = os.path.normpath(path) if ".simab-mnt" in path.split("/") else os.path.realpath(path)
 print(json.dumps({"home": os.path.expanduser("~"), "dir": D, "real": real}))
 '''
 
@@ -9660,7 +9697,26 @@ def builds_of(paths):
         r = os.path.realpath(os.path.expanduser(p)) if isinstance(p, str) and p else ""
         out[name] = m.get(r) if r and m.get(r) in ("computers", "local") else "server"
     return out
-if op == "list":
+if op == "check":
+    # Only the selected computer. A listening sshd alone cannot prove the tunnel works.
+    import http.client
+    i = os.path.basename(sys.argv[2])
+    d = load(i + ".json", {}) or {}
+    on = False
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(12)
+        try:
+            s.connect(os.path.join(D, i + ".sock"))
+            s.sendall(("POST /pc/probe HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nX-PC: %s\r\n"
+                       "Connection: close\r\nContent-Length: 2\r\n\r\n{}" %
+                       (int(d.get("port") or 0), d.get("secret") or "")).encode())
+            with http.client.HTTPResponse(s) as resp:
+                resp.begin()
+                on = resp.status == 200 and json.loads(resp.read(256)) == {"open": []}
+        except (OSError, ValueError, http.client.HTTPException):
+            pass
+    print(json.dumps({"devices": [{"id": i, "online": on}]}))
+elif op == "list":
     cfg = json.loads(sys.stdin.read() or "{}")
     devs = []
     for f in sorted(os.listdir(D)) if os.path.isdir(D) else []:
@@ -10278,7 +10334,10 @@ def pc_decide(c: dict, project: str, cmd: str, hour: dict, now: float):
     return "ask", ""
 
 
-PC_LINK_GRACE = 25       # a slow line: the link may take this long before the server sees its socket
+PC_CHECK_INTERVAL = 45
+PC_CHECK_RETRY = 8
+PC_CHECK_FAILURES = 3
+PC_LINK_GRACE = 60       # a slow line: the link may take this long before the server sees its socket
 PC_RETRY_MAX = 10        # the computer's link comes back within 10 s of the line (Local only lives on it)
 
 
@@ -10286,10 +10345,9 @@ def pc_link_argv(conf: ServerConf, sock: str, port: int) -> list:
     """No ExitOnForwardFailure: a RemoteForward in the user's ~/.ssh/config that fails on the server
     ("remote port forwarding failed for listen port 47123", a user's Mac) would end OUR link too.
     ClearAllForwardings would also drop our -R. So the link is checked on the server instead (_verify)."""
-    # a dead line is noticed in ~15 s, not ssh_base's 60 (everything of Local only hangs meanwhile);
-    # replaced in place: for ssh the FIRST value of an option wins, a later -o would be ignored
-    fast = {"ServerAliveInterval=15": "ServerAliveInterval=5", "ServerAliveCountMax=4": "ServerAliveCountMax=3"}
-    return [fast.get(x, x) for x in ssh_base(conf, multiplex=False, batch=True, forwards=True)] + [
+    # Tolerate short outages. OpenSSH uses the first occurrence of each option.
+    opts = {"ServerAliveInterval=15": "ServerAliveInterval=10", "ConnectTimeout=6": "ConnectTimeout=20"}
+    return [opts.get(x, x) for x in ssh_base(conf, multiplex=False, batch=True, forwards=True)] + [
         "-N", "-T", "-v", "-o", "StreamLocalBindUnlink=yes", "-o", "Compression=yes",     # weak lines: text shrinks 3-5x
         "-R", f"{sock}:127.0.0.1:{port}", conf.target]
 
@@ -10592,8 +10650,14 @@ class PcHub:
         paths = {p["name"]: p["remote"] for p in self.app.projects() if p.get("remote")}
         dev = {"id": c["id"], "name": c["name"], "os": pc_os(), "port": self.app.port, "secret": c["secret"],
                "since": time.time(), "version": VERSION}
-        r = self.remote(self.app.conf, PC_SETUP_PY, [], multiplex=False, timeout=30,
-                        stdin=json.dumps({"onpc": ONPC_PY, "device": dev, "paths": paths}).encode())
+        data = {"onpc_sha256": hashlib.sha256(ONPC_PY.encode()).hexdigest(), "device": dev, "paths": paths}
+        def setup():
+            return self.remote(self.app.conf, PC_SETUP_PY, [], multiplex=False, timeout=60,
+                               stdin=json.dumps(data).encode())
+        r = setup()
+        if isinstance(r, dict) and r.get("need_onpc"):
+            data["onpc"] = ONPC_PY
+            r = setup()
         if not isinstance(r, dict) or not r.get("dir"):
             raise ApiError(502, "bad answer from the server")
         self.home, self.real = r.get("home") or "", r.get("real") or {}
@@ -10613,7 +10677,13 @@ class PcHub:
                 self.note(f"setting up on the server {self.app.conf.target}…")
                 sock = self._setup()
                 self.note(f"setup ok in {time.time() - started:.1f}s; opening the link (ssh -R)")
+                if not alive():
+                    return
+                opened = time.monotonic()
                 self.proc = p = self.popen(pc_link_argv(self.app.conf, sock, self.app.port))
+                if not alive():
+                    p.terminate()
+                    return
                 tail = pc_drain(p, self.note_ssh)
             except (ApiError, OSError) as e:
                 if not alive():
@@ -10625,9 +10695,27 @@ class PcHub:
                 pause = min(pause * 2, PC_RETRY_MAX)
                 continue
             while alive() and p.poll() is None:
-                if self.state != "connected" and time.time() - started > 2.5:
+                if self.state == "connected" and time.monotonic() >= next_check:
+                    why = self._verify(monitor=True)
+                    if not alive() or p.poll() is not None:
+                        break
+                    if why:
+                        failures += 1
+                        self.note(f"link check {failures}/{PC_CHECK_FAILURES}: {why}")
+                    else:
+                        failures = 0
+                    next_check = time.monotonic() + (PC_CHECK_RETRY if why else PC_CHECK_INTERVAL)
+                    if failures >= PC_CHECK_FAILURES:
+                        self.state, self.error = "error", f"link stopped responding — retrying in {pause}s"
+                        self.note("error: " + self.error)
+                        try:
+                            p.terminate()
+                        except OSError:
+                            pass
+                        break
+                if self.state != "connected" and time.monotonic() - opened > 2.5:
                     why = self._verify()
-                    if why and time.time() - started < PC_LINK_GRACE and p.poll() is None:
+                    if why and time.monotonic() - opened < PC_LINK_GRACE and p.poll() is None:
                         self.note(f"waiting for the server to see the link ({time.time() - started:.0f}s): {why[:160]}")
                         self.wake.wait(1.5)         # a slow line: ssh may still be logging in / opening -R
                         continue
@@ -10643,6 +10731,8 @@ class PcHub:
                         break
                     self.state, self.error, self.since = "connected", "", time.time()
                     self.last_error = ""
+                    failures = 0
+                    next_check = time.monotonic() + PC_CHECK_INTERVAL
                     self.note(f"connected in {time.time() - started:.1f}s")
                     pause = 2
                     threading.Thread(target=self.mount, daemon=True).start()
@@ -11389,17 +11479,20 @@ class PcHub:
                 return h._json(e.status, {"error": e.message})
         return h._json(400, {"error": "bad request"})
 
-    def _verify(self) -> str:
-        """"" when the server reaches this computer through its socket, else why not."""
-        try:
-            r = self.remote(self.app.conf, PC_ADMIN_PY, ["list"], multiplex=False, timeout=20, stdin=b"{}")
-        except ApiError as e:
-            return e.message
+    def _verify(self, monitor=False):
+        """Empty on success. A separate SSH failure cannot disprove a working link."""
         me = self.cfg()["id"]
+        try:
+            r = self.remote(self.app.conf, PC_ADMIN_PY, ["check", me], multiplex=monitor, timeout=35, stdin=b"{}")
+        except ApiError as e:
+            if monitor:
+                self.note("link check unavailable: " + e.message[:160])
+                return None
+            return e.message
         d = next((x for x in (r or {}).get("devices") or [] if x.get("id") == me), None)
         if d and d.get("online"):
             return ""
-        return "the server cannot reach this computer through the link (its socket was not opened)"
+        return "the server cannot reach this computer through the link (no valid reply)"
 
     # a command from the server ------------------------------------------------
     def map_path(self, cwd: str):

@@ -489,11 +489,11 @@ class DeadLine(unittest.TestCase):
         self.assertFalse(m.big("read", {"file_path": "/p/a.py"}))
         self.assertFalse(m.big("write", {"content": "small"}))
 
-    def test_link_notices_a_dead_line_fast(self):
+    def test_link_tolerates_brief_outages(self):
         base = ["ssh", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4"]
         with mock.patch.object(sw, "ssh_base", return_value=base):
             a = sw.pc_link_argv(mock.Mock(), "/s", 1)
-        self.assertEqual([x for x in a if str(x).startswith("ServerAlive")], ["ServerAliveInterval=5", "ServerAliveCountMax=3"])
+        self.assertEqual([x for x in a if str(x).startswith("ServerAlive")], ["ServerAliveInterval=10", "ServerAliveCountMax=4"])
         self.assertLessEqual(sw.PC_RETRY_MAX, 10)
 
 

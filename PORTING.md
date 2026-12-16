@@ -2703,3 +2703,6 @@ gui/server.py PC_SETUP_PY expands .simab-mnt paths without filesystem lookups be
 
 ## 285. Recover the computer link over unstable connections
 gui/server.py PcHub._setup sends the onpc SHA-256 first. PC_SETUP_PY requests the full helper only on mismatch, before changing the device or socket. Keep .simab-mnt paths lexical. Start the 60s opening grace after setup. pc_link_argv uses 10s keepalives, 4 misses and 20s connect timeout. PC_ADMIN_PY check calls the existing authenticated /pc/probe with no ports via the selected Unix socket. Recheck every 45s, retry after 8s and recycle only after three consecutive negative replies. A separate SSH failure resets the count. ONPC_PY sftp watches socket identity every 5s to retire stuck workers on replacement. Port the ServerScripts, LinkLog and DeadLine regressions in tests/test_onpc.py and tests/test_sftp.py.
+
+## 286. Allow explicitly requested SSH from the PC
+In gui/acp_bridge.py setup, scope the mounted Codex checkout restriction to local work. Route explicit remote requests through simab_pc Run on the PC. The old blanket ban caused refusals before connecting. No UI or permission changes. Cover resumed threads in tests/test_codex.py test_resume_and_stream.

@@ -276,6 +276,7 @@ for line in sys.stdin:
         Path(self.cwd, "CLAUDE.md").write_text("Project rules")
         for name in ("AGENTS.md", "AGENTS.override.md", "CLAUDE.local.md"):
             Path(self.cwd, name).write_text("private rule body")
+        b.mounted = True
         b.resume = "c1"
         b.call = Mock(side_effect=[{}, {"account": {"type": "chatgpt"}},
                       {"data": [{"model": "gpt-test"}]},
@@ -287,6 +288,10 @@ for line in sys.stdin:
         self.assertEqual(b.call.call_args.args[0], "thread/resume")
         rules = b.call.call_args.args[1]["developerInstructions"]
         self.assertIn("CLAUDE.md", rules)
+        self.assertIn("explicitly requests SSH", rules)
+        self.assertIn("simab_pc Run to connect via SSH from the PC", rules)
+        self.assertIn("Never substitute a server checkout", rules)
+        self.assertNotIn("or run project commands on the server", rules)
         self.assertIn("CLAUDE.local.md", rules)
         self.assertIn("AGENTS.override.md", rules)
         self.assertNotIn("AGENTS.md", rules)

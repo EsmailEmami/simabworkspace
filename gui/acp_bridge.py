@@ -678,7 +678,10 @@ class CodexBridge(Bridge):
                                  "Use simab_pc Read, Grep, Glob, "
                                  "Edit and Write for project files. Use simab_pc Run for every command including "
                                  "git, builds and tests. If the computer disconnects stop and tell the user. "
-                                 "Never substitute a server checkout or run project commands on the server.")
+                                 "Keep local project work on the PC. Never substitute a server checkout for it. "
+                                 "Local only describes project storage. When the user explicitly requests SSH or remote work, "
+                                 "use simab_pc Run to connect via SSH from the PC to the requested host and perform only "
+                                 "the requested remote actions. Report actual connection errors.")
             args["developerInstructions"] = instructions
             selected = self.available_model(self.want_model)
             if selected:

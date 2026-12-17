@@ -59,7 +59,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.99.27"
+VERSION = "1.99.28"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -8665,6 +8665,7 @@ D = os.path.expanduser("~/.cache/simabworkspace/pc")
 HINT = @@HINT@@
 LOCAL_HINT = @@LOCAL_HINT@@
 NOT_HERE = -404
+NOT_MAPPED = -405
 USAGE = ("usage: onpc COMMAND…   run it on your own computer, in the synced copy of this folder\n"
          "       onpc --on NAME COMMAND…   on that computer\n"
          "       onpc --bg NAME COMMAND…   start a dev server there (keeps running); --logs NAME, --stop NAME, --ps\n"
@@ -8677,6 +8678,35 @@ def load(name, default):
             return json.load(f)
     except (OSError, ValueError):
         return default
+
+
+def pc_cwd():
+    # getcwd already returns a physical path. Stat on SSHFS can block indefinitely.
+    cwd = os.getcwd()
+    return cwd if "/.simab-mnt/" in cwd else os.path.realpath(cwd)
+
+
+def pc_mounted(path):
+    if sys.platform.startswith("linux") and "/.simab-mnt/" in path:
+        target = os.fsencode(path)
+        try:
+            with open("/proc/self/mountinfo", "rb") as mounts:
+                for line in mounts:
+                    point = line.split()[4]
+                    if re.sub(rb"\\([0-7]{3})", lambda m: bytes([int(m[1], 8)]), point) == target:
+                        return True
+        except OSError:
+            pass
+        return False
+    return os.path.ismount(path)
+
+
+def device_card(owner):
+    if isinstance(owner, str) and owner.isalnum():
+        card = load(owner + ".json", None)
+        if isinstance(card, dict) and card.get("id") == owner:
+            return card
+    return None
 
 
 def reach(d):
@@ -8796,22 +8826,65 @@ class RunNote:
         self._meta()
 
 
+RECOVERY_WINDOW = 90
+
+
+def recovery(window):
+    import time
+    until = time.monotonic() + window
+    delay = 1
+    yield
+    while time.monotonic() < until:
+        time.sleep(min(delay, max(0, until - time.monotonic())))
+        delay = min(delay * 2, 5)
+        yield
+
+
 def send(d, cwd, cmd):
     s = reach(d)
     if s is None:
         return NOT_HERE
-    s.settimeout(None)
+    with s, s.makefile("rb") as f:
+        try:
+            return dispatch(s, f, d, cwd, cmd)
+        except (OSError, struct.error, ValueError):
+            return uncertain()
+
+
+def uncertain():
+    sys.stderr.write("onpc: connection lost after dispatch. The command may have run. Check its effects before retrying.\n")
+    return 255
+
+
+def dispatch(s, f, d, cwd, cmd):
     body = json.dumps({"cwd": cwd, "cmd": cmd, "chat": os.environ.get("SIMAB_CHAT", "")[:64],
                        "hooked": bool(project_on(cwd)[0]),
                        **({"rewrite": False} if os.environ.get("SIMAB_NO_REWRITE") == "1" else {})}).encode()
     head = ("POST /pc/run HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nX-PC: %s\r\nContent-Type: application/json\r\n"
             "Content-Length: %d\r\nConnection: close\r\n\r\n") % (int(d.get("port") or 0), d.get("secret") or "", len(body))
-    try:
-        s.sendall(head.encode() + body)
-        f = s.makefile("rb")
-        status = f.readline().split(b" ")
-    except OSError:
-        return NOT_HERE
+    if d.get("runReady"):
+        # Only the headers may be retried. The command never leaves the server
+        # until this exact authenticated channel acknowledges readiness.
+        s.settimeout(20)
+        try:
+            s.sendall(head.encode()[:-2] + b"X-PC-Ready: 1\r\n\r\n")
+            status = f.readline(4096)
+            if not status:
+                return NOT_HERE
+            if status == b"HTTP/1.1 100 Continue\r\n":
+                if f.readline(4096) != b"\r\n":
+                    return NOT_HERE
+                status = None
+        except OSError:
+            return NOT_HERE
+    else:
+        status = None
+        body = head.encode() + body
+    if status is None:
+        s.settimeout(60)
+        s.sendall(body)
+        status = f.readline(4096)
+    status = status.split(b" ")
     code = int(status[1]) if len(status) > 1 and status[1].isdigit() else 0
     while True:
         line = f.readline()
@@ -8822,23 +8895,38 @@ def send(d, cwd, cmd):
             msg = json.loads(f.read().decode("utf-8", "replace") or "{}").get("error") or ""
         except ValueError:
             msg = ""
-        if code in (0, 404):
-            return NOT_HERE
+        if code == 0:
+            return uncertain()
+        if code == 404:
+            return NOT_MAPPED
         sys.stderr.write("onpc: %s: %s\n" % (d.get("name") or "your computer", msg or "refused (HTTP %d)" % code))
         return 126 if code == 403 else 255
+    s.settimeout(75 if d.get("runReady") else None)  # new peers send keepalives even during approval
     note = RunNote(cmd, d)
+    try:
+        return read_frames(f, note)
+    except (OSError, struct.error):
+        note.done(255)
+        return uncertain()
+
+
+def read_frames(f, note):
     while True:
         k = f.read(1)
         if not k:
-            sys.stderr.write("onpc: the connection to %s was lost — the command may not have finished.\n" % (d.get("name") or "your computer"))
-            note.done(255)
-            return 255
+            raise OSError("command stream closed")
         n = struct.unpack(">i", f.read(4))[0]
+        if k == b"p" and n == 0:
+            continue
         if k == b"x":
             note.done(n)
             return n
         out = sys.stdout if k == b"o" else sys.stderr
+        if k not in (b"o", b"e") or n < 0:
+            raise OSError("invalid command frame")
         chunk = f.read(n)
+        if len(chunk) != n:
+            raise OSError("incomplete command frame")
         out.buffer.write(chunk)
         out.flush()
         note.add(chunk)
@@ -8853,8 +8941,23 @@ def on_server(cmd, why):
 
 
 def run(cmd, on):
-    cwd = os.path.realpath(os.getcwd())
+    cwd = pc_cwd()
     pin, how = ("", "") if on else pinned(cwd, True)
+    if "/.simab-mnt/" in cwd and (on or pin):
+        owner = on or pin
+        if device_card(owner):
+            for _ in recovery(RECOVERY_WINDOW):
+                d = device_card(owner)
+                if not d:
+                    break
+                code = send(d, cwd, cmd)
+                if code == NOT_MAPPED:
+                    sys.stderr.write("onpc: folder not mapped on the selected computer. Command not run.\n")
+                    return 255
+                if code != NOT_HERE:
+                    return code
+            sys.stderr.write("onpc: computer not connected after waiting for recovery. Command not run.\n")
+            return 255
     devs = first_here([d for d in devices() if d["online"] and (not on or on in (d.get("name"), d.get("id"))) and (not pin or d["id"] == pin)])
     if pin == "server":
         return on_server(cmd, "this chat is set to run on the server")
@@ -8876,7 +8979,7 @@ def run(cmd, on):
         return 255
     for d in devs:
         code = send(d, cwd, cmd)
-        if code != NOT_HERE:
+        if code not in (NOT_HERE, NOT_MAPPED):
             return code
     sys.stderr.write("onpc: this folder is not synced to %s — the command was NOT run.\n"
                      % ", ".join(d.get("name") or "?" for d in devs))
@@ -9125,10 +9228,10 @@ def git_stays_here(cmd, cwd):
         d = up
 
 
-def fs_call(op, args):
+def fs_call(op, args, owner=""):
     """One Grep / Glob / Read / Edit / Write of a Local only project, done on the computer → (answer, error)."""
-    cwd = os.path.realpath(os.getcwd())
-    pin = pinned(cwd)
+    cwd = pc_cwd()
+    pin = owner or pinned(cwd)
     devs = first_here([d for d in devices() if d["online"] and (not pin or d["id"] == pin)])
     if not devs:
         return {}, ("the user's computer is not connected — nothing was done. Do not work around it on the server: "
@@ -9156,9 +9259,11 @@ def fs_call(op, args):
             s.close()
         head, _, rest = data.partition(b"\r\n\r\n")
         try:
-            j = json.loads(rest.decode("utf-8", "replace") or "{}")
-        except ValueError:
-            j = {}
+            j = json.loads(rest.decode("utf-8"))
+        except (ValueError, UnicodeError):
+            return {}, "onpc: incomplete response; verify the result before retrying"
+        if not isinstance(j, dict):
+            return {}, "onpc: invalid response"
         if b" 200 " in head.split(b"\r\n")[0] + b" ":
             return j, j.get("error") or ""
         old = b" 404 " in head[:20] and j.get("error") in (None, "", "not found")
@@ -9171,26 +9276,28 @@ def fs_call(op, args):
 class Mux:
     """ONE connection to the computer, open for the whole chat (POST /pc/fsmux): requests carry an id,
     so many go at once and the answers come back in any order. Quality on any line:
-    - heartbeat: a ping every 5 s while something waits (20 s idle); no answer in 12 s → the line is
-      dead: closed at once, opened again (not ssh's own minute, nor the 330 s of a request);
-    - lost on the way → read / grep / glob / write are tried once more on a new connection (doing
-      them twice is harmless); an edit is not (it could be done twice) — Claude is told to read again;
-    - big ones (a Write over 1 MB, images) go alone (fs_call), so they never hold up the small ones;
+    - monitor receive progress, including partial frames, on a monotonic clock;
+    - wait for the same computer to reconnect. Only reads may be replayed after dispatch;
+    - big ones (a Write over 1 MB, images) use a separate connection, so they never hold up the small ones;
     - a computer whose app is older (no /pc/fsmux) → each call alone."""
-    SAFE = {"grep", "glob", "read", "write"}
+    SAFE = {"grep", "glob", "read"}
     IMAGES = (".png", ".jpg", ".jpeg", ".gif", ".webp")
 
-    def __init__(self, ping=5.0, idle=20.0, dead=12.0):
+    def __init__(self, ping=5.0, idle=20.0, dead=35.0):
         import threading, time
         self.T, self.time = threading, time
         self.lock, self.send_lock, self.open_lock = threading.Lock(), threading.Lock(), threading.Lock()
         self.sock, self.next, self.waiting, self.old = None, 0, {}, False
         self.ping, self.idle, self.dead = ping, idle, dead
 
-    def _open(self):
-        cwd = os.path.realpath(os.getcwd())
-        pin = pinned(cwd)
-        for d in first_here([x for x in devices() if x["online"] and (not pin or x["id"] == pin)]):
+    def _open(self, pin):
+        # Do not probe unrelated tunnels (or open an empty SSH channel for each).
+        if pin:
+            card = device_card(pin)
+            candidates = [card] if card else []
+        else:
+            candidates = first_here([x for x in devices() if x["online"]])
+        for d in candidates:
             s = reach(d)
             if s is None:
                 continue
@@ -9208,6 +9315,12 @@ class Mux:
             except OSError:
                 s.close()
                 continue
+            if not head.endswith(b"\r\n\r\n"):
+                s.close()
+                continue
+            if pin and b" 403 " in head.split(b"\r\n")[0] + b" ":
+                s.close()
+                raise PermissionError("onpc: selected computer refused the connection; check Computers settings")
             if b" 200 " in head.split(b"\r\n")[0] + b" ":
                 s.settimeout(None)
                 self.dev = d.get("id") or ""
@@ -9244,14 +9357,19 @@ class Mux:
         s.close()
 
     def _reader(self, s, st):
-        f = s.makefile("rb")
+        def receive(size):
+            data = bytearray()
+            while len(data) < size:
+                part = s.recv(min(65536, size - len(data)))
+                if not part:
+                    raise EOFError
+                st["rx"] = self.time.monotonic()
+                data.extend(part)
+            return data
+
         try:
             while True:
-                head = f.read(4)
-                if len(head) < 4:
-                    break
-                raw = f.read(struct.unpack(">I", head)[0])
-                st["rx"] = self.time.time()
+                raw = receive(struct.unpack(">I", receive(4))[0])
                 try:
                     j = json.loads(raw.decode("utf-8", "replace"))
                 except ValueError:
@@ -9266,13 +9384,13 @@ class Mux:
                 if w:
                     w[1].append(j)
                     w[0].set()
-        except (OSError, ValueError):
+        except (OSError, ValueError, EOFError):
             pass
         st["gone"] = True
-        self.note(0, None)
+        self._kill(s)
         with self.lock:                                # the line dropped: whoever still waits is told now
-            if self.sock is s:
-                self.sock = None
+            if self.sock is None:
+                self.note(0, None)
             lost = [k for k, w in self.waiting.items() if w[2] is s]
             ws = [self.waiting.pop(k) for k in lost]
         for w in ws:
@@ -9282,50 +9400,64 @@ class Mux:
         sent = 0.0
         while not st.get("gone"):
             self.time.sleep(min(self.ping, 1.0))
-            now = self.time.time()
+            now = self.time.monotonic()
             with self.lock:
                 busy = any(w[2] is s for w in self.waiting.values())
-            if sent and st["rx"] < sent and now - sent > self.dead:
-                self._kill(s)                          # no answer, not even to a ping: the line is dead
-                return
-            if now - max(sent, st["rx"]) >= (self.ping if busy else self.idle):
-                sent = now if not sent or st["rx"] >= sent else sent
-                st["sent"] = sent
-                raw = json.dumps({"id": 0, "op": "ping", "rtt": st.get("rtt")}).encode()
+            if sent and st["rx"] < sent:
+                if now - sent > self.dead:
+                    self._kill(s)
+                    return
+                continue
+            if now - st["rx"] >= (self.ping if busy else self.idle):
+                if not self.send_lock.acquire(blocking=False):
+                    if now - st["rx"] > self.dead:
+                        self._kill(s)
+                        return
+                    continue
                 try:
-                    with self.send_lock:
-                        s.sendall(struct.pack(">I", len(raw)) + raw)
+                    sent = st["sent"] = now
+                    raw = json.dumps({"id": 0, "op": "ping", "rtt": st.get("rtt")}).encode()
+                    packet = struct.pack(">I", len(raw)) + raw
+                    if s.send(packet, socket.MSG_DONTWAIT) != len(packet):
+                        self._kill(s)
+                        return
                 except OSError:
                     self._kill(s)
                     return
+                finally:
+                    self.send_lock.release()
 
-    def _conn(self):
+    def _conn(self, pin):
         with self.open_lock:                           # calls at the same moment: one opens, the rest use it
             with self.lock:
                 s = self.sock
+            if s is not None and pin and self.dev != pin:
+                self._kill(s)
+                s = None
             if s is None and not self.old:
-                s = self._open()
+                s = self._open(pin)
                 if s is not None:
                     with self.lock:
                         self.sock = s
-                    st = {"rx": self.time.time()}
+                    st = {"rx": self.time.monotonic()}
                     self.note(1, None)
                     self.T.Thread(target=self._reader, args=(s, st), daemon=True).start()
                     self.T.Thread(target=self._heart, args=(s, st), daemon=True).start()
             return s
 
-    def _once(self, op, args):
-        """→ (answer, error, lost: the line dropped while it was out)"""
-        s = self._conn()
-        if s is None:
-            j, err = fs_call(op, args)                 # old app on the computer, or none connected (it says so)
-            return j, err, False
+    def _once(self, s, cwd, op, args):
         ev, box = self.T.Event(), []
         with self.lock:
+            if self.sock is not s:
+                return {}, "onpc: connection closed before dispatch", True
             self.next += 1
             rid = self.next
             self.waiting[rid] = (ev, box, s)
-        raw = json.dumps({"id": rid, "cwd": os.path.realpath(os.getcwd()), "op": op, "args": args}).encode()
+        raw = json.dumps({"id": rid, "cwd": cwd, "op": op, "args": args}).encode()
+        if len(raw) > 30_000_000:
+            with self.lock:
+                self.waiting.pop(rid, None)
+            return {}, "onpc: request over 30 MB", False
         try:
             with self.send_lock:
                 s.sendall(struct.pack(">I", len(raw)) + raw)
@@ -9333,8 +9465,9 @@ class Mux:
             with self.lock:
                 self.waiting.pop(rid, None)
             self._kill(s)
-            return {}, "onpc: the connection to the computer was lost — try again", True
-        ev.wait(330)
+            return {}, "onpc: delivery uncertain; read the file again before retrying", True
+        if not ev.wait(330):
+            self._kill(s)
         with self.lock:
             self.waiting.pop(rid, None)
         if not box:
@@ -9348,12 +9481,50 @@ class Mux:
         return op == "read" and str(args.get("file_path") or "").lower().endswith(self.IMAGES)
 
     def call(self, op, args):
-        if self.big(op, args):
-            return fs_call(op, args)
-        j, err, lost = self._once(op, args)
-        if lost and op in self.SAFE:
-            j, err, _ = self._once(op, args)           # a new connection; harmless to do it again
-        return j, err
+        try:
+            return self._route(op, args)
+        except PermissionError as e:
+            return {}, str(e)
+
+    def _route(self, op, args):
+        if not self.big(op, args) or self.old:
+            return self._call(op, args)
+        dedicated = Mux()
+        try:
+            return dedicated._call(op, args)
+        finally:
+            with dedicated.lock:
+                s = dedicated.sock
+            if s is not None:
+                dedicated._kill(s)
+
+    def _call(self, op, args):
+        cwd = pc_cwd()
+        pin = pinned(cwd)
+        mounted = "/.simab-mnt/" in cwd
+        if mounted:
+            pin = load("pins.json", {}).get(cwd) or pin
+        known = mounted and device_card(pin) is not None
+        if self.old:
+            return fs_call(op, args, pin)
+        err = "onpc: computer not connected; no request sent"
+        for _ in recovery(RECOVERY_WINDOW if known else 0):
+            s = self._conn(pin)
+            if self.old:
+                return fs_call(op, args, pin)
+            if s is None:
+                if known and device_card(pin):
+                    continue
+                return {}, err
+            j, err, lost = self._once(s, cwd, op, args)
+            if not lost or op not in self.SAFE:
+                return j, err
+            if not known:
+                s = self._conn(pin)
+                if s is not None:
+                    return self._once(s, cwd, op, args)[:2]
+                break
+        return {}, err
 
 
 MCP_TOOLS = [
@@ -9438,11 +9609,11 @@ def mcp_serve(codex=False):
         if codex and name == "Run" and isinstance(args, dict):
             import subprocess, tempfile
             cmd = args.get("command")
-            cwd = os.path.realpath(os.getcwd())
+            cwd = pc_cwd()
             owner = load("pins.json", {}).get(cwd)
             j, err = {}, "Local project not connected"
             if (isinstance(cmd, str) and cmd.strip() and len(cmd) <= 20000 and
-                    owner and project_on(cwd)[0] == "local" and os.path.ismount(cwd)):
+                    owner and project_on(cwd)[0] == "local" and pc_mounted(cwd)):
                 try:
                     with tempfile.TemporaryFile() as output:
                         r = subprocess.run([sys.executable, os.path.abspath(sys.argv[0]), "--on", owner, cmd],
@@ -9495,7 +9666,7 @@ def mcp_serve(codex=False):
 
 def bg(body):
     """Dev servers on the computer, kept by the app there: --bg NAME CMD | --logs NAME | --stop NAME | --ps"""
-    pin, how = pinned(os.path.realpath(os.getcwd()), True) if body.get("op") == "start" else ("", "")
+    pin, how = pinned(pc_cwd(), True) if body.get("op") == "start" else ("", "")
     if pin == "server":
         sys.stderr.write("onpc: this chat is set to run on the server — nothing was started on a computer.\n"
                          "Run the command itself with Bash run_in_background instead (without onpc --bg).\n")
@@ -9505,7 +9676,7 @@ def bg(body):
         sys.stderr.write("onpc: %s is not connected — nothing was started or stopped.\n"
                          % ("the computer " + CHOSEN.get(how, "chosen") if pin else "none of your computers"))
         return 255
-    body["cwd"] = os.path.realpath(os.getcwd())
+    body["cwd"] = pc_cwd()
     body["chat"] = os.environ.get("SIMAB_CHAT", "")[:64]
     for d in devs:
         s = reach(d)
@@ -9558,15 +9729,15 @@ def main(a):
     if a[:1] == ["--hook"]:
         return hook()
     if a[:1] == ["--hint"]:
-        on = project_on(os.path.realpath(os.getcwd()))[0]
+        on = project_on(pc_cwd())[0]
         if on:
             sys.stdout.write(LOCAL_HINT if on == "local" else HINT)
         return 0
     if a[:1] == ["--local"]:          # Local only / My computers: Claude's settings (the Bash hook); 3 = not mounted
-        on, root = project_on(os.path.realpath(os.getcwd()))
+        on, root = project_on(pc_cwd())
         if not on:
             return 0
-        if on == "local" and not os.path.ismount(root):
+        if on == "local" and not pc_mounted(root):
             return 3
         me = shlex.quote(sys.executable) + " " + shlex.quote(os.path.realpath(os.path.abspath(sys.argv[0])))
         st = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": me + " --hook"}]}]}}
@@ -9575,7 +9746,7 @@ def main(a):
         sys.stdout.write(json.dumps(st))
         return 0
     if a[:1] == ["--mcp"]:            # Local only: the MCP config of Grep / Glob on the computer
-        on = project_on(os.path.realpath(os.getcwd()))[0]
+        on = project_on(pc_cwd())[0]
         if on == "local":
             # Claude gives an MCP server only a few variables (HOME, PATH…), not SIMAB_CHAT / SIMAB_PC: passed here,
             # else this chat's connection is filed under no chat (its badge always said 0)
@@ -9690,11 +9861,15 @@ def load(n, d):
             return json.load(f)
     except (OSError, ValueError):
         return d
+def project_path(p):
+    path = os.path.expanduser(p)
+    return os.path.normpath(path) if ".simab-mnt" in path.split("/") else os.path.realpath(path)
+
 def builds_of(paths):
     m = load("projects.json", {})
     out = {}
     for name, p in paths.items():
-        r = os.path.realpath(os.path.expanduser(p)) if isinstance(p, str) and p else ""
+        r = project_path(p) if isinstance(p, str) and p else ""
         out[name] = m.get(r) if r and m.get(r) in ("computers", "local") else "server"
     return out
 if op == "check":
@@ -9739,7 +9914,7 @@ elif op == "list":
     pins = load("pins.json", {})
     pinned = {}
     for name, p in (cfg.get("paths") or {}).items():
-        r = os.path.realpath(os.path.expanduser(p)) if isinstance(p, str) and p else ""
+        r = project_path(p) if isinstance(p, str) and p else ""
         if r and isinstance(pins, dict) and pins.get(r):
             pinned[name] = pins[r]
     print(json.dumps({"devices": devs, "builds": builds_of(cfg.get("paths") or {}), "pins": pinned,
@@ -10649,7 +10824,7 @@ class PcHub:
         c = self.cfg()
         paths = {p["name"]: p["remote"] for p in self.app.projects() if p.get("remote")}
         dev = {"id": c["id"], "name": c["name"], "os": pc_os(), "port": self.app.port, "secret": c["secret"],
-               "since": time.time(), "version": VERSION}
+               "since": time.time(), "version": VERSION, "runReady": True}
         data = {"onpc_sha256": hashlib.sha256(ONPC_PY.encode()).hexdigest(), "device": dev, "paths": paths}
         def setup():
             return self.remote(self.app.conf, PC_SETUP_PY, [], multiplex=False, timeout=60,
@@ -11524,6 +11699,9 @@ class PcHub:
             return h._json(403, {"error": "builds on this computer are turned off (Settings → Computers)"})
         if not hmac.compare_digest((h.headers.get("X-PC") or "").encode(), c["secret"].encode()):
             return h._json(403, {"error": "this computer does not know this server user"})
+        if h.headers.get("X-PC-Ready") == "1":
+            h.wfile.write(b"HTTP/1.1 100 Continue\r\n\r\n")
+            h.wfile.flush()
         b = h._body()
         cwd, cmd = b.get("cwd"), b.get("cmd")
         if not isinstance(cwd, str) or not cwd.startswith("/") or not isinstance(cmd, str) or not cmd.strip() or len(cmd) > 20000:
@@ -11579,6 +11757,17 @@ class PcHub:
                 else:
                     h.wfile.write(kind + struct.pack(">i", len(data)) + data)
                 h.wfile.flush()
+        finished = threading.Event()
+
+        def keepalive():
+            while not finished.wait(15):
+                try:
+                    frame(b"p")
+                except OSError:
+                    return
+
+        if h.headers.get("X-PC-Ready") == "1":
+            threading.Thread(target=keepalive, daemon=True).start()
         try:
             for sv, lv in rewrote:                 # never hidden: the output is mapped back too, so say it
                 frame(b"e", (f"onpc: on {c['name']} the server path {sv} is {lv} — rewritten in the command, and back in "
@@ -11605,6 +11794,8 @@ class PcHub:
         except OSError:                            # onpc went away
             if run["state"] != "done":
                 run.update(state="stopped", end=time.time())
+        finally:
+            finished.set()
 
     def _exec(self, cmd: str, cwd: str, frame, run: dict, conn, paths=()) -> int:
         import select

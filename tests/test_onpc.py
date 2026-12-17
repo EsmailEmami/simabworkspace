@@ -148,6 +148,9 @@ os.path.realpath = checked
         self.assertEqual(out["real"]["local"], os.path.join(self.home, ".simab-mnt/project"))
         self.assertEqual(out["real"]["normal"], os.path.realpath(os.path.join(self.home, "proj")))
 
+        listing = json.loads(self.py(guard + sw.PC_ADMIN_PY, ["list"], json.dumps(data).encode()))
+        self.assertIn("local", listing["builds"])
+
     def test_sftp_releases_stuck_channel_when_socket_is_replaced(self):
         d = Path(self.home) / ".cache/simabworkspace/pc"
         d.mkdir(parents=True)
@@ -423,6 +426,16 @@ class EndToEnd(unittest.TestCase):
         r = self.bridge("call", dev, json.dumps({"op": "unlock", "code": sw.totp_code(key, step), "by": "Chrome on Android"}))
         self.assertIn("token", r, r)
         return {dev: r["token"]}
+
+    def test_run_waits_for_authenticated_ready_before_sending_body(self):
+        card = Path(self.pcdir, self.hub.cfg()["id"] + ".json")
+        card.write_text(json.dumps(dict(json.loads(card.read_text()), runReady=True)))
+        self.assertEqual(self.onpc("printf ready"), (0, "ready", ""))
+        self.assertEqual(len(self.hub.runs), 1)
+        card.write_text(json.dumps(dict(json.loads(card.read_text()), secret="wrong")))
+        code, _, err = self.onpc("printf forbidden")
+        self.assertEqual(code, 126, err)
+        self.assertEqual(len(self.hub.runs), 1)
 
     def test_runs_in_the_synced_copy_with_output_and_exit_code(self):
         code, out, err = self.onpc("pwd; echo out; echo err >&2; exit 3")
@@ -1029,6 +1042,7 @@ SSHFS = shutil.which("sshfs") or os.path.expanduser("~/.local/lib/simabworkspace
 @unittest.skipUnless(os.path.isfile(SSHFS) and os.path.exists("/dev/fuse"), "sshfs / FUSE not here")
 class LocalOnly(EndToEnd):
     """A Local only project: the server mounts the computer's folder (real sshfs through the link)."""
+    test_run_waits_for_authenticated_ready_before_sending_body = None
     test_runs_in_the_synced_copy_with_output_and_exit_code = test_ask_then_always = None      # EndToEnd's own
     test_denied_by_the_user_or_the_list = test_wrong_secret_or_turned_off = None
     test_not_synced_folder_and_no_computer = test_stopping_onpc_stops_the_command = test_dev_server_in_the_background = None

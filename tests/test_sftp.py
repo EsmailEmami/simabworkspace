@@ -186,6 +186,21 @@ class OnpcMcp(unittest.TestCase):
         return subprocess.run([sys.executable, self.f, *a], cwd=self.proj, input=stdin, capture_output=True,
                               timeout=20, env=dict(os.environ, HOME=self.home))
 
+    def test_stalled_mount_needs_no_stat(self):
+        ns = {"__name__": "onpc_test"}
+        exec(sw.ONPC_PY, ns)
+        ns["devices"] = lambda: []
+        path = "/home/user/.simab-mnt/a b"
+        mounts = b"1 0 0:1 / /home/user/.simab-mnt/a\\040b rw - fuse.sshfs pc rw\n"
+        with mock.patch.object(sys, "platform", "linux"), mock.patch.object(os, "getcwd", return_value=path), \
+                mock.patch.object(os.path, "realpath", side_effect=AssertionError), \
+                mock.patch.object(os.path, "ismount", side_effect=AssertionError), \
+                mock.patch("builtins.open", mock.mock_open(read_data=mounts)):
+            self.assertEqual(ns["pc_cwd"](), path)
+            self.assertTrue(ns["pc_mounted"](path))
+            self.assertFalse(ns["pc_mounted"](path + "/other"))
+            self.assertIn("not connected", ns["Mux"]().call("read", {})[1])
+
     def test_codex_command_targets_only_the_owner(self):
         ns = {"__name__": "onpc_test"}
         exec(sw.ONPC_PY, ns)
@@ -477,10 +492,77 @@ class DeadLine(unittest.TestCase):
         self.assertEqual(self.conns, 2)
         self.assertEqual(self.ops, ["read", "read"])
 
+    def test_write_is_not_replayed_when_reply_is_lost(self):
+        _, err = self.mux().call("write", {"file_path": "/p/a", "content": "first"})
+        self.assertIn("read the file again", err)
+        self.assertEqual(self.ops, ["write"])
+
+    def test_waits_for_owner_after_socket_disappears(self):
+        cwd = "/home/me/.simab-mnt/p"
+        self.ns["pc_cwd"] = lambda: cwd
+        Path(self.ns["D"], "pins.json").write_text(json.dumps({cwd: "dev1"}))
+        self.ns["recovery"] = lambda window: iter(range(4)) if window else iter([0])
+        mux = self.mux()
+        connect = mux._open
+        attempts = []
+        def flaky(pin):
+            attempts.append(pin)
+            return None if len(attempts) in (1, 3) else connect(pin)
+        mux._open = flaky
+        self.assertEqual(mux.call("read", {})[0]["text"], "fresh")
+        self.assertEqual(attempts, ["dev1"] * 4)
+        self.assertEqual(self.ops, ["read", "read"])
+
+    def test_run_retries_only_before_command_body(self):
+        cwd = "/home/me/.simab-mnt/p"
+        self.ns["pc_cwd"] = lambda: cwd
+        self.ns["recovery"] = lambda window: iter(range(4))
+        card = Path(self.ns["D"], "dev1.json")
+        card.write_text(json.dumps(dict(json.loads(card.read_text()), runReady=True)))
+        first, second = mock.MagicMock(), mock.MagicMock()
+        first.makefile.return_value.__enter__.return_value = io.BytesIO()
+        second.makefile.return_value.__enter__.return_value = io.BytesIO(b"HTTP/1.1 100 Continue\r\n\r\n")
+        self.ns["reach"] = mock.Mock(side_effect=[first, second])
+        with mock.patch.object(sys, "stderr", io.StringIO()) as err:
+            self.assertEqual(self.ns["run"]("touch marker", "dev1"), 255)
+        self.assertIn("may have run", err.getvalue())
+        self.assertEqual(first.sendall.call_count, 1)
+        self.assertNotIn(b"touch marker", first.sendall.call_args.args[0])
+        self.assertEqual(second.sendall.call_count, 2)
+        self.assertIn(b"touch marker", second.sendall.call_args.args[0])
+
     def test_edit_is_not_done_twice(self):
         j, err = self.mux().call("edit", {"file_path": "/p/a.py", "old_string": "a", "new_string": "b"})
         self.assertIn("read the file again", err)
         self.assertEqual(self.ops, ["edit"])
+
+    def test_partial_frame_progress_keeps_slow_link_alive(self):
+        import socket, threading, time
+        mux = self.mux()
+        left, right = socket.socketpair()
+        mux.sock = left
+        event, box = threading.Event(), []
+        mux.waiting[1] = (event, box, left)
+        state = {"rx": time.monotonic()}
+        with left, right:
+            for fn in (mux._reader, mux._heart):
+                threading.Thread(target=fn, args=(left, state), daemon=True).start()
+            data = json.dumps({"id": 1, "text": "done"}).encode()
+            right.sendall(struct.pack(">I", len(data)))
+            for i in range(0, len(data), 5):
+                time.sleep(0.25)
+                right.sendall(data[i:i+5])
+            self.assertTrue(event.wait(1))
+            self.assertEqual(box, [{"text": "done"}])
+
+    def test_run_heartbeat_and_truncated_exit(self):
+        read = self.ns["read_frames"]
+        note = mock.Mock()
+        self.assertEqual(read(io.BytesIO(b"p" + struct.pack(">i", 0) + b"x" + struct.pack(">i", 3)), note), 3)
+        note.done.assert_called_once_with(3)
+        note.add.assert_not_called()
+        with self.assertRaises(struct.error):
+            read(io.BytesIO(b"x\x00"), note)
 
     def test_big_write_and_images_go_alone(self):
         m = self.mux()

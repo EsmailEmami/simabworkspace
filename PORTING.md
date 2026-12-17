@@ -2706,3 +2706,10 @@ gui/server.py PcHub._setup sends the onpc SHA-256 first. PC_SETUP_PY requests th
 
 ## 286. Allow explicitly requested SSH from the PC
 In gui/acp_bridge.py setup, scope the mounted Codex checkout restriction to local work. Route explicit remote requests through simab_pc Run on the PC. The old blanket ban caused refusals before connecting. No UI or permission changes. Cover resumed threads in tests/test_codex.py test_resume_and_stream.
+
+## 287. Avoid blocked SSHFS lookups in computer listing and chat tools (1.99.28)
+gui/server.py PC_ADMIN_PY uses lexical Local only paths for builds and pins. ONPC_PY pc_cwd uses the physical working directory directly on these paths. On Linux pc_mounted checks the exact decoded mountpoint in /proc/self/mountinfo and fails closed. Keep owner and local project checks. Reconnect with the updated client and start a fresh MCP process. See tests/test_onpc.py ServerScripts and tests/test_sftp.py OnpcMcp.
+
+## 288. Recover Local only requests safely across tunnel outages (1.99.28)
+Port gui/server.py ONPC_PY and PcHub together. A runReady device acknowledges authenticated headers with HTTP 100 before onpc sends the command. Retry only before dispatch, against the same device, with 1–5s backoff in a 90s recovery window. Send p frames during quiet commands and approval. Older cards keep the original wire format. A lost result is uncertain, never replay a command.
+Mux tracks partial reads on a monotonic clock, allows 35s after a ping, reopens the owner's channel and replays only read/grep/glob. Keep large transfers on independent channels and use legacy fs only on explicit 404. See tests/test_sftp.py DeadLine and tests/test_onpc.py EndToEnd. Reopen the desktop app to refresh the helper and device card, then start a fresh chat process.

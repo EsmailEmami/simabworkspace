@@ -79,6 +79,7 @@
 #    1.95.0  2026-12-12  Settings → Claude: shared login card with a live dot, which login your chats use, switch Auto/Mine/Shared
 #    1.94.0  2026-12-12  Shared Claude login in the installed app too: an admin saves the token, one sudo line puts it on the server for every user
 #    1.96.0  2026-12-12  Translate connections: chats in English, Claude's questions in Persian, select → Translate, voice via the provider
+#    1.99.28 2026-12-17  Keep computer listing and Local only tools independent of stalled SSHFS lookups
 #    1.99.27 2026-12-16  Allow requested SSH connections from the PC in Local only Codex chats
 #    1.99.26 2026-12-16  Recover computer links and SSHFS mounts on unstable connections
 #    1.99.25 2026-12-15  Save and reuse project messages from the chat composer
@@ -510,7 +511,7 @@
 
 set -u -o pipefail
 
-VERSION="1.99.27"
+VERSION="1.99.28"
 APP="simabworkspace"
 LABEL="simabworkspace=managed"
 

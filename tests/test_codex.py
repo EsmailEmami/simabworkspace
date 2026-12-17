@@ -26,6 +26,21 @@ class Codex(unittest.TestCase):
         self.b.send = Mock()
         self.store = sw.Store(Path(self.cwd) / "gui.json")
 
+    def test_web_tool_inputs_and_late_details(self):
+        import json
+        b = self.b
+        for name, args in [("Run", {"command": "git status"}), ("Edit", {
+                "file_path": "/project/file", "old_string": "before", "new_string": "after"})]:
+            item = {"type": "mcpToolCall", "id": name, "server": "simab_pc", "tool": name}
+            b.item(item, False)
+            b.item(dict(item, arguments=json.dumps(args), result={"content": [{"type": "text", "text": "ok"}]}), True)
+            tool = self.events[-2]["message"]["content"][0]
+            self.assertEqual(tool["input"], args)
+            self.assertEqual(self.events[-1]["message"]["content"][0]["content"], "ok")
+        changes = [{"path": "file.py", "diff": "-before\\n+after", "kind": {"type": "update"}}]
+        b.item({"type": "fileChange", "id": "f", "changes": changes}, False)
+        self.assertEqual(self.events[-1]["message"]["content"][0]["input"]["changes"], changes)
+
     def test_codex_prompt_file(self):
         folder = Path(self.cwd) / "prompts"
         folder.mkdir()

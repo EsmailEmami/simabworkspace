@@ -316,7 +316,16 @@
     input = input || {};
     switch (name) {
       case 'Run': case 'Bash': return [input.description ? h('div', { class: 'tool-desc', dir: 'auto' }, input.description) : null, preBox(input.command, 'cmd')];
-      case 'Edit': return input.old_string == null && input.new_string == null
+      case 'Edit':
+        if (Array.isArray(input.changes) && input.changes.length) return input.changes.map(function (change) {
+          var kind = (change.kind || {}).type;
+          return h('div', null, h('code', { class: 'ic path', dir: 'ltr' }, relPath(tab, change.path || '')),
+            !change.diff ? null : kind === 'add' ? diffView('', change.diff) : kind === 'delete' ? diffView(change.diff, '') :
+              h('div', { class: 'diff', dir: 'ltr' }, change.diff.split('\n').slice(0, 400).map(function (line) {
+                return h('div', { class: 'dl ' + (line[0] === '+' ? 'add' : line[0] === '-' ? 'del' : 'ctx') }, line);
+              })));
+        });
+        return !input.old_string && !input.new_string
         ? h('span', { class: 'muted' }, 'Change details unavailable')
         : diffView(input.old_string, input.new_string);
       case 'MultiEdit': return (input.edits || []).map(function (e) { return diffView(e.old_string, e.new_string); });
@@ -898,7 +907,11 @@
   }
 
   P.recordEdit = function (card, result, failed) {
-    if (!card._file || this.codex) return;
+    if (!card._file) return;
+    if (this.codex) {
+      if (failed) return;
+      this.turnFiles[card._file] = (this.turnFiles[card._file] || 0) + 1;
+    }
     if (failed) {
       if (!this.turnFiles[card._file] || --this.turnFiles[card._file] <= 0) delete this.turnFiles[card._file];
       return;
@@ -1370,6 +1383,23 @@
   P.onEvent = function (e) {
     var self = this;
     if (e && typeof e.session_id === 'string' && /^[0-9a-f-]{36}$/.test(e.session_id)) this.sessionId = e.session_id;
+    // Normalize older bridge events before status tracking, cards and history replay.
+    if (e.type === 'assistant' && Array.isArray((e.message || {}).content)) e.message.content.forEach(function (b) {
+      if (!b || b.type !== 'tool_use' || !/^(Edit|Write|Read|Grep|Glob|Run)$/.test(pcTool(b.name))) return;
+      var args = b.input;
+      for (var i = 0; i < 4 && args; i++) {
+        if (typeof args === 'string') {
+          try { args = JSON.parse(args); } catch (_) { break; }
+        } else if (args.arguments != null) args = args.arguments;
+        else break;
+      }
+      if (!args || typeof args !== 'object' || Array.isArray(args)) return;
+      b.input = args;
+      if (args.filePath || args.path) args.file_path = args.file_path || args.filePath || args.path;
+      if (args.oldString != null) args.old_string = args.oldString;
+      if (args.newString != null) args.new_string = args.newString;
+      if (args.cmd) args.command = args.command || args.cmd;
+    });
     if (!this.replaying) this.track(e);
     switch (e.type) {
       case '_history':
@@ -1643,15 +1673,6 @@
       this.refusalShown = true;
     }
     (msg.content || []).forEach(function (b) {
-      // Codex MCP calls, including replayed messages, wrap the tool fields in arguments.
-      if (b.type === 'tool_use' && b.input && b.input.arguments &&
-          /^(Edit|Write|Read|Grep|Glob|Run)$/.test(pcTool(b.name))) {
-        var args = b.input.arguments;
-        if (typeof args === 'string') {
-          try { args = JSON.parse(args); } catch (_) { args = null; }
-        }
-        if (args && typeof args === 'object' && !Array.isArray(args)) b.input = args;
-      }
       var f = b.type === 'tool_use' && b.input && (b.input.file_path || b.input.notebook_path);
       if (typeof f === 'string' && f[0] === '/') self.usedFiles[f] = 1;
     });
@@ -1704,9 +1725,9 @@
     this.cards[b.id] = card;
     if (/^(Write|Edit|MultiEdit|NotebookEdit)$/.test(name) && b.input) {      // remembered for "N files changed" after the turn
       var fp = b.input.file_path || b.input.notebook_path;
-      if (!this.codex && typeof fp === 'string' && fp) {
+      if (typeof fp === 'string' && fp && (!this.codex || !b.input.changes && (b.input.old_string != null || b.input.new_string != null || b.input.content != null))) {
         card._file = fp; card._input = b.input;
-        this.turnFiles[fp] = (this.turnFiles[fp] || 0) + 1;
+        if (!this.codex) this.turnFiles[fp] = (this.turnFiles[fp] || 0) + 1;
       }
     }
     if ((name === 'Task' || name === 'Agent') && !this.replaying) {
@@ -1825,6 +1846,16 @@
         if (card._name === 'mcp__chats__start_chat' && !b.is_error) {
           if (self.replaying) self.showKids(); else self.openSpawned(resultText(b.content));   // replay: list only, no tabs again
         } else if (/^mcp__chats__/.test(card._name) && self.hasKids) self.refreshKids();
+        // Native fileChange results can carry the final patches even on old relays.
+        if (self.codex && card._name === 'Edit' && typeof b.content === 'string' && b.content[0] === '[') {
+          var changes;
+          try { changes = JSON.parse(b.content); } catch (_) { changes = null; }
+          if (Array.isArray(changes) && changes.length && changes.every(function (c) { return c && typeof c.path === 'string' && typeof c.diff === 'string'; })) {
+            card.querySelector('.tsum').textContent = changes.map(function (c) { return relPath(self, c.path); }).join(', ');
+            card.querySelector('.tool-body').replaceChildren.apply(card.querySelector('.tool-body'), toolDetail(self, 'Edit', { changes: changes }));
+            card._file = null;
+          }
+        }
         self.recordEdit(card, e.tool_use_result, b.is_error);
         if (b.is_error && card._run) card._run.box.open = true;
         card.classList.remove('pending');

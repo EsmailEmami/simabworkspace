@@ -777,6 +777,22 @@ const tests = {
       assert.match(tab.cards[id].querySelector('.tool-body').textContent, /oldValue.*newValue/s);
     }
     assert.strictEqual(tab.cards.run.querySelector('.tsum').textContent, 'git status');
+    feed({ t: 'e', e: { type: 'user', message: { content: [
+      { type: 'tool_result', tool_use_id: 'edit', content: 'ok' },
+      { type: 'tool_result', tool_use_id: 'json', is_error: true, content: 'failed' }
+    ] } } });
+    assert.strictEqual(tab.turnFiles[args.file_path], 1);
+    assert.match(tab.turnPatches[0], /-oldValue.*\+newValue/s);
+    tab.onEvent({ type: 'assistant', message: { id: 'shell', content: [
+      { type: 'tool_use', id: 'shell', name: 'Run', input: { arguments: { arguments: '{"command":"git diff"}' } } }
+    ] } });
+    assert.match(tab.phaseText, /git diff/);
+    tab.onEvent({ type: 'assistant', message: { id: 'native', content: [
+      { type: 'tool_use', id: 'native', name: 'Edit', input: { file_path: '', old_string: '', new_string: '' } }
+    ] } });
+    tab.onEvent({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'native',
+      content: JSON.stringify([{ path: 'a.js', diff: '-before\n+after' }]) }] } });
+    assert.match(tab.cards.native.textContent, /a\.js.*-before.*\+after/s);
   },
   'after a turn: the files Claude changed, with Review changes'() {
     const { tab, feed } = newTab();

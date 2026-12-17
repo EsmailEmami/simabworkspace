@@ -2729,3 +2729,9 @@ Keep SHARE_PY presence separate from tab synchronization. Only a Watch request a
 
 ## 293. Release 1.99.29
 Ship sections 289–292 together, including gui/codex_sessions.py. Match VERSION in gui/server.py, simabworkspace.sh and tests/test_gui_server.py. Upgrade both devices for read-only viewing.
+
+## 294. Web tool cards and status
+In gui/acp_bridge.py flatten Codex PC arguments for older clients, wait for missing inputs on completion and preserve native fileChange patches. In gui/static/chat.js unpack older events before status tracking, recover final patches from replayed tool results, and count successful PC edits in the review summary. Test test_codex.py, test_agents.py and tests/js/chat_test.js. Web needs the current static files and a fresh bridge for new sessions.
+
+## 295. Release 1.99.30
+Ship section 294 with matching versions in gui/server.py, simabworkspace.sh and tests/test_gui_server.py. Verify the BashScript version test alongside the tool card tests.

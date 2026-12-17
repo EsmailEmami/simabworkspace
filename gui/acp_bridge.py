@@ -82,9 +82,13 @@ def claude_tool(t):
     locs = [x.get("path") for x in t.get("locations") or [] if isinstance(x, dict) and x.get("path")]
     path = raw.get("filePath") or raw.get("file_path") or raw.get("path") or (locs[0] if locs else "")
     diffs = [c for c in t.get("content") or [] if isinstance(c, dict) and c.get("type") == "diff"]
+    if kind == "pc":
+        return title, raw
     if kind == "execute":
         return "Bash", {"command": raw.get("command") or raw.get("cmd") or title, "description": raw.get("description") or ""}
     if kind == "edit":
+        if raw.get("changes"):
+            return "Edit", {"file_path": path, "changes": raw["changes"]}
         if diffs:
             d = diffs[0]
             if d.get("oldText") in (None, ""):
@@ -1033,6 +1037,24 @@ class CodexBridge(Bridge):
             result = {"answers": {q["id"]: {"answers": [answers[q[field]]]} for q in questions if q[field] in answers}}
         self.send({"id": jid, "result": result})
 
+    @staticmethod
+    def pc_input(item):
+        if item.get("type") != "mcpToolCall" or not re.fullmatch(
+                r"(?:mcp__(?:simab_)?pc__)?(?:Edit|Write|Read|Grep|Glob|Run)", item.get("tool") or ""):
+            return None
+        args = item.get("arguments")
+        for _ in range(3):
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except ValueError:
+                    return {}
+            elif isinstance(args, dict) and "arguments" in args:
+                args = args["arguments"]
+            else:
+                break
+        return args if isinstance(args, dict) else {}
+
     def item(self, item, done):
         kind, tid = item["type"], item.get("id")
         if kind == "collabAgentToolCall":
@@ -1062,6 +1084,15 @@ class CodexBridge(Bridge):
                 t = {"kind": {"commandExecution": "execute", "fileChange": "edit"}.get(kind, "other"),
                      "title": item.get("tool") or kind, "rawInput": {"command": item.get("command"),
                      "path": ", ".join(c["path"] for c in changes), "arguments": item.get("arguments") or item.get("query")}}
+                args = self.pc_input(item)
+                if args is not None:
+                    # Older web clients read command/file_path directly on tool_use.input.
+                    t["rawInput"] = args
+                    t["kind"] = "pc"
+                if not done and (args == {} or (kind == "fileChange" and not changes)):
+                    return  # Some app servers only provide details at completion.
+                if kind == "fileChange":
+                    t["rawInput"]["changes"] = changes
                 self.tools[tid] = {"t": t, "shown": False, "done": False}
                 self.show_tool(tid)
             if done:
@@ -1069,6 +1100,11 @@ class CodexBridge(Bridge):
                     out({"type": "_file_changes", "changes": item.get("changes") or []})
                 self.tools[tid]["t"].update(status=item.get("status"), rawOutput=item.get("aggregatedOutput") or
                                              item.get("changes") or item.get("result") or item.get("error") or "")
+                if kind == "mcpToolCall" and isinstance(item.get("result"), dict):
+                    result = item["result"]
+                    self.tools[tid]["t"]["content"] = result.get("content") or []
+                    if result.get("isError"):
+                        self.tools[tid]["t"]["status"] = "failed"
                 self.tool_done(tid)
                 del self.tools[tid]
 

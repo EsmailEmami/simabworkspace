@@ -906,7 +906,8 @@
     services: 'M3 4h18v6H3zM3 14h18v6H3zM6 7h2M6 17h2',
     fold: 'M6 3l6 6 6-6M6 21l6-6 6 6',
     attach: 'M20 11L11 20a6 6 0 0 1-8-8L13 2a4 4 0 0 1 6 6L9 18a2 2 0 0 1-3-3L15 6',
-    codex: 'M8 3h8l6 9-6 9H8l-6-9z M8 9l3 3-3 3m5 0h3',
+    // OpenAI mark via Simple Icons v13 (CC0).
+    codex: 'M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z',
     claude: 'M12 2v20M2 12h20M5 5l14 14M5 19L19 5M8 3l8 18M3 16l18-8',
     chat: 'M4 4h16v13H9l-5 4z M8 9h8m-8 4h5',
     terminal: 'M3 4h18v16H3z M7 9l3 3-3 3m6 0h4',
@@ -928,6 +929,7 @@
   function actionIcon(name) {
     var path = iconPaths[name] || iconPaths.chat;
     var svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="' + path + '"/></svg>';
+    if (name === 'codex') svg = svg.replace('fill="none" stroke="black"', 'fill="black" stroke="none"');
     return h('i', { class: 'action-icon ai-' + name, 'aria-hidden': 'true',
       style: '--glyph:url("data:image/svg+xml,' + encodeURIComponent(svg) + '")' });
   }
@@ -2487,6 +2489,23 @@
   var OWNER = { simab: 'this app', vscode: 'VS Code', terminal: 'terminal', other: 'another program' };
   function ownerLabel(x) { return x.tab ? 'here, in a tab' : (OWNER[x.owner] || x.owner) + (x.tmux ? ' (tmux)' : ''); }
   function runningOf(name) { return (S.running && S.running[name]) || []; }
+  function openChats(name) {
+    var rows = runningOf(name).slice();
+    S.tabs.forEach(function (tab) {
+      var sp = tab.info.spec;
+      if (!tab.isChat || tab.gone || tab.closed || sp.watch || (sp.project || '') !== name ||
+          (sp.agent && !/^codex(-server)?$/.test(sp.agent) && sp.agent !== 'claude')) return;
+      var sid = tab.sessionId || sp.resume;
+      if (rows.some(function (x) { return x.tab === tab.id || (sid && x.sessionId === sid && (x.agent || 'claude') === (sp.agent || 'claude')); })) return;
+      rows.push({ tab: tab.id, sessionId: sid || tab.id, agent: sp.agent || 'claude', localTab: true,
+        name: tab.info.title, status: tab.busy ? 'busy' : tab.alive === false ? 'offline' : 'idle' });
+    });
+    return rows;
+  }
+  function openChatProjects() {
+    return Array.from(new Set(Object.keys(S.running || {}).concat(S.tabs.filter(function (t) { return t.isChat && !t.gone; })
+      .map(function (t) { return t.info.spec.project || ''; }))));
+  }
   function runningConv(name, conv) { return runningOf(name).find(function (x) { return x.sessionId === conv; }) || null; }
 
   function refreshRunning(force) {
@@ -2502,12 +2521,12 @@
   }
 
   function runningBadge(p) {
-    var list = runningOf(p.name);
+    var list = openChats(p.name);
     if (!list.length) return null;
     var busy = list.some(function (x) { return x.status === 'busy'; });
-    return h('span', { class: 'gb run' + (busy ? ' busy' : ''), title: plural(list.length, 'Claude session') + ' running: ' +
+    return h('span', { class: 'gb run' + (busy ? ' busy' : ''), title: plural(list.length, 'open chat') + ' · ' +
       list.map(function (x) { return ownerLabel(x) + ' · ' + (x.status || '?'); }).join(', ') + ' — click to see them',
-      onclick: function (e) { e.stopPropagation(); claudeSessionsDialog(p); } }, '✳' + list.length);
+      onclick: function (e) { e.stopPropagation(); claudeSessionsDialog(p); } }, actionIcon(providerIcon(list[0].agent || 'claude')), String(list.length));
   }
 
   function claudeStop(project, x) {
@@ -2546,8 +2565,34 @@
 
   // Claude sessions of one project (p), or of every project (p = null): what runs now — here,
   // in VS Code or a terminal — and the earlier conversations.
+  function watchSession(x) {
+    var view = h('div', { class: 'sess-list' }, 'Waiting for messages…'), closed = false, timer;
+    openModal({ title: 'Live · ' + x.owner + ' · ' + x.name, body: view,
+      onclose: function () { closed = true; clearTimeout(timer); } });
+    function poll() {
+      var req = x.device ? api('GET', 'chat-presence?watch=' + encodeURIComponent(x.sessionId))
+        : api('POST', 'codex-sessions', { project: x.project, agent: x.agent, watch: x.sessionId });
+      req.then(function (d) {
+        var row = (d.sessions || []).find(function (r) { return (r.sessionId || r.id) === x.sessionId && r.device === x.device; });
+        if (!row) { view.textContent = 'Session unavailable'; return; }
+        var end = view.scrollHeight - view.clientHeight - view.scrollTop < 50;
+        var lines = (row.recent || []).map(function (pair) {
+          return h('div', { class: 'sess', style: 'display:block;padding:10px;white-space:pre-wrap;overflow-wrap:anywhere' },
+            h('b', { class: 'muted' }, pair[0] === 'user' ? 'You' : 'Assistant'), h('div', { dir: 'auto' }, pair[1]));
+        });
+        view.replaceChildren.apply(view, [h('div', { class: 'muted' }, (row.status || 'Read only') +
+          (lines.length ? '' : ' · Waiting for messages…'))].concat(lines));
+        if (end) view.scrollTop = view.scrollHeight;
+      }).catch(function (e) { view.textContent = e.message; }).finally(function () {
+        if (!closed) timer = setTimeout(poll, 4000);
+      });
+    }
+    poll();
+  }
+
   function claudeSessionsDialog(p) {
-    var all = !p, past = null, timer = null;
+    var all = !p, past = null, timer = null, external = [], peers = [], searchTimer, generation = 0;
+    var warning = h('div', { class: 'muted' });
     var runBox = h('div', { class: 'run-list' }, h('div', { class: 'muted' }, 'Looking on the server…'));
     var pastBox = h('div', { class: 'sess-list' }, h('div', { class: 'muted' }, 'Loading…'));
     var filter = h('input', { class: 'inp', placeholder: 'Filter conversations', dir: 'auto' });
@@ -2559,10 +2604,11 @@
     }
     function act(label, cls, fn, title) { return h('button', { class: 'btn sm' + (cls ? ' ' + cls : ''), title: title || null, onclick: fn }, label); }
     function row(proj, x, depth, kids) {
-      var t = titleOf(x.sessionId) || x.name || x.sessionId.slice(0, 8);
+      var t = (x.localTab ? x.name : titleOf(x.sessionId)) || x.name || x.sessionId.slice(0, 8);
       var tab = x.tab && S.tabs.find(function (y) { return y.id === x.tab; });
       var acts = [];
-      if (tab) acts.push(act('Show', 'primary', function () { md.close(); activate(tab); }));
+      if (x.readOnly) acts.push(act('Watch', 'primary', function () { watchSession(x); }));
+      else if (tab) acts.push(act('Show', 'primary', function () { md.close(); activate(tab); }));
       else if (x.owner === 'simab') acts.push(act('Open', 'primary', function () { md.close(); openSession({ kind: 'chat', project: proj, resume: x.sessionId, title: 'Claude · ' + t }); }, 'Open its chat here (the same Claude)'));
       else {
         acts.push(act('Watch', '', function () { md.close(); claudeWatch(proj, x.sessionId, t); }, 'See it live here, read-only'));
@@ -2572,7 +2618,8 @@
           });
         }, 'Stops it there, then opens the conversation here'));
       }
-      acts.push(act('Stop', 'danger', function () {
+      if (x.localTab && tab) acts.push(act('Close', '', function () { md.close(); closeTab(tab); }));
+      else if (!x.localTab && !x.readOnly) acts.push(act('Stop', 'danger', function () {
         confirmDlg('Stop the Claude running “' + t + '” in ' + ownerLabel(x) + '? What it is doing now is cut off; the conversation is kept.', 'Stop', true).then(function (ok) {
           if (ok) claudeStop(proj, x).then(function () { toast('Stopped', 'ok'); }).catch(fail);
         });
@@ -2581,28 +2628,47 @@
         h('i', { class: 'dot ' + (x.status === 'busy' ? 'busy' : 'ok'), title: x.status }),
         h('div', { class: 'run-main' },
           h('div', { class: 'st', dir: 'auto' }, kids ? h('span', { class: 'run-tag', title: 'Started the chats under it' }, 'parent · ' + plural(kids, 'chat')) : null, t),
-          h('div', { class: 'sm' }, ownerLabel(x) + ' · ' + (x.status === 'busy' ? 'working' : x.status || 'running') +
+          h('div', { class: 'sm' }, actionIcon(providerIcon(x.agent || 'claude')), /^codex/.test(x.agent) ? (x.agent === 'codex-server' ? ' Codex · server · ' : ' Codex · computer · ') : ' Claude · ', ownerLabel(x) + ' · ' + (x.status === 'busy' ? 'working' : x.status || 'running') +
             (x.started ? ' · since ' + agoShort(x.started) : '') + (x.updated ? ' · last activity ' + agoShort(x.updated) + ' ago' : ''))),
         h('div', { class: 'run-acts' }, acts));
     }
     function renderRunning() {
-      var names = all ? Object.keys(S.running || {}).sort(function (a, b) { return (a === '') - (b === '') || a.localeCompare(b); }) : [p.name];
+      var extras = peers.concat(external);
+      var names = all ? Array.from(new Set(openChatProjects().concat(extras.map(function (x) { return x.project; })))).sort(function (a, b) { return (a === '') - (b === '') || a.localeCompare(b); }) : [p.name];
       var rows = [];
       names.forEach(function (n) {
-        var list = runningOf(n);
+        var list = openChats(n);
+        extras.forEach(function (x) {
+          if (x.project !== n || list.some(function (r) { return r.sessionId === x.sessionId && (r.agent || 'claude') === x.agent; })) return;
+          list.push(Object.assign({}, x, { readOnly: true }));
+        });
         if (!list.length) return;
         if (all) rows.push(h('div', { class: 'run-proj', style: '--pc:' + (n ? projectColor(n) : 'var(--line2)') }, pname(n), h('span', { class: 'muted' }, ' · ' + list.length)));
         window.SWChat.runTree(list).forEach(function (r) { rows.push(row(n, r.x, r.depth, r.kids)); });
       });
-      if (!rows.length) rows.push(h('div', { class: 'muted' }, all ? 'No Claude is running on the server right now.' : 'No Claude is running in this project right now.'));
+      if (!rows.length) rows.push(h('div', { class: 'muted' }, 'No open chats'));
       runBox.replaceChildren.apply(runBox, rows);
     }
+    var codexPast = [];
     function renderPast() {
       if (!past) return;
       var q = filter.value.trim().toLowerCase();
-      var shown = past.filter(function (c) { return (!q || (c.title + ' ' + c.first + ' ' + c.last + ' ' + (c.proj || '')).toLowerCase().indexOf(q) >= 0); });
+      var shown = past.filter(function (c) { return !q || [c.title, c.first, c.last, c.proj].join(' ').toLowerCase().includes(q); })
+        .concat(codexPast).sort(function (a, b) { return b.mtime - a.mtime; });
       if (!shown.length) { pastBox.replaceChildren(h('div', { class: 'muted' }, past.length ? 'No match' : 'No conversations yet')); return; }
-      pastBox.replaceChildren.apply(pastBox, shown.slice(0, all ? 60 : 40).map(function (c) {
+      pastBox.replaceChildren.apply(pastBox, shown.map(function (c) {
+        if (c.agent) return h('div', { class: 'sess' },
+          h('button', { class: 'sess-main', onclick: function () {
+            var tab = S.tabs.find(function (t) { return t.isChat && !t.gone && t.info.spec.agent === c.agent &&
+              (t.sessionId === c.id || t.info.spec.resume === c.id); });
+            if (tab) { md.close(); activate(tab); return; }
+            var live = peers.concat(external).find(function (x) { return x.sessionId === c.id && x.agent === c.agent; });
+            if (live) { watchSession(live); return; }
+            md.close(); openSession({ kind: 'chat', project: c.proj, resume: c.id, agent: c.agent, title: c.title });
+          } }, h('div', { class: 'st', dir: 'auto' }, actionIcon('codex'), ' ', c.title),
+          h('div', { class: 'sm' }, (c.agent === 'codex' ? 'Codex · computer' : 'Codex · server') +
+            (all ? ' · ' + pname(c.proj) : '') + ' · ' + window.SWChat.fmtTime(c.mtime)),
+          h('div', { class: 'sm', dir: 'auto' }, c.snippet || c.last)));
         return h('div', { class: 'sess' },
           h('button', { class: 'sess-main', onclick: function () { md.close(); openSession(Object.assign({ kind: 'chat', project: c.proj, resume: c.id, title: 'Claude · ' + sessionTitle(c) }, c.where ? { adopt: c.dir } : {})); } },
             h('div', { class: 'st', dir: 'auto' }, runningConv(c.proj, c.id) ? h('span', { class: 'run-tag', title: 'Still running — opens the same Claude' }, 'running') : null, sessionTitle(c)),
@@ -2611,15 +2677,33 @@
               (c.where ? ' ' : '') + (all ? pname(c.proj) + ' · ' : '') + window.SWChat.fmtTime(c.mtime) + ' · ' + plural(c.prompts, 'message'))));
       }));
     }
-    filter.addEventListener('input', renderPast);
+    function loadCodex() {
+      var request = ++generation, q = filter.value.trim();
+      api('POST', 'codex-sessions', { project: all ? undefined : p.name, q: q }).then(function (d) {
+        if (request !== generation) return;
+        codexPast = d.sessions || [];
+        warning.textContent = (d.errors || []).join(' · ');
+        if (!q) external = codexPast.filter(function (c) { return c.active; }).map(function (c) {
+          return { project: c.proj, agent: c.agent, sessionId: c.id, owner: c.source, name: c.title, status: 'open' };
+        });
+        renderRunning(); renderPast();
+      }).catch(function (e) { if (request === generation) warning.textContent = e.message; });
+    }
+    function loadPeers() {
+      api('GET', 'chat-presence').then(function (d) { peers = d.sessions || []; renderRunning(); }).catch(function () {});
+    }
+    filter.addEventListener('input', function () {
+      generation++; codexPast = []; renderPast(); clearTimeout(searchTimer); searchTimer = setTimeout(loadCodex, 350);
+    });
     var onRun = function () { renderRunning(); renderPast(); };
     window.addEventListener('sw-running', onRun);
-    var md = openModal({ title: all ? 'Claude sessions — all projects' : 'Claude sessions — ' + p.name, body: [
-      h('div', { class: 'sec-h' }, 'Running now', h('span', { class: 'muted' }, ' · here, in VS Code or in a terminal')), runBox,
-      h('div', { class: 'sec-h' }, 'Earlier conversations'), filter, h('div', { style: 'height:6px' }), pastBox],
-      foot: [h('button', { class: 'btn', onclick: function () { md.close(); openSession({ kind: 'chat', provider: 'claude', project: all ? undefined : p.name }); } }, all ? 'New chat (no project)' : 'New chat'),
+    var md = openModal({ title: all ? 'Sessions — all projects' : 'Sessions — ' + p.name, body: [
+      h('div', { class: 'sec-h' }, 'Open chats · Claude & Codex'), runBox,
+      h('div', { class: 'sec-h' }, 'Earlier conversations'), warning, filter, h('div', { style: 'height:6px' }), pastBox],
+      foot: [h('button', { class: 'btn', onclick: function (e) { chatMenu(p, e.currentTarget); md.close(); } }, all ? 'New chat (no project)' : 'New chat'),
+        h('button', { class: 'btn', onclick: function () { md.close(); historyDialog(all ? '' : p.name, 'chats'); } }, 'Chat history'),
         h('span', { class: 'grow' }), h('button', { class: 'btn', onclick: function () { md.close(); } }, 'Close')],
-      onclose: function () { clearInterval(timer); window.removeEventListener('sw-running', onRun); } });
+      onclose: function () { clearInterval(timer); clearTimeout(searchTimer); generation++; window.removeEventListener('sw-running', onRun); } });
     // earlier conversations: of this project, or of every project with a server folder (and home)
     var names = all ? S.projects.filter(hasRemote).map(function (x) { return x.name; }).concat(['']) : [p.name];
     Promise.all(names.map(function (n) {
@@ -2630,12 +2714,12 @@
       past = [].concat.apply([], lists).sort(function (a, b) { return b.mtime - a.mtime; });
       renderRunning(); renderPast();
     });
-    refreshRunning(true).then(renderRunning);
-    timer = setInterval(function () { refreshRunning(true); }, 3000);
+    loadCodex(); loadPeers(); renderRunning(); refreshRunning(true).then(renderRunning);
+    timer = setInterval(function () { loadPeers(); refreshRunning(true); }, 3000);
   }
 
   function runningTotal() {
-    return Object.keys(S.running || {}).reduce(function (n, k) { return n + S.running[k].length; }, 0);
+    return openChatProjects().reduce(function (n, k) { return n + openChats(k).length; }, 0);
   }
 
   function notify(title, body) {
@@ -3052,7 +3136,7 @@
       { icon: providerIcon(chatName()), label: 'New chat', disabled: !r, action: function () { openSession({ kind: 'chat', project: p.name }); } },
       { icon: 'history', label: 'Continue last chat', disabled: !r, action: function () { resumeLatest(p.name); } },
       { icon: 'history', label: 'History…', action: function () { historyDialog(p.name); } },
-      { icon: 'claude', label: claudeDefault() ? 'Sessions — running and past…' : 'Claude sessions — running and past…', disabled: !r, k: runningOf(p.name).length ? runningOf(p.name).length + ' running' : '', action: function () { claudeSessionsDialog(p); } },
+      { icon: 'chat', label: 'Sessions · Claude & Codex…', k: openChats(p.name).length ? openChats(p.name).length + ' open' : '', action: function () { claudeSessionsDialog(p); } },
       { icon: 'edit', label: 'Starter message…', disabled: !r && !p.deviceOnly && !p.local, k: p.starter ? 'on' : '', action: function () { starterDialog(p); } },
       { icon: 'claude', label: 'Claude text terminal (TUI)', disabled: !r || !!p.localOnly, action: function () { openSession({ kind: 'claude', where: 'server', project: p.name }); } },
       { header: 'Files & editors', icon: 'files' },
@@ -3100,7 +3184,7 @@
     if (!S.web && (!p || p.localExists)) providers.push('codex');
     if (providers.includes(preferred)) providers.unshift(providers.splice(providers.indexOf(preferred), 1)[0]);
     providers.forEach(function (id) {
-      items.push({ label: id === 'claude' ? 'Claude' : 'Codex', k: id === 'codex' ? '⌂ this computer' : 'server',
+      items.push({ icon: providerIcon(id), label: id === 'claude' ? 'Claude' : 'Codex', k: id === 'codex' ? '⌂ this computer' : 'server',
         disabled: id !== 'codex' && !r && !link, action: function () {
           var spec = { kind: 'chat', project: p ? p.name : undefined };
           if (id === 'claude') spec.provider = 'claude';
@@ -3282,7 +3366,7 @@
     var provider = h('select', { class: 'inp hist-provider', title: 'Provider' },
       h('option', { value: '' }, 'All activity'), h('option', { value: 'chats' }, 'All chats'),
       h('option', { value: 'claude' }, 'Claude'), h('option', { value: 'codex' }, 'Codex · computer'), h('option', { value: 'codex-server' }, 'Codex · server'));
-    provider.value = agent || '';
+    provider.value = agent || 'chats';
     var model = h('select', { class: 'inp hist-model', title: 'Model' }, h('option', { value: '' }, 'All models'));
     var date = h('input', { type: 'date', class: 'inp hist-date', title: 'Date' });
     var group = h('select', { class: 'inp hist-group', title: 'Group by' }, ['Date', 'Project', 'Model'].map(function (n) { return h('option', { value: n }, 'By ' + n.toLowerCase()); }));
@@ -3299,9 +3383,9 @@
         return (!provider.value || (provider.value === 'chats' ? !!kind : kind === provider.value)) &&
           (!model.value || it.model === model.value) && (!date.value || localDate(it.t) === date.value) &&
           (!proj.value || it.project === proj.value) &&
-          (!text || (kind + ' ' + (it.model || '') + ' ' + it.text + ' ' + it.project + ' ' + (it.cmd || '') + ' ' + (it.repo || '') + ' ' + (titles[it.session] || '')).toLowerCase().indexOf(text) >= 0);
+          (!text || (kind + ' ' + (it.model || '') + ' ' + it.text + ' ' + it.project + ' ' + (it.cmd || '') + ' ' + (it.repo || '') + ' ' + ((chatKind(it) === 'claude' && titles[it.session]) || it.title || '')).toLowerCase().indexOf(text) >= 0);
       });
-      inChats.classList.toggle('hidden', !!((provider.value && provider.value !== 'claude') || model.value || date.value));
+      inChats.classList.toggle('hidden', !!(!/^(|chats|claude|codex|codex-server)$/.test(provider.value) || model.value || date.value));
       clearBtn.disabled = !shown.length;
       if (!shown.length) { list.replaceChildren(h('div', { class: 'muted', style: 'padding:10px' }, items.length ? 'Nothing matches' : 'Nothing yet — what you do from now on shows up here.')); return []; }
       var out = [], lastDay = '';
@@ -3310,13 +3394,13 @@
       shown.slice(0, 400).forEach(function (it) {
         var day = heading(it);
         if (day !== lastDay) { out.push(h('div', { class: 'hday' }, day)); lastDay = day; }
-        var k = it.agent ? ['✳', /^codex/.test(it.agent) ? 'Codex' : it.agent] : HIST_KIND[it.kind] || ['•', it.kind];
+        var k = it.agent ? ['', /^codex/.test(it.agent) ? 'Codex' : it.agent] : HIST_KIND[it.kind] || ['•', it.kind];
         var ok = it.kind !== 'run-exit' ? null : it.code === 0;
         var detail = it.kind === 'run-exit' ? (ok ? 'ok' : 'exit ' + it.code) + ' · ' + (it.seconds < 60 ? it.seconds + 's' : Math.round(it.seconds / 60) + 'm')
           : it.kind === 'run' ? it.cmd : it.repo ? it.repo : it.images ? it.images + ' image(s)' : '';
-        var acts = historyActions(it.session && titles[it.session] ? Object.assign({}, it, { title: titles[it.session] }) : it);
+        var acts = historyActions(chatKind(it) === 'claude' && it.session && titles[it.session] ? Object.assign({}, it, { title: titles[it.session] }) : it);
         var c = it.project ? projectColor(it.project) : '';
-        var ttl = it.session && titles[it.session];
+        var ttl = (chatKind(it) === 'claude' && it.session && titles[it.session]) || it.title;
         var said = it.kind === 'prompt' ? it.text : '';            // what you wrote, after the title
         out.push(h('div', { class: 'hrow' + (ok === false ? ' fail' : '') },
           h('span', { class: 'htime mono' }, new Date(it.t * 1000).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })),
@@ -3354,7 +3438,7 @@
       var filtered = text || provider.value || model.value || date.value;
       var what = filtered ? shown.length + ' matching entr' + (shown.length === 1 ? 'y' : 'ies') : proj.value ? 'all of “' + proj.value + '”' : 'everything';
       confirmDlg('Clear ' + what + ' done here from History? Other computers keep theirs; Claude conversations are kept.', 'Clear', true).then(function (ok) {
-        if (ok) removeRows(filtered ? { ids: shown.map(function (it) { return it.id; }) } : { clear: true, project: proj.value });
+        if (ok) removeRows(filtered ? { ids: shown.flatMap(function (it) { return it.localIds || [it.id]; }) } : { clear: true, project: proj.value });
       });
     } }, 'Clear');
     q.addEventListener('input', render);
@@ -3364,27 +3448,40 @@
       if (inChats.classList.contains('hidden')) return render();
       var text = q.value.trim();
       if (text.length < 2) { toast('Type at least 2 letters', 'warn'); q.focus(); return; }
-      list.replaceChildren(h('div', { class: 'muted' }, 'Searching inside the chats on the server…'));
-      api('GET', 'chat-search?q=' + encodeURIComponent(text) + (proj.value ? '&project=' + encodeURIComponent(proj.value) : '')).then(function (d) {
-        var hits = d.hits || [];
+      list.replaceChildren(h('div', { class: 'muted' }, 'Searching conversations…'));
+      var agentFilter = provider.value, projectFilter = proj.value;
+      var errors = [];
+      function failed(e) { errors.push(e.message); return {}; }
+      var claude = /^codex/.test(agentFilter) || !serverReady() ? Promise.resolve({}) :
+        api('GET', 'chat-search?q=' + encodeURIComponent(text) + (projectFilter ? '&project=' + encodeURIComponent(projectFilter) : '')).catch(failed);
+      var codex = agentFilter === 'claude' ? Promise.resolve({}) : api('POST', 'codex-sessions', {
+        project: projectFilter || undefined, q: text, agent: /^codex/.test(agentFilter) ? agentFilter : ''
+      }).catch(failed);
+      Promise.all([claude, codex]).then(function (results) {
+        if (q.value.trim() !== text || provider.value !== agentFilter || proj.value !== projectFilter) return;
+        var hits = (results[0].hits || []).concat((results[1].sessions || []).map(function (c) {
+          return Object.assign({}, c, { project: c.proj, snippet: c.snippet || c.title });
+        })).sort(function (a, b) { return b.mtime - a.mtime; });
+        errors.concat(results[1].errors || []).forEach(function (err) { toast(err, 'warn'); });
         list.replaceChildren.apply(list, [h('div', { class: 'muted hs-head' }, hits.length ? 'Inside chats — ' + hits.length + (hits.length >= 40 ? '+' : '') + ' conversation' + (hits.length === 1 ? '' : 's') + ', newest first'
           : 'Not found inside any chat.')].concat(hits.map(function (x) {
           var low = x.snippet.toLowerCase(), i = low.indexOf(text.toLowerCase());
           var snip = i < 0 ? [x.snippet] : [x.snippet.slice(0, i), h('mark', null, x.snippet.slice(i, i + text.length)), x.snippet.slice(i + text.length)];
-          return h('div', { class: 'hrow hs-hit' + (x.project ? '' : ' off'), title: x.project ? 'Open this conversation' : 'Its project is not in your list',
+          return h('div', { class: 'hrow hs-hit' + (x.project || x.agent ? '' : ' off'), title: x.project || x.agent ? 'Open this conversation' : 'Its project is not in your list',
             onclick: function () {
-              if (!x.project) return;
+              if (!x.project && !x.agent) return;
               md.close();
-              openSession({ kind: 'chat', project: x.project, resume: x.id, title: x.title || undefined });
+              if (x.active) return watchSession({ sessionId: x.id, project: x.project, name: x.title, owner: x.source, agent: x.agent });
+              openSession({ kind: 'chat', project: x.project, resume: x.id, agent: x.agent, title: x.title || undefined });
             } },
-            h('div', { class: 'hs-top' }, h('b', { dir: 'auto' }, x.title || x.id.slice(0, 8)), h('span', { class: 'muted' }, ' · ' + (x.project || x.dir) + ' · ' + ago(new Date(x.mtime * 1000).toISOString()) + ' ago')),
-            h('div', { class: 'hs-snip', dir: 'auto' }, h('span', { class: 'muted' }, x.who === 'user' ? 'you: ' : 'Claude: '), snip));
+            h('div', { class: 'hs-top' }, h('b', { dir: 'auto' }, x.title || x.id.slice(0, 8)), h('span', { class: 'muted' }, ' · ' + (x.project || x.dir || 'Home') + ' · ' + ago(new Date(x.mtime * 1000).toISOString()) + ' ago')),
+            h('div', { class: 'hs-snip', dir: 'auto' }, h('span', { class: 'muted' }, x.who === 'user' ? 'you: ' : x.agent ? 'Codex: ' : 'Claude: '), snip));
         })));
       }).catch(function (e) { list.replaceChildren(h('div', { class: 'muted' }, e.message)); });
     }
-    q.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); if (provider.value === 'claude') searchChats(); else render(); } });
-    var inChats = h('button', { class: 'btn', style: 'flex:none', title: 'Search the text of every Claude conversation on the server', onclick: searchChats }, 'Search in chats');
-    if (agent) inChats.classList.add('hidden');
+    q.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); if (q.value.trim().length >= 2) searchChats(); else render(); } });
+    var inChats = h('button', { class: 'btn', style: 'flex:none', title: 'Search Claude and Codex messages', onclick: searchChats }, 'Search in chats');
+    if (agent && !/^(chats|claude|codex|codex-server)$/.test(agent)) inChats.classList.add('hidden');
     var md = openModal({ title: 'History', size: 'wide', body: [h('div', { class: 'row', style: 'flex:none' }, q, inChats, proj, clearBtn), filters, list] });
     api('GET', 'activity?all=1&limit=2000').then(function (d) { items = d.items || [];
       Array.from(new Set(items.map(function (it) { return it.model; }).filter(Boolean))).sort().forEach(function (m) { model.append(h('option', { value: m }, m)); });
@@ -3398,7 +3495,7 @@
     function loadTitles() {
       var names = [];
       items.forEach(function (it) {
-        if (!it.agent && it.session && /^(prompt|chat|claude-tui)$/.test(it.kind) && names.indexOf(it.project || '') < 0 &&
+        if (chatKind(it) === 'claude' && it.session && names.indexOf(it.project || '') < 0 &&
             (!it.project || hasRemote(project(it.project) || {}))) names.push(it.project || '');
       });
       names.slice(0, 15).forEach(function (n) {
@@ -5252,7 +5349,7 @@
           chk('dockerWatch', 'Watch the projects’ docker containers', 'Tells you when a container on the server crashes, keeps restarting or turns unhealthy.'))),
       page('Devices', 'network', 'Workspace',
         card('Projects and tabs', 'sync',
-          chk('shareDevices', 'Same projects and tabs on every device', 'The installed app and the web version show each other’s projects; chats, Files, Changes and Tasks tabs open and close on all of them.')),
+          chk('shareDevices', 'Share projects and history', 'Files, Changes and Tasks tabs sync across devices. Chat tabs stay on this device.')),
         S.web ? null : card('Server copy preferences', 'copy',
           h('div', { class: 'row' }, field('Own server copy for this computer', sel('ownCopy', [['never', 'Never — one shared folder'], ['always', 'Always (folder@this-computer)']]))),
           h('div', { class: 'muted', style: 'font-size:12px;margin:-4px 0 8px' }, 'When you add a project another computer syncs. With an own copy, changes go across only with git push / pull (Sync → Computers).'),
@@ -6882,10 +6979,10 @@
     S.tabs.forEach(function (t) { items.push({ label: t.info.title, grp: 'tab', action: function () { activate(t); } }); });
     S.projects.forEach(function (p) {
       var n = p.name;
+      items.push({ label: n + ': Sessions · Claude & Codex', grp: n, action: function () { claudeSessionsDialog(p); } });
       if (hasRemote(p)) {
         items.push({ label: n + ': ' + chatName(), grp: n, action: function () { openSession({ kind: 'chat', project: n }); } });
         items.push({ label: n + ': ' + chatName() + ', continue last chat', grp: n, action: function () { resumeLatest(n); } });
-        items.push({ label: n + ': Claude sessions — running and past', grp: n, action: function () { claudeSessionsDialog(p); } });
         agentItems(p, n + ': ').forEach(function (it) { if (!it.disabled) items.push(Object.assign({ grp: n }, it)); });
         items.push({ label: n + ': Claude, past chats…', grp: n, action: function () { pickClaudeSession(n, function (sid, title) { openSession({ kind: 'chat', project: n, resume: sid, title: 'Claude · ' + title }); }); } });
         items.push({ label: n + ': server terminal', grp: n, action: function () { openSession({ kind: 'shell', where: 'server', project: n }); } });
@@ -6917,7 +7014,7 @@
     items.push({ label: 'Go to file…', grp: 'app', action: function () { setTimeout(function () { quickOpen(); }, 0); } });
     items.push({ label: chatName() + ' (no project, home folder)', grp: 'app', action: function () { openSession({ kind: 'chat' }); } });
     agentItems(null, '').forEach(function (it) { items.push(Object.assign({ grp: 'app' }, it, { label: it.label + ' (no project)' })); });
-    items.push({ label: 'Claude sessions — all projects', grp: 'app', action: function () { claudeSessionsDialog(null); } });
+    items.push({ label: 'Sessions · Claude & Codex — all projects', grp: 'app', action: function () { claudeSessionsDialog(null); } });
     items.push({ label: 'Server terminal (home)', grp: 'app', action: function () { openSession({ kind: 'shell', where: 'server' }); } });
     items.push({ label: 'Local terminal (home)', grp: 'app', action: function () { openSession({ kind: 'shell', where: 'local' }); } });
     items.push({ label: 'Grid: all tabs side by side', grp: 'layout', action: gridAll });
@@ -7555,6 +7652,7 @@
     },
     actionIcon: actionIcon, providerIcon: providerIcon, usageDialog: usageDialog, limitRows: limitRows,
     h: h, api: api, toast: toast, fail: fail, S: S, faNum: faNum, token: token, project: project,
+    togglePin: function (tab) { setTabStyle(tab, { pin: !tabPrefs(tab).pin }); },
     closeTab: closeTab, renderProjects: renderProjects, refreshProjects: refreshProjects, activate: activate, nestTab: nestTab, setupDrag: setupDrag, isGlobalShortcut: isGlobalShortcut,
     confirmDlg: confirmDlg, promptDlg: promptDlg, openModal: openModal, openSession: openSession, showMenu: showMenu, renameTab: renameTab, renderTitle: renderTitle,
     notify: notify, sound: sound, pickClaudeSession: pickClaudeSession, layoutItemsFor: layoutItems, tabEl: tabEl, viewImage: viewImage,
@@ -7588,7 +7686,7 @@
     if (btk) btk.addEventListener('click', function () { openTasks(); });
     $('#btn-settings').addEventListener('click', function (e) {
       menuAt(e.currentTarget, webItems([
-        { label: 'Claude sessions — all projects…', k: runningTotal() ? runningTotal() + ' running' : '', action: function () { claudeSessionsDialog(null); } },
+        { label: 'Sessions · Claude & Codex — all projects…', k: runningTotal() ? runningTotal() + ' running' : '', action: function () { claudeSessionsDialog(null); } },
         { label: 'History…', action: function () { historyDialog(); } },
         { label: 'Check for updates', action: function () { checkUpdate(true); } },
         { label: 'Settings…', action: settingsDialog },

@@ -55,6 +55,7 @@ let guardAlert = null;          // sync guard pause shown in Sync details
 let syncPaused = false, resumeError = '';   // Sync window: a paused project, a Resume the server refuses
 let extraSessions = [];
 const CONV_VS = '11111111-aaaa-bbbb-cccc-000000000001', CONV_OLD = '11111111-aaaa-bbbb-cccc-000000000002';
+let codexSessions = [], peerChats = [];
 let fakeRunning = { cheshmeh: [{ pid: 4242, sessionId: CONV_VS, cwd: '/home/esi/cheshmeh', status: 'busy', owner: 'vscode', relay: '', tab: '', tmux: '', started: Date.now() / 1000 - 600, updated: Date.now() / 1000 - 5 }] };
 const winOf = {};
 let fakeTabs = { sessions: [], windows: [], now: 0 };
@@ -244,6 +245,8 @@ global.fetch = (url, opts) => {
   else if (url.startsWith('/api/server-stats')) res = Object.assign({ cpu: 92.4, cores: 8, load: [7.1, 5, 3], memTotal: 16e9, memUsed: 12.4e9, swapTotal: 0, swapUsed: 0,
     diskTotal: 500e9, diskUsed: 120e9, diskFree: 380e9, diskPath: '/home/esi' }, url.indexOf('top=1') > 0 ? {
     topCpu: [{ pid: 1, user: 'esi', cpu: 180.5, mem: 2, rss: 800e6, name: 'node' }], topMem: [{ pid: 2, user: 'esi', cpu: 3, mem: 30, rss: 4.8e9, name: 'postgres' }] } : {});
+  else if (url === '/api/codex-sessions') res = { sessions: codexSessions };
+  else if (url.startsWith('/api/chat-presence')) res = { sessions: peerChats };
   else if (url.startsWith('/api/claude-running/stop')) { const k = body.project || ''; fakeRunning[k] = (fakeRunning[k] || []).filter((x) => x.pid !== body.pid); res = { ok: true, running: fakeRunning[k] }; }
   else if (url.startsWith('/api/claude-running')) res = { projects: fakeRunning, t: 0 };
   else if (url.startsWith('/api/claude-sessions/cheshmeh')) res = { sessions: [
@@ -990,6 +993,9 @@ const tests = {
     await settle();
     extraSessions = [];
     const modal = document.body.querySelector('.modal');
+    assert.strictEqual(q('.hrow', modal).length, 1, 'sessions only by default');
+    const provider = modal.querySelector('.hist-provider');
+    provider.value = ''; provider.dispatch('change');
     const rows = q('.hrow', modal);
     assert.strictEqual(rows.length, 3);
     // Claude's title for the conversation first, what was written after it
@@ -2471,6 +2477,20 @@ const tests = {
     document.body.querySelector('#modal-root').replaceChildren();
   },
 
+  async 'Codex archive and watch are read-only until explicitly resumed'() {
+    const SW = global.SW, n = S_tabsCount();
+    codexSessions = [{ agent: 'codex', id: 'saved', proj: 'cheshmeh', title: 'Saved work', last: 'latest', mtime: 123, prompts: 2 }];
+    peerChats = [{ device: 'other', sessionId: 'peer', name: 'Remote job', owner: 'Web', project: 'cheshmeh', agent: 'codex-server', status: 'busy' }];
+    SW.claudeSessionsDialog(SW.project('cheshmeh')); await settle();
+    const modal = q('.modal').pop();
+    assert.match(modal.textContent, /Saved work/);
+    const row = q('.run-row', modal).find(x => x.textContent.includes('Remote job'));
+    assert.deepStrictEqual(q('button', row).map(b => b.textContent), ['Watch']);
+    assert.strictEqual(S_tabsCount(), n);
+    q('.icon-btn', modal)[0].click();
+    codexSessions = []; peerChats = [];
+  },
+
   async 'Claude sessions: running ones show on the project; watch, stop, never a second Claude'() {
     const SW = global.SW;
     await SW.refreshRunning(true); await settle();
@@ -2478,12 +2498,18 @@ const tests = {
     assert.ok(colored.length && colored.every((t) => t.pane.classList.contains('colored') && t.el.classList.contains('colored')), 'project colour on the tab and around its area');
     const badge = q('.gb.run')[0];
     assert.ok(badge, 'a running Claude shows on the project');
-    assert.strictEqual(badge.textContent, '✳1');
+    assert.strictEqual(badge.textContent, '1');
     assert.ok(badge.classList.contains('busy'));
     assert.match(badge.getAttribute('title'), /VS Code · busy/);
+    const codex = { id: 'codex-open', isChat: true, busy: true, info: { spec: { project: 'cheshmeh', agent: 'codex-server' }, title: 'Check cart' } };
+    SW.S.tabs.push(codex);
     badge.click(); await settle();
     const modal = q('.modal').pop();
-    assert.match(modal.textContent, /Claude sessions — cheshmeh/);
+    assert.match(modal.textContent, /Sessions — cheshmeh/);
+    const cx = q('.run-row', modal).find(x => x.textContent.includes('Check cart'));
+    assert.match(cx.textContent, /Codex · server/);
+    assert.deepStrictEqual(q('button', cx).map(b => b.textContent), ['Show', 'Close']);
+    SW.S.tabs.pop();
     const row = q('.run-row', modal)[0];
     assert.match(row.textContent, /Fix the payment page/);
     assert.match(row.textContent, /VS Code · working/);
@@ -2515,7 +2541,7 @@ const tests = {
     q('.btn.danger', q('.modal').pop()).pop().click(); await settle();
     const st = calls.filter((c) => c.url === '/api/claude-running/stop').pop();
     assert.deepStrictEqual(st.body, { project: 'cheshmeh', pid: 4242, sessionId: CONV_VS });
-    assert.strictEqual(q('.gb.run').length, 0, 'gone from the project');
+    assert.ok(!q('.gb.run').some(b => b.getAttribute('title').includes('VS Code · busy')), 'stopped session gone from the project');
     tab.applyState({ alive: true, busy: false, watch: { running: false, status: '', owner: '' } });
     assert.match(tab.watchBar.textContent, /not running any more/);
     // now it can be continued here without a question
@@ -2547,12 +2573,12 @@ const tests = {
       '': [{ pid: 7002, sessionId: '22222222-aaaa-bbbb-cccc-000000000009', cwd: '/home/esi', status: 'idle', owner: 'terminal', relay: '', tab: '', tmux: '', started: Date.now() / 1000 - 600, updated: Date.now() / 1000 - 30 }] };
     await SW.refreshRunning(true); await settle();
     document.body.querySelector('#btn-settings').click();
-    const item = q('button').find((b) => b.textContent.trim().indexOf('Claude sessions — all projects…') === 0);
+    const item = q('button').find((b) => b.textContent.trim().indexOf('Sessions · Claude & Codex — all projects…') === 0);
     assert.ok(item, 'in the Menu');
     assert.match(item.textContent, /2 running/);
     item.click(); await settle();
     const modal = q('.modal').pop();
-    assert.match(modal.textContent, /Claude sessions — all projects/);
+    assert.match(modal.textContent, /Sessions — all projects/);
     assert.deepStrictEqual(q('.run-proj', modal).map((e) => e.textContent), ['cheshmeh · 1', 'No project (home folder) · 1']);
     assert.strictEqual(q('.run-row', modal).length, 2);
     // earlier conversations of every project, newest first, with the project's name

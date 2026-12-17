@@ -92,6 +92,26 @@ class Devices(base.TmpHome):
         self.assertIn("'⚒ ' + pcName + ' · off'", src)              # computer off: shown, greyed out
         self.assertIn("!c.devName", src)                            # editor leaves another computer's alone
 
+    def test_history_codex_index(self):
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, CODEX_HOME=home):
+            (Path(home) / "session_index.jsonl").write_text(
+                '{"id":"abc","thread_name":"First"}\nbad\n{"id":"abc","thread_name":"Cart"}\n')
+            self.laptop.activity.add("prompt", "shop", "latest", session="abc", agent="codex")
+            row, = self.laptop.history_all()
+            self.assertEqual(row["title"], "Cart")
+
+    def test_history_last_prompt_across_devices(self):
+        add = self.web.activity.add
+        add("chat", "shop", "Codex · shop", agent="codex")
+        with mock.patch.object(sw.time, "time", return_value=sw.time.time() - 60):
+            add("prompt", "shop", "old", session="abc", agent="codex")
+        self.laptop.activity.add("prompt", "shop", "latest", session="abc", agent="codex")
+        self.laptop.history_push()
+        add("chat", "shop", "Codex · shop", session="abc", agent="codex", sessionTitle="Cart")
+        row, = self.web.history_all()
+        self.assertEqual((row["text"], row["title"]), ("latest", "Cart"))
+        self.assertEqual(len(row["localIds"]), 2)
+
     def test_history_of_the_other_computers_and_the_web_shows_up_with_where(self):
         self.laptop.activity.add("prompt", "shop", "fix the cart", session="s1")
         self.web.activity.add("run", "blog", "build", cmd="make")
@@ -297,8 +317,65 @@ class Devices(base.TmpHome):
         self.assertEqual(self.web.share_sync()["opened"], [])
         self.assertEqual(self.web.sessions, {})
 
-    def test_a_chat_of_another_computer_does_not_open_here_only_on_the_web(self):
-        """Two computers on: a chat opened on one does not open (and work) in the other's app (user 2026-11-27)."""
+    def test_chat_presence_never_opens_or_closes_the_other_tab(self):
+        import threading
+        tab = mock.Mock(spec=sw.ChatSession)
+        tab.spec = {"kind": "chat", "project": "shop"}
+        tab.closed, tab.session_id, tab.agent, tab.busy, tab.title = False, CONV, "codex", True, "Cart"
+        tab.lock = threading.Lock()
+        tab.events = [{"type": "assistant", "message": {"content": [
+            {"type": "thinking", "text": "private"}, {"type": "text", "text": "ready"}]}}]
+        self.laptop.sessions["mine"] = tab
+        self.laptop.share_sync()
+        self.web.share_sync()
+        row, = self.web.chat_presence()
+        self.assertEqual(row["status"], "busy")
+        self.assertNotIn("recent", row)
+        self.web.chat_presence(CONV)
+        self.web.share_sync()
+        self.laptop.share_sync()
+        self.laptop.share_sync()
+        self.web.share_sync()
+        self.assertEqual(self.web.chat_presence(CONV)[0]["recent"], [["assistant", "ready"]])
+        self.assertFalse(self.web.sessions)
+        self.assertIs(self.laptop.sessions.pop("mine"), tab)
+        self.laptop.share_sync()
+        self.web.share_sync()
+        self.assertFalse(self.web.chat_presence())
+
+    def test_codex_sessions_search_and_watch_on_project_host(self):
+        home = Path(self.server_home.name)
+        folder = home / ".codex" / "sessions"
+        folder.mkdir(parents=True)
+        events = [{"type": "session_meta", "payload": {"cwd": str(home / "shop"), "id": CONV, "source": "vscode"}}]
+        for kind, msg in [("user_message", "first"), ("agent_message", "needle"), ("user_message", "last")]:
+            events.append({"type": "event_msg", "payload": {"type": kind, "message": msg}})
+        (folder / ("rollout-day-" + CONV + ".jsonl")).write_text("\n".join(map(json.dumps, events)))
+        (folder.parent / "session_index.jsonl").write_text(json.dumps({"id": CONV, "thread_name": "Cart"}))
+        with mock.patch.dict(os.environ, CODEX_HOME=str(folder.parent)):
+            row, = self.laptop.codex_browse("shop", query="needle", agent="codex-server")["sessions"]
+            self.assertEqual((row["title"], row["last"], row["who"]), ("Cart", "last", "assistant"))
+            self.assertFalse(self.laptop.codex_browse("far", agent="codex-server")["sessions"])
+            self.assertEqual(len(self.laptop.codex_browse("shop", watch=CONV)["sessions"][0]["recent"]), 3)
+
+    def test_chat_close_is_local_in_both_directions(self):
+        for app, other in ((self.web, self.laptop), (self.laptop, self.web)):
+            tab = mock.Mock()
+            tab.spec = {"kind": "chat", "where": "server", "resume": CONV}
+            app.sessions["mine"] = tab
+            self.assertFalse(app._share_tabs_mine())
+            with mock.patch.object(app, "_remember"):
+                app.close_session("mine")
+            self.assertFalse(app._share_keep)
+            with mock.patch.object(sw, "remote_python", return_value={
+                    "tabs": {}, "closed": {"chat:" + CONV: {"by": other.device_id()}}}):
+                app.sessions["mine"] = tab
+                self.assertEqual(app.share_sync()["closed"], [])
+                self.assertIs(app.sessions.pop("mine"), tab)
+
+    def test_chat_tabs_stay_local_and_ignore_legacy_shared_chats(self):
+        spec = {"kind": "chat", "where": "server", "resume": "11111111-1111-4111-8111-111111111111"}
+        self.assertEqual(sw.share_tab_key(spec), "")
         chat = {"kind": "chat", "project": "shop", "resume": "c1"}
         self.fake(None, sw.SHARE_PY, [], stdin=json.dumps({"device": "desk", "name": "desk", "add": [{"key": "chat:c1", "spec": chat}]}).encode())
         self.fake(None, sw.SHARE_PY, [], stdin=json.dumps({"device": "webdev", "name": "Web", "add": [{"key": "chat:c2", "spec": dict(chat, resume="c2")}]}).encode())
@@ -309,8 +386,7 @@ class Devices(base.TmpHome):
             app._create_session = lambda body, app=app: made.append((app.web, body.get("resume") or body["kind"])) or {}
             app.share_sync()
             app.share_sync()
-        self.assertEqual(sorted(x for w, x in made if not w), ["c2", "files"], "the desk's chat stays on the desk")
-        self.assertEqual(sorted(x for w, x in made if w), ["c1", "c2", "files"], "the web follows every chat")
+        self.assertEqual(sorted(made), [(False, "files"), (True, "files")])
 
     def test_workspace_local_removal_hides_shared_alias(self):
         self.web.store.add_manual({"name": "shop", "remote": "/home/esi/shop"})
@@ -876,7 +952,7 @@ class Devices(base.TmpHome):
 
     def test_which_tabs_are_shared(self):
         k = sw.share_tab_key
-        self.assertEqual(k({"kind": "chat", "where": "server", "resume": CONV, "project": "a"}), "chat:" + CONV)
+        self.assertEqual(k({"kind": "chat", "where": "server", "resume": CONV, "project": "a"}), "")
         self.assertEqual(k({"kind": "chat", "where": "server", "project": "a"}), "", "no conversation yet")
         self.assertEqual(k({"kind": "chat", "where": "server", "resume": CONV, "watch": True}), "")
         self.assertEqual(k({"kind": "shell", "where": "server", "project": "a"}), "")

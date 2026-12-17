@@ -662,6 +662,8 @@
         self.reset();
         self.pendingStarter = false;
         self.historyFailed = false;
+        self.codexChildren = null;
+        if (self.codex) self.treeEl.classList.add('hidden');
         self.sessionId = '';                       // a new conversation: the old one is gone from this tab
         if (self.info.spec) delete self.info.spec.resume;
         self.setCtx(0);
@@ -1028,8 +1030,9 @@
 
   P.applyInit = function (init) {
     var self = this;
-    if (this.codex) this.projectRules = init.projectRules || [];
+    if (this.codex && init.projectRules) this.projectRules = init.projectRules;
     if (Array.isArray(init.commands)) this.commands = init.commands.map(function (c) { return typeof c === 'string' ? { name: c } : c; });
+    if (this.codex && this.ta.value.startsWith('/') && document.activeElement === this.ta) this.slashPopup();
     if (Array.isArray(init.models) && init.models.length) {
       var cur = this.model || this.modelSel.value || (this.agent ? '' : 'opus');
       var list = init.models.filter(function (m) { return m.value && m.value !== 'default'; });
@@ -1439,6 +1442,22 @@
       case '_codex_limits': if (!this.replaying && (!e.at || Date.now() - e.at * 1000 < 60000)) this.showLimits(e.limits); break;
       case '_file_changes': this.recordCodexChanges(e.changes); break;
       case '_turn_diff': this.turnDiff = e.diff || ''; this.diffCut = e.truncated; break;
+      case '_codex_skills': this.applyInit({ commands: e.commands }); break;
+      case '_codex_archived':
+        if (!this.replaying && e.id === this.sessionId) SW.closeTab(this);
+        break;
+      case '_codex_fork':
+        if (!this.replaying && e.id) SW.openSession({ kind: 'chat', project: this.info.spec.project,
+          agent: this.agent, dev: this.info.spec.dev, resume: e.id });
+        break;
+      case '_codex_child':
+        if (!this.codexChildren) this.codexChildren = new Map();
+        var prev = this.codexChildren.get(e.id) || {};
+        this.codexChildren.set(e.id, { id: e.id, parent: e.parent, status: e.status,
+          prompt: e.prompt || prev.prompt, message: e.message || prev.message });
+        this.treeEl.classList.remove('hidden');
+        this.treeEl.textContent = '↳ ' + this.codexChildren.size;
+        break;
       case '_codex_setup': this.codexState(e.issue, e.text); break;
       case '_init':
         if (this.codex) this.codexState('ready');
@@ -2499,17 +2518,38 @@
   };
 
   // popup under the input: "/" commands at the start, "@" project files anywhere
+  var codexActions = [
+    ['model', 'Choose model and reasoning effort'], ['plan', 'Switch to read-only planning'],
+    ['review', 'Review uncommitted changes'], ['compact', 'Compact this conversation'],
+    ['handoff', 'Continue with a summary in a new chat'], ['agents', 'Show subagents'],
+    ['mcp', 'List MCP servers and tools'], ['goal', 'Show or set a goal · clear to remove'],
+    ['usage', 'Show Codex usage'], ['reasoning', 'Choose reasoning effort'], ['pin', 'Pin or unpin the tab'],
+    ['rename', 'Rename this conversation'], ['archive', 'Archive this conversation'],
+    ['project', 'Start a chat in a project'], ['chat', 'Start a chat without a project'],
+    ['side', 'Open a separate chat here'], ['local', 'Start on this computer'],
+    ['persistent', 'Set a goal for this thread'], ['mention', 'Select a file'], ['feedback', 'Open the Codex issue tracker'],
+    ['fork', 'Branch this conversation into a new tab'], ['diff', 'Show project changes'], ['status', 'Show session details'],
+    ['permissions', 'Choose permission mode'], ['new', 'Start a new chat'],
+    ['resume', 'Browse previous sessions'], ['init', 'Create or improve AGENTS.md'],
+    ['skills', 'Browse available skills']
+  ].map(function (pair) { return { name: pair[0], description: pair[1], local: true }; });
+
   P.slashPopup = function () {
     var self = this;
     var v = this.ta.value, pos = this.ta.selectionStart;
     var items = null, pt;
-    var sm = v.match(/^\/([\w:-]*)$/);
-    var saved = sm && window.SWPrompts ? SWPrompts.match(sm[1], this.info.spec.project || '') : [];
-    if (sm && (this.commands.length || saved.length || window.SWPrompts)) {
+    var sm = v.match(/^\/([\w.:-]*)$/);
+    var skillsOnly = this.codex && v.match(/^\/skills ([\w.:-]*)$/);
+    if (skillsOnly) sm = skillsOnly;
+    var commands = skillsOnly ? this.commands.filter(function (c) { return c.skill; })
+      : this.codex ? codexActions.concat(this.commands) : this.commands;
+    if (this.codex && SW.S && SW.S.web) commands = commands.filter(function (c) { return !c.local || c.name !== 'local'; });
+    var saved = sm && !skillsOnly && window.SWPrompts ? SWPrompts.match(sm[1], this.info.spec.project || '') : [];
+    if (sm && (commands.length || saved.length || window.SWPrompts)) {
       var q = sm[1].toLowerCase();
-      items = saved.map(function (p) { return { kind: 'prompt', p: p }; }).concat(this.commands.filter(function (c) { return c.name.toLowerCase().indexOf(q) === 0; }).slice(0, 12)
+      items = saved.map(function (p) { return { kind: 'prompt', p: p }; }).concat(commands.filter(function (c) { return c.name.toLowerCase().indexOf(q) === 0; }).slice(0, this.codex ? commands.length : 12)
         .map(function (c) { return { kind: 'cmd', c: c }; }));
-      if (window.SWPrompts && !q) items.push({ kind: 'manage' });
+      if (!skillsOnly && window.SWPrompts && !q) items.push({ kind: 'manage' });
     } else if ((pt = this.pathToken(v, pos))) {
       // a path on the server: ~/… or /… — the SSH user's files, like @ for the project
       this.mentionStart = pos - pt.length;
@@ -2619,7 +2659,7 @@
   };
 
   P.pickSlash = function (i) {
-    var it = this.slashItems[i];
+    var self = this, it = this.slashItems[i];
     if (!it) return;
     if (it.kind === 'prompt') {                 // a saved prompt: its text into the message box
       this.ta.value = it.p.text;
@@ -2630,8 +2670,50 @@
       SWPrompts.dialog(this.info.spec.project || '');
       return;
     } else if (it.kind === 'cmd') {
-      this.ta.value = '/' + it.c.name + ' ';
       this.slashEl.classList.add('hidden');
+      if (this.codex && it.c.local) {
+        this.ta.value = '';
+        this.autosize();
+        switch (it.c.name) {
+          case 'new': return this.newChat();
+          case 'model': case 'permissions': case 'reasoning': return this.optsMenu();
+          case 'usage': return SW.usageDialog('codex');
+          case 'rename': return SW.renameTab(this);
+          case 'pin': return SW.togglePin(this);
+          case 'archive':
+            if (this.busy || !this.sessionId) return toast('Select an idle saved chat first', 'warn');
+            return SW.confirmDlg('Archive this Codex chat?', 'Archive').then(function (ok) {
+              if (ok) self.sendText('/archive');
+            });
+          case 'project':
+            return SW.showMenu(80, 80, SW.S.projects.filter(function (p) {
+              return self.agent === 'codex' ? p.localExists : p.remote;
+            }).map(function (p) { return { label: p.name, action: function () {
+              SW.openSession({ kind: 'chat', project: p.name, agent: self.agent });
+            } }; }));
+          case 'local': case 'side': case 'chat':
+            return SW.openSession({ kind: 'chat', project: it.c.name === 'chat' ? undefined : this.info.spec.project,
+              agent: it.c.name === 'local' ? 'codex' : this.agent, dev: it.c.name === 'local' ? undefined : this.info.spec.dev });
+          case 'resume': return SW.historyDialog(this.info.spec.project, this.agent);
+          case 'plan': this.modeSel.value = this.modeSel.value === 'plan' ? 'default' : 'plan'; this.send({ t: 'mode', mode: this.modeSel.value }); this.paintOpts(); break;
+          case 'status': this.system([this.agent, this.modelSel.value, this.effortSel.value, this.modeSel.value,
+            this.busy ? 'working' : 'idle', this.info.spec.project, this.ctxEl.title, this.limitBtn && this.limitBtn.title, this.sessionId].filter(Boolean).join(' · '), 'mark'); break;
+          case 'compact': return this.compact();
+          case 'review': case 'fork': case 'mcp': return this.sendText('/' + it.c.name);
+          case 'feedback': return window.open('https://github.com/openai/codex/issues/new/choose', '_blank', 'noopener');
+          case 'persistent': case 'goal': this.ta.value = '/goal '; break;
+          case 'mention': this.ta.value = '@'; this.ta.focus(); return this.slashPopup();
+          case 'agents': return this.treeMenu(this.treeEl);
+          case 'handoff': return this.handoff();
+          case 'diff': return SW.openSession({ kind: 'changes', project: this.info.spec.project });
+          case 'init': return this.sendText('Inspect the repository and its existing instructions. Create or improve AGENTS.md with accurate setup, build, test and contribution guidance. Preserve existing rules and do not change other files.');
+          case 'skills':
+            if (!this.commands.some(function (c) { return c.skill; })) { this.system('No skills reported by Codex.', 'mark'); break; }
+            this.ta.value = '/skills '; this.ta.focus();
+            this.slashPopup();
+            return;
+        }
+      } else this.ta.value = (it.c.skill ? '$' : '/') + it.c.name + ' ';
     } else if (it.kind === 'file' || it.kind === 'path') {
       var v = this.ta.value, pos = this.ta.selectionStart;
       var isDir = /\/$/.test(it.path);
@@ -2763,7 +2845,7 @@
     // English chat: a Persian prompt is translated first, then the English goes out with the Persian under it
     var TR = window.SWTranslate;
     if (typeof fa !== 'string') fa = '';
-    if (!fa && text && this.english && TR && TR.ready() && TR.hasFa(text)) {
+    if (!fa && text && !(this.codex && text.startsWith('/goal ')) && this.english && TR && TR.ready() && TR.hasFa(text)) {
       var me = this;
       this.trBusy = true; this.enBtn.classList.add('busy'); this.ta.readOnly = true;
       this.setPhase('work', 'translating…');
@@ -2942,13 +3024,13 @@
   };
 
   P.ctxMenu = function (anchor) {
-    if (this.agent) { toast(this.ctxEl.title, 'ok'); return; }
+    if (this.agent && !this.codex) { toast(this.ctxEl.title, 'ok'); return; }
     var self = this, r = anchor.getBoundingClientRect();
     SW.showMenu(r.left, r.top, [
       { label: 'Continue in a new chat (with a summary)', action: function () { self.handoff(); } },
       { label: 'Compact this conversation', action: function () { self.compact(); } },
       { label: 'Add token-saving rules to CLAUDE.md', action: function () { self.leanRules(); } }
-    ]);
+    ].slice(0, this.codex ? 2 : 3));
   };
 
   // a long conversation: offer once to go on in a fresh one
@@ -2962,13 +3044,19 @@
   };
 
   P.sendText = function (text) {
-    if (this.busy) { toast('Claude is working — try again when it is done', 'warn'); return false; }
+    if (this.busy) { toast('Chat is busy — try again when it is done', 'warn'); return false; }
+    var previous = this.ta.value;
     this.ta.value = text;
     this.submit();
+    if (this.ta.value === text) { this.ta.value = previous; return false; }
     return true;
   };
 
-  P.compact = function () { this.sendText('/compact'); };
+  P.compact = function () {
+    if (this.attachments.length) return toast('Remove attachments before compacting', 'warn');
+    var draft = this.ta.value;
+    if (this.sendText('/compact')) { this.ta.value = draft; this.autosize(); }
+  };
 
   // ------------------------------------------------------------ one chat opens others (a "reference" chat)
   // each prompt gets its own new chat in the same project (opened in the background, its first message
@@ -3002,6 +3090,20 @@
   var TREE_MARK = { working: '…', opening: '…', done: '✓', waiting: '?', closed: '■' };
   P.treeMenu = function (anchor) {
     var self = this, r = anchor ? anchor.getBoundingClientRect() : { left: 80, top: 80 };
+    if (this.codex) {
+      var children = this.codexChildren || new Map(), seen = new Set(), rows = [];
+      function add(child, depth) {
+        if (seen.has(child.id)) return;
+        seen.add(child.id);
+        rows.push({ label: '↳ '.repeat(depth) + (child.prompt || child.id.slice(0, 8)) + ' · ' + child.status,
+          action: function () { SW.openModal({ title: child.status, body: h('div', { dir: 'auto' },
+            h('b', null, child.prompt || child.id), h('p', null, child.message || 'No result yet')) }); } });
+        children.forEach(function (c) { if (c.parent === child.id) add(c, depth + 1); });
+      }
+      children.forEach(function (c) { if (!children.has(c.parent)) add(c, 1); });
+      children.forEach(function (c) { add(c, 1); });
+      return SW.showMenu(r.left, r.top, rows.length ? rows : [{ label: 'No subagents yet', disabled: true }]);
+    }
     return api('GET', 'sessions/' + this.id + '/tree').then(function (t) {
       var items = [{ label: 'Tree spent $' + Number(t.cost || 0).toFixed(2) + (t.budget > 0 ? ' of $' + Number(t.budget).toFixed(2) : ''), disabled: true }];
       (t.nodes || []).forEach(function (n) {
@@ -3150,7 +3252,10 @@
   };
 
   P.handoff = function () {
-    if (this.handoffWait) return;
+    if (this.handoffWait || this.busy) return;
+    if (this.attachments.length || this.conn !== 'online' || this.codex && this.setupState !== 'ready') {
+      toast('Reconnect and remove attachments before requesting a summary', 'warn'); return;
+    }
     var keep = this.ta.value;
     if (this.sendText(HANDOFF_ASK)) { this.handoffWait = true; this.handoffKeep = keep; }
   };
@@ -3159,10 +3264,10 @@
     var self = this, keep = this.handoffKeep || '';
     this.handoffWait = false;
     this.handoffKeep = '';
-    if (!String(summary || '').trim()) { toast('No summary came back — the conversation stays as it is', 'warn'); return; }
+    if (!String(summary || '').trim()) { this.ta.value = keep; this.autosize(); toast('No summary came back — the conversation stays as it is', 'warn'); return; }
     this.handoffText = 'Continue the work from my previous conversation. Its summary:\n\n' + String(summary).trim() + '\n\n' + (keep.trim() ? keep.trim() + '\n' : '');
     api('POST', 'sessions/' + this.id + '/new-chat').then(function (info) { self.info = info; self.focus(); })
-      .catch(function (e) { self.handoffText = ''; fail(e); });
+      .catch(function (e) { self.ta.value = self.handoffText; self.autosize(); self.handoffText = ''; fail(e); });
   };
 
   // appends the rules once (a marker line), to CLAUDE.md in the project's root
@@ -3212,11 +3317,11 @@
         toast(self.projectRules.length ? 'Found at chat start: ' + self.projectRules.join(' · ') : 'No project rules found in the working folder at chat start.', 'ok');
       } } : null,
       { label: 'New conversation', action: function () { self.newChat(); } },
-      this.agent ? null : { label: 'Continue in a new chat (with a summary)', action: function () { self.handoff(); } },
-      this.agent ? null : { label: 'Compact this conversation', action: function () { self.compact(); } },
+      this.agent && !this.codex ? null : { label: 'Continue in a new chat (with a summary)', action: function () { self.handoff(); } },
+      this.agent && !this.codex ? null : { label: 'Compact this conversation', action: function () { self.compact(); } },
       this.agent ? null : { label: 'Add token-saving rules to CLAUDE.md', action: function () { self.leanRules(); } },
       { label: 'Past conversations…', action: function () { self.historyMenu(); } },
-      this.agent ? null : { label: 'Chat tree…', action: function () { self.treeMenu(self.treeEl && !self.treeEl.classList.contains('hidden') ? self.treeEl : null); } },
+      this.agent && !this.codex ? null : { label: 'Chat tree…', action: function () { self.treeMenu(self.treeEl && !self.treeEl.classList.contains('hidden') ? self.treeEl : null); } },
       { label: 'Restart ' + this.who + ' (same conversation)', action: function () { self.restart(); } },
       { label: 'Copy whole conversation', action: function () { navigator.clipboard.writeText(self.msgs.innerText).then(function () { toast('Copied', 'ok'); }).catch(fail); } },
       this.agent ? null : { label: 'Open in Claude’s text terminal (TUI)', action: function () { SW.claudeInTerminal(self.info.spec.project, self.sessionId || self.info.spec.resume || '', self.info.title.replace(/^Claude · /, '')); } },

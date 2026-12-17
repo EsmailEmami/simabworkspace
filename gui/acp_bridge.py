@@ -12,6 +12,7 @@ import json
 import os
 import queue
 import re
+from pathlib import Path
 import shutil
 import subprocess
 import sys
@@ -519,7 +520,9 @@ class Bridge:
 
     def on_update(self, u):
         kind = u.get("sessionUpdate")
-        if kind == "agent_message_chunk":
+        if kind == "session_info_update" and u.get("title"):
+            out({"type": "system", "subtype": "session_title_changed", "title": u["title"]})
+        elif kind == "agent_message_chunk":
             self.flush_tools()
             self.chunk("text", text_of(u.get("content")))
         elif kind == "agent_thought_chunk":
@@ -691,6 +694,8 @@ class CodexBridge(Bridge):
             res = self.call("thread/resume" if self.resume else "thread/start", args, 90)
             thread = res["thread"]
             self.sid, self.model = thread["id"], self.available_model(res["model"]) or res["model"]
+            if thread.get("name"):
+                out({"type": "system", "subtype": "session_title_changed", "title": thread["name"]})
             self.loading = True
             for turn in self.history_turns(res):
                 for item in turn.get("items") or []:
@@ -757,18 +762,94 @@ class CodexBridge(Bridge):
         self.queue_lock = threading.Lock()
         self.queued = {}
 
-    @staticmethod
-    def inputs(content):
+    def command_result(self, command):
+        if command == "/archive":
+            self.call("thread/archive", {"threadId": self.sid}, timeout=30)
+            return "Archived"
+        if command == "/mcp":
+            lines, cursor = [], None
+            while True:
+                page = self.call("mcpServerStatus/list", {"cursor": cursor, "limit": 100}, timeout=15)
+                for entry in page.get("data") or []:
+                    tools = entry.get("tools") or {}
+                    lines.append(str(entry.get("name")) + ": " + (", ".join(sorted(tools)) or "No tools"))
+                if not page.get("nextCursor") or cursor == page["nextCursor"]:
+                    break
+                cursor = page["nextCursor"]
+            return "\n".join(lines) or "No MCP servers"
+        if command == "/goal" or command.startswith("/goal "):
+            objective = command[5:].strip()
+            params = {"threadId": self.sid}
+            if objective == "clear":
+                self.call("thread/goal/clear", params, timeout=15)
+                return "Goal cleared"
+            method = "thread/goal/get"
+            if objective:
+                params.update(objective=objective, status="active")
+                method = "thread/goal/set"
+            goal = self.call(method, params, timeout=15).get("goal") or {}
+            return goal.get("objective") or "No goal"
+        if command == "/fork":
+            fork = self.call("thread/fork", {"threadId": self.sid, "cwd": self.cwd}, timeout=90)
+            out({"type": "_codex_fork", "id": fork["thread"]["id"]})
+            return "Conversation forked"
+
+    def inputs(self, content):
         inputs = []
+        skills = getattr(self, "skill_paths", {})
+        used = set()
         for block in content:
             if block["type"] == "text":
-                inputs.append({"type": "text", "text": block["text"]})
+                text = block["text"]
+                if text.startswith("/prompts:"):
+                    name, _, args = text[1:].partition(" ")
+                    path = self.prompt_files().get(name)
+                    if not path or path.stat().st_size > 256000:
+                        raise RuntimeError("Prompt missing or too large")
+                    template = re.sub(r"\A---\n.*?\n---\n", "", path.read_text(encoding="utf-8"), flags=re.S)
+                    text = template.replace("$ARGUMENTS", args) if "$ARGUMENTS" in template else template + "\n" + args
+                inputs.append({"type": "text", "text": text})
+                for name in re.findall(r"(?<!\S)\$([\w.:-]+)", text):
+                    if name in skills and name not in used:
+                        inputs.append({"type": "skill", "name": name, "path": skills[name]})
+                        used.add(name)
             elif block["type"] == "image":
                 src = block["source"]
                 inputs.append({"type": "image", "url": "data:%s;base64,%s" % (src["media_type"], src["data"])})
         return inputs
 
+    def prompt_files(self):
+        base = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "prompts"
+        try:
+            return {"prompts:" + f.stem: f for f in base.glob("*.md")
+                    if f.is_file() and not f.is_symlink() and re.fullmatch(r"[\w.-]+", f.stem)}
+        except OSError:
+            return {}
+
+    def load_skills(self, refresh=False):
+        params = {"cwds": [self.cwd]}
+        if refresh:
+            params["forceReload"] = True
+        try:
+            result = self.call("skills/list", params, timeout=6)
+        except (AgentError, RuntimeError):
+            return
+        paths, commands = {}, []
+        for group in result.get("data") or []:
+            for skill in group.get("skills") or []:
+                name, path = skill.get("name"), skill.get("path")
+                if not name or not path or name in paths or skill.get("enabled") is False:
+                    continue
+                paths[name] = path
+                commands.append({"name": name, "description": (skill.get("description") or "")[:240], "skill": True})
+        commands.extend({"name": name, "description": "Custom prompt"} for name in sorted(self.prompt_files()))
+        self.skill_paths, self.commands = paths, commands
+        if refresh:
+            out({"type": "_codex_skills", "commands": commands})
+
     def init_answer(self):
+        if not hasattr(self, "skill_paths"):
+            self.load_skills()
         return dict(super().init_answer(), projectRules=self.rules)
 
     def steer(self, key):
@@ -824,6 +905,13 @@ class CodexBridge(Bridge):
             self.prompts.put(key)
             return
         req = m.get("request") or {}
+        if m.get("type") == "control_request" and req.get("subtype") == "rename_session":
+            try:
+                self.call("thread/name/set", {"threadId": self.sid, "name": req["title"]}, timeout=10)
+                self.reply(m["request_id"], {})
+            except (AgentError, RuntimeError) as exc:
+                self.reply(m["request_id"], error=str(exc))
+            return
         if m.get("type") == "control_request" and req.get("subtype") == "apply_flag_settings":
             self.effort = req["settings"]["effortLevel"]
         super().from_panel(m)
@@ -853,8 +941,16 @@ class CodexBridge(Bridge):
                 if self.ready_error:
                     raise RuntimeError(self.ready_error)
                 inputs = self.inputs(content)
+                command = content[0].get("text", "").strip() if len(content) == 1 else ""
+                answer = self.command_result(command)
+                if answer is not None:
+                    self.result(started, "success", answer)
+                    if command == "/archive":
+                        out({"type": "_codex_archived", "id": self.sid})
+                    self.finished.set()
+                    continue
                 plan = self.mode == "plan"
-                if plan:
+                if plan and command not in ("/compact", "/review"):
                     inputs.insert(0, {"type": "text", "text": "Plan only. Do not modify anything."})
                 policy = {"type": "workspaceWrite", "writableRoots": [self.cwd], "networkAccess": False} if self.mode in ("acceptEdits", "auto") else {"type": "readOnly"}
                 args = {"threadId": self.sid, "input": inputs, "model": self.model,
@@ -862,8 +958,15 @@ class CodexBridge(Bridge):
                         # Mounted tools request consent through simab_pc even in auto mode.
                         "approvalPolicy": "never" if plan or (self.mode == "auto" and not getattr(self, "mounted", False)) else "on-request",
                         "sandboxPolicy": policy}
-                res = self.call("turn/start", args, timeout=90)
-                self.turn = res["turn"]["id"]
+                if command == "/compact":
+                    self.call("thread/compact/start", {"threadId": self.sid}, timeout=90)
+                else:
+                    if command == "/review":
+                        res = self.call("review/start", {"threadId": self.sid, "delivery": "inline",
+                                        "target": {"type": "uncommittedChanges"}}, timeout=90)
+                    else:
+                        res = self.call("turn/start", args, timeout=90)
+                    self.turn = res["turn"]["id"]
                 if self.interrupted:
                     self.notify("session/cancel", {})
                 self.finished.wait()
@@ -932,7 +1035,19 @@ class CodexBridge(Bridge):
 
     def item(self, item, done):
         kind, tid = item["type"], item.get("id")
-        if kind == "userMessage" and self.loading:
+        if kind == "collabAgentToolCall":
+            states = item.get("agentsStates") or {}
+            for child in item.get("receiverThreadIds") or list(states):
+                state = states.get(child) or {}
+                out({"type": "_codex_child", "id": child, "parent": item.get("senderThreadId") or self.sid,
+                     "status": state.get("status") or item.get("status") or "running",
+                     "prompt": (item.get("prompt") or "")[:240], "message": (state.get("message") or "")[:1000]})
+        if kind == "exitedReviewMode" and done and item.get("review"):
+            self.chunk("text", item["review"])
+            self.close_block()
+        elif kind == "contextCompaction" and done:
+            self.notice("Conversation compacted", historical=self.loading)
+        elif kind == "userMessage" and self.loading:
             self.chunk("user", text_of(item.get("content", [])))
             self.close_block()
         elif kind in ("agentMessage", "plan") and done:
@@ -972,6 +1087,10 @@ class CodexBridge(Bridge):
         self.notice(title, error.get("message"), error.get("additionalDetails"), code, historical=historical, error_message=error.get("message"))
 
     def event(self, method, p):
+        if method == "skills/changed":
+            # The reader must keep processing RPC responses during a reload.
+            threading.Thread(target=self.load_skills, args=(True,), daemon=True).start()
+            return
         if method == "account/rateLimits/updated":
             rate = p.get("rateLimits") or {}
             windows = {k: {f: w[f] for f in ("usedPercent", "windowDurationMins", "resetsAt")
@@ -988,7 +1107,11 @@ class CodexBridge(Bridge):
             return
         if not self.sid or p.get("threadId") != self.sid:
             return
-        if method == "error":
+        if method == "turn/started":
+            self.turn = (p.get("turn") or {}).get("id") or self.turn
+        elif method == "thread/name/updated" and p.get("threadName"):
+            out({"type": "system", "subtype": "session_title_changed", "title": p["threadName"]})
+        elif method == "error":
             error = p.get("error") or {}
             self.last_error = None if p.get("willRetry") else error
             self.error_notice(error, p.get("willRetry"))

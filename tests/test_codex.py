@@ -26,6 +26,41 @@ class Codex(unittest.TestCase):
         self.b.send = Mock()
         self.store = sw.Store(Path(self.cwd) / "gui.json")
 
+    def test_codex_prompt_file(self):
+        folder = Path(self.cwd) / "prompts"
+        folder.mkdir()
+        (folder / "check.md").write_text("---\ndescription: Check\n---\nCheck $ARGUMENTS")
+        with patch.dict(os.environ, CODEX_HOME=self.cwd):
+            self.assertEqual(self.b.inputs([{"type": "text", "text": "/prompts:check cache"}]),
+                             [{"type": "text", "text": "Check cache"}])
+
+    def test_codex_live_skills_children_and_commands(self):
+        b = self.b
+        b.sid = "parent"
+        b.call = Mock(return_value={"data": [{"skills": [{"name": "new", "path": "/new"}]}]})
+        b.load_skills(True)
+        self.assertEqual(self.events[-1]["commands"][0]["name"], "new")
+        self.assertTrue(b.call.call_args.args[1]["forceReload"])
+        b.item({"type": "collabAgentToolCall", "id": "job", "receiverThreadIds": ["child"],
+                "agentsStates": {"child": {"status": "completed", "message": "ready"}}}, False)
+        self.assertEqual(next(e for e in self.events if e["type"] == "_codex_child")["message"], "ready")
+        b.call.return_value = {"goal": {"objective": "ship"}}
+        self.assertEqual(b.command_result("/goal ship"), "ship")
+        self.assertEqual(b.call.call_args.args[0], "thread/goal/set")
+        b.call.return_value = {"thread": {"id": "fork"}}
+        b.command_result("/fork")
+        self.assertEqual(self.events[-1]["id"], "fork")
+
+    def test_codex_slash_skills(self):
+        b = self.b
+        b.rules = []
+        b.call = Mock(return_value={"data": [{"skills": [
+            {"name": "build", "path": "/build/SKILL.md"},
+            {"name": "off", "path": "/off", "enabled": False}]}]})
+        self.assertEqual([c["name"] for c in b.init_answer()["commands"]], ["build"])
+        self.assertEqual(b.inputs([{"type": "text", "text": "$build test"}])[1],
+                         {"type": "skill", "name": "build", "path": "/build/SKILL.md"})
+
     def test_codex_uses_account_models_on_start_resume_and_switch(self):
         for resume, wanted, expected in [("", "gpt-6.3-astra", "gpt-6.2-sol"),
                                          ("existing", "gone", "gpt-6.2-sol"),
@@ -295,6 +330,7 @@ for line in sys.stdin:
         self.assertIn("CLAUDE.local.md", rules)
         self.assertIn("AGENTS.override.md", rules)
         self.assertNotIn("AGENTS.md", rules)
+        b.call = Mock(return_value={"data": []})
         self.assertIn("AGENTS.md", b.init_answer()["projectRules"])
         self.assertNotIn("private rule body", str(b.init_answer()))
         self.assertEqual([x["message"]["content"][0]["text"] for x in self.events], ["سلام", "old"])
@@ -515,11 +551,15 @@ for line in sys.stdin:
         assert "request_user_input" in msg["params"]["developerInstructions"]
     results = {"initialize": {}, "account/read": {"account": {"type": "chatgpt"}},
                "model/list": {"data": [{"model": "gpt-test"}]},
+               "skills/list": {"data": [{"skills": [{"name": "audit", "path": "/tools/audit/SKILL.md"}]}]},
                "thread/start": {"thread": {"id": "test-thread"}, "model": "gpt-test"},
+               "thread/compact/start": {}, "review/start": {"turn": {"id": "review"}},
                "turn/start": {"turn": {"id": "turn1"}}}
     emit(id=msg["id"], result=results[method])
-    if method == "turn/start":
-        emit(method="item/agentMessage/delta", params={"threadId": "test-thread", "delta": "answer"})
+    if method in ("turn/start", "thread/compact/start", "review/start"):
+        if method == "review/start":
+            assert msg["params"]["target"] == {"type": "uncommittedChanges"}
+        emit(method="item/agentMessage/delta", params={"threadId": "test-thread", "delta": "answer" if method == "turn/start" else method})
         emit(method="turn/completed", params={"threadId": "test-thread", "turn": {"status": "completed"}})
 ''')
         exe.chmod(0o700)
@@ -533,7 +573,9 @@ for line in sys.stdin:
                     proc.stdin.flush()
                 send({"type": "control_request", "request_id": "init", "request": {"subtype": "initialize"}})
                 self.assertEqual(json.loads(proc.stdout.readline())["response"]["subtype"], "success")
-                self.assertEqual(json.loads(proc.stdout.readline())["session_id"], "test-thread")
+                init = json.loads(proc.stdout.readline())
+                self.assertEqual(init["session_id"], "test-thread")
+                self.assertEqual(init["slash_commands"], ["audit"])
                 send({"type": "user", "message": {"content": "hello"}})
                 events = []
                 for line in proc.stdout:
@@ -542,6 +584,10 @@ for line in sys.stdin:
                         break
                 self.assertEqual(events[-1]["result"], "answer")
                 self.assertIn("stream_event", [e["type"] for e in events])
+                for cmd, expected in [("/review", "review/start"), ("/compact", "thread/compact/start")]:
+                    send({"type": "user", "message": {"content": cmd}})
+                    result = next(e for e in map(json.loads, proc.stdout) if e["type"] == "result")
+                    self.assertEqual(result["result"], expected)
             finally:
                 timer.cancel()
                 proc.terminate()

@@ -59,10 +59,11 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.99.28"
+VERSION = "1.99.29"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
+import codex_sessions
 import syncguard as sg  # noqa: E402 — the sync guard (also runs on the server as a script)
 STATIC = HERE / "static"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -4616,6 +4617,8 @@ class ChatSession:
         if isinstance(sid, str) and sid and (AGENT_SID_RE.fullmatch(sid) if self.agent else UUID_RE.fullmatch(sid)) and sid != self.session_id:
             self.session_id = sid
             self.spec["resume"] = sid
+            if getattr(self, "rename_later", ""):
+                self._send_rename()
             if getattr(self, "_early_prompt", None):
                 self.log("prompt", self.spec.get("project"), self._early_prompt, session=sid,
                          agent=self.agent, model=ev.get("model") or self.model, dev=self.spec.get("dev"))
@@ -4890,6 +4893,9 @@ class ChatSession:
             self.spec["named"] = how
             if changed:
                 self._broadcast({"t": "title", "title": title})
+        if changed and how == "custom" and self.agent and self.session_id and self.log:
+            self.log("chat", self.spec.get("project"), title, session=self.session_id,
+                     agent=self.agent, dev=self.spec.get("dev"), sessionTitle=title)
         if changed and self.on_change:
             self.on_change(self)
 
@@ -7588,6 +7594,12 @@ if me and not action:
     rec.update(name=op.get("name") or "", at=now)
     if isinstance(op.get("projects"), list):
         rec["projects"] = op["projects"]
+    rec["presence"] = op.get("presence") or []
+    rec["watchChat"] = op.get("watchChat") or ""
+    for peer in devs.values():
+        if now - float(peer.get("at") or 0) > 90:
+            peer.pop("presence", None)
+            peer.pop("watchChat", None)
     devs[me] = rec
 for t in op.get("add") or []:
     k = t.get("key")
@@ -7653,6 +7665,11 @@ tmp = f + ".tmp"
 with open(tmp, "w", encoding="utf-8") as fh:
     json.dump(data, fh, ensure_ascii=False)
 os.replace(tmp, f)
+# A reader receives the requested preview only. Do not broadcast chat text to other clients.
+for rec in devs.values():
+    for chat in rec.get("presence") or []:
+        if isinstance(chat, dict) and chat.get("sessionId") != op.get("watchChat"):
+            chat.pop("recent", None)
 data["removed"] = rules
 print(json.dumps(data))
 """
@@ -7767,14 +7784,8 @@ def home_rel(remote) -> str:
 
 
 def share_tab_key(spec: dict) -> str:
-    """The same tab on every device: a server chat by its conversation, Files / Changes by project,
-    Tasks. Terminals and local tabs stay on their device ("")."""
+    """Only Files, Changes and Tasks follow other devices. Chat tabs stay local."""
     kind, proj = spec.get("kind"), spec.get("project") or ""
-    if kind == "chat":
-        conv = spec.get("resume") or ""
-        if spec.get("watch") or spec.get("where") != "server" or not UUID_RE.fullmatch(conv):
-            return ""
-        return "chat:" + conv
     if kind in ("files", "changes") and proj:
         return kind + ":" + proj
     if kind == "tasks":
@@ -14093,6 +14104,52 @@ class App:
                  projects=[p["name"] for p in d.get("projects", []) if p.get("name")])
             for k, d in res["devices"].items() if k != me and d.get("name") != "Web"]}
 
+    def _chat_presence(self):
+        entries = []
+        for chat in list(self.sessions.values()):
+            if not isinstance(chat, ChatSession) or chat.closed or not chat.session_id:
+                continue
+            if chat.spec.get("watch") or chat.agent not in ("", None, "claude", "codex", "codex-server"):
+                continue
+            row = dict(sessionId=chat.session_id, agent=chat.agent or "claude", name=chat.title,
+                       project=chat.spec.get("project") or "", status="busy" if chat.busy else "idle")
+            # Include only visible conversation text, only for a requested read-only view.
+            if chat.session_id in getattr(self, "_requested_chats", set()):
+                recent, partial = [], ""
+                with chat.lock:
+                    for ev in reversed(chat.events):
+                        role = ev.get("type")
+                        if role == "stream_event" and not recent and len(partial) < 3000:
+                            delta = (ev.get("event") or {}).get("delta") or {}
+                            if delta.get("type") == "text_delta":
+                                partial = (delta.get("text") or "") + partial
+                            continue
+                        if role not in ("user", "assistant", "_prompt"):
+                            continue
+                        content = (ev.get("message") or {}).get("content") or ev.get("text") or ""
+                        if isinstance(content, list):
+                            content = " ".join(b.get("text") or "" for b in content if isinstance(b, dict) and b.get("type") == "text")
+                        if isinstance(content, str) and content.strip():
+                            if role != "assistant" and content.startswith(('Attached file "', "<system-reminder>")):
+                                continue
+                            recent.append(["assistant" if role == "assistant" else "user", content[-3000:]])
+                        if len(recent) >= 8:
+                            break
+                row["recent"] = recent[::-1]
+                if partial:
+                    row["recent"].append(["assistant", partial[-3000:]])
+            entries.append(row)
+        return entries
+
+    def chat_presence(self, watch=""):
+        if not self.share_on():
+            return []
+        rows = [r for r in getattr(self, "_other_chats", []) if r["expires"] > time.monotonic()]
+        if watch and any(r["sessionId"] == watch for r in rows):
+            self._watch_chat = (watch, time.monotonic() + 18)
+            self._share_kick.set()
+        return [r if watch and r["sessionId"] == watch else {k: v for k, v in r.items() if k != "recent"} for r in rows]
+
     def share_sync(self) -> dict:
         """One round: publish my projects and tab changes, then open the tabs other devices opened
         and close the ones they closed. Answers what changed here (for tests / logs)."""
@@ -14102,11 +14159,8 @@ class App:
             mine = self._share_tabs_mine()
             first = self._share_seen is None          # first round: only read (what is open / closed elsewhere)
             seen = set() if first else self._share_seen
-            rems = {x["name"]: x.get("remote") or "" for x in self.projects(max_age=10)}
             add = [] if first else [
-                {"key": k, "title": s.title, "spec": dict({x: s.spec.get(x) for x in ("kind", "project", "resume", "named", "agent", "agentName", "dev") if s.spec.get(x)},
-                                                          **({"remote": rems[s.spec["project"]]} if s.spec.get("kind") == "chat"
-                                                             and rems.get(s.spec.get("project") or "") else {}))}
+                {"key": k, "title": s.title, "spec": {x: s.spec[x] for x in ("kind", "project") if s.spec.get(x)}}
                 for k, s in mine.items() if k not in seen]
             # only tabs the user closed here (quitting / a restart closes nothing elsewhere)
             keep = dict(self._share_keep)
@@ -14115,7 +14169,10 @@ class App:
                 lay_out, self._layout_out = self._layout_out, []
             lay_send = (self._layout_seed() if first else []) + lay_out
             op = {"device": self.device_id(), "name": self.device_name(), "projects": self._share_projects_mine(),
-                  "add": add, "remove": remove, "layout": lay_send}
+                  "add": add, "remove": remove, "layout": lay_send, "presence": self._chat_presence()}
+            watch, until = getattr(self, "_watch_chat", ("", 0))
+            if until > time.monotonic():
+                op["watchChat"] = watch
             try:
                 res = remote_python(self.conf, SHARE_PY, [], stdin=json.dumps(op).encode(),
                                     multiplex=bool(self.store.settings.get("sshMultiplex")), timeout=30)
@@ -14129,6 +14186,7 @@ class App:
             self.apply_exclusions(res)
             if res.get("blocked"):
                 self._share_devs, self._share_projects = {}, []
+                self._other_chats, self._requested_chats = [], set()
                 self.invalidate()
                 return {}
             seen =(seen | {t["key"] for t in add}) - {t["key"] for t in remove}
@@ -14138,14 +14196,23 @@ class App:
                 seen = {k for k in mine if k in (res.get("tabs") or {})}      # the rest is added next round
             # projects of the other devices
             me, others = self.device_id(), []
+            presence, requested = [], set()
             self._share_devs = {k: {"name": str(v.get("name") or "")[:40], "at": float(v.get("at") or 0)}
                                 for k, v in (res.get("devices") or {}).items() if isinstance(v, dict)}
             for dev_id, dev in (res.get("devices") or {}).items():
                 if dev_id == me or not isinstance(dev, dict):
                     continue
+                if time.time() - float(dev.get("at") or 0) < 90:
+                    if dev.get("watchChat"):
+                        requested.add(str(dev["watchChat"]))
+                    for row in dev.get("presence") or []:
+                        if isinstance(row, dict) and isinstance(row.get("sessionId"), str):
+                            presence.append(dict(row, owner=dev.get("name") or "Computer", device=dev_id,
+                                                 expires=time.monotonic() + 90))
                 for p in dev.get("projects") or []:
                     if isinstance(p, dict) and isinstance(p.get("name"), str) and p["name"] and isinstance(p.get("remote"), str) and p["remote"]:
                         others.append(dict(p, sharedFrom=str(dev.get("name") or "")[:40], sharedDev=str(dev_id)[:40]))
+            self._other_chats, self._requested_chats = presence, requested
             if others != self._share_projects:
                 self._share_projects = others
                 self._projects_cache = (0.0, [])
@@ -14173,21 +14240,11 @@ class App:
                 if k in mine or k in seen or not isinstance(t, dict):
                     continue
                 sp = dict(t.get("spec") or {})
-                if sp.get("remote"):            # a chat works in its server folder: a computer's own copy has its own name here
-                    same = [x["name"] for x in self.projects(max_age=10) if home_rel(x.get("remote")) == home_rel(sp["remote"])]
-                    if same:
-                        sp["project"] = same[0]
-                    elif copy_base(sp["remote"]):
-                        continue               # another computer's own copy, not listed here
+                if not k or share_tab_key(sp) != k:
+                    continue  # Ignore legacy chat entries, including our own after restart.
                 if sp.get("project") and sp["project"] not in names:
-                    continue                   # that project is not here
-                by = (res.get("devices") or {}).get(t.get("by")) or {}
-                if (sp.get("kind") == "chat" and not self.web and t.get("by") not in ("", None, me)
-                        and isinstance(by, dict) and by.get("name") != "Web"):
-                    continue                   # a chat belongs to the computer it was opened on: only web / phone follow it
-                body = {x: sp.get(x) for x in ("kind", "project", "resume", "mode", "model", "effort", "named", "agent", "agentName", "dev") if sp.get(x)}
-                if body.get("kind") == "chat":
-                    body["where"] = "server"
+                    continue
+                body = {x: sp[x] for x in ("kind", "project") if sp.get(x)}
                 body["title"] = str(t.get("title") or "")[:80]
                 try:
                     info = self._create_session(body)
@@ -14341,6 +14398,7 @@ class App:
         sig = (rows[0]["id"], len(rows)) if rows else (0, 0)
         op = {"device": self.device_id(), "name": self.device_name(), "web": bool(self.web), "read": bool(read)}
         if force or sig != getattr(self, "_history_sig", None):
+            self._history_titles(rows)
             op["items"] = rows
         if "items" not in op and not read:
             return {}
@@ -14354,10 +14412,22 @@ class App:
             self._history_sig = sig
         return res if isinstance(res, dict) else {}
 
+    def _history_titles(self, rows):
+        # Codex keeps renamed threads in an append-only index. Last entry wins.
+        agent = "codex-server" if self.web else "codex"
+        wanted = {r["session"] for r in rows if r.get("agent") == agent and r.get("session")}
+        if not wanted:
+            return
+        names = codex_sessions.titles(Path(os.getenv("CODEX_HOME") or Path.home() / ".codex"))
+        for row in rows:
+            if row.get("agent") == agent and names.get(row.get("session")):
+                row["sessionTitle"] = clean_title(names[row["session"]])
+
     def history_all(self, limit=2000) -> list:
         """My History rows (`from` = here) + the other devices' ones from the server, newest first. Each row of
         another device has `from` = {id, name, web} and `id` = "<device>:<id>" (removed only there)."""
         mine = self.activity.list(limit)
+        self._history_titles(mine)
         for it in mine:
             it["from"] = {"here": True, "name": self.device_name(), "web": bool(self.web)}
         res = self.history_push(read=True)
@@ -14370,7 +14440,29 @@ class App:
                 if isinstance(it, dict) and it.get("kind") and isinstance(it.get("t"), (int, float)):
                     out.append(dict(it, id=f"{dev}:{it.get('id')}", **{"from": src}))
         out.sort(key=lambda x: -float(x.get("t") or 0))
-        return out[:max(1, min(int(limit) * 2, 10000))]
+        # Merge after device sync. A reopen never supersedes a user message.
+        sessions, rows = {}, []
+        for it in out:
+            if it["kind"] not in ("chat", "prompt", "claude-tui"):
+                rows.append(it)
+                continue
+            if not it.get("session"):
+                continue
+            key = (it.get("project"), it.get("agent") or "claude", it["session"])
+            group = sessions.setdefault(key, {"row": it, "ids": [], "title": ""})
+            if it["from"].get("here"):
+                group["ids"].append(it["id"])
+            if it["kind"] == "prompt" and group["row"]["kind"] != "prompt":
+                group["row"] = it
+            if it.get("sessionTitle") and not group["title"]:
+                group["title"] = it["sessionTitle"]
+        for group in sessions.values():
+            row = dict(group["row"], localIds=group["ids"])
+            if group["title"]:
+                row["title"] = group["title"]
+            rows.append(row)
+        rows.sort(key=lambda r: -r["t"])
+        return rows[:max(1, min(int(limit) * 2, 10000))]
 
     def share_loop(self):
         while not self._share_stop:
@@ -14379,7 +14471,7 @@ class App:
                 self.history_push()
             except Exception as e:                     # never let the loop die
                 log_line(f"share: {e}")
-            busy = time.time() - self.last_visible < 120
+            busy = time.time() - self.last_visible < 120 or getattr(self, "_requested_chats", None)
             self._share_kick.wait(6 if busy else 60)
             self._share_kick.clear()
 
@@ -16215,6 +16307,30 @@ class App:
         return remote_python(s.built["conf"], REMOTE_HISTORY_PY,
                              [claude_project_dir(s.built["rpath"]), conv, str(max(0, int(before))), str(HISTORY_PAGE)],
                              multiplex=bool(self.store.settings.get("sshMultiplex")))
+
+    def codex_browse(self, project=None, query="", watch="", agent=""):
+        local, groups, rows, errors = [], {}, [], []
+        projects = list(self.projects(max_age=10)) + [{"name": "", "local": str(Path.home()), "remote": "~"}]
+        for p in projects:
+            name = p["name"]
+            if project is not None and project != name:
+                continue
+            if not self.web and p.get("local") and agent in ("", "codex"):
+                local.append([name, p["local"]])
+            if self.conf.configured and p.get("remote") and agent in ("", "codex-server"):
+                conf = self._project_conf(p)
+                groups.setdefault((conf.target, conf.port), (conf, []))[1].append([name, p["remote"]])
+        if local:
+            rows.extend(dict(row, agent="codex") for row in codex_sessions.browse(local, query, watch))
+        for conf, roots in groups.values():
+            try:
+                data = remote_python(conf, (HERE / "codex_sessions.py").read_text(encoding="utf-8"), [],
+                                     stdin=json.dumps(dict(roots=roots, query=query, watch=watch)).encode(),
+                                     multiplex=bool(self.store.settings.get("sshMultiplex")), timeout=45)
+                rows.extend(dict(row, agent="codex-server") for row in data if isinstance(row, dict))
+            except ApiError as e:
+                errors.append(str(e))
+        return {"sessions": sorted(rows, key=lambda r: -r["mtime"]), "errors": errors}
 
     def claude_sessions(self, project: str) -> list:
         p = next((x for x in self.projects(max_age=10) if x["name"] == project), None) if project else None
@@ -20064,6 +20180,12 @@ class Handler(BaseHTTPRequestHandler):
         if route == ("GET", "chat-history") and len(parts) == 2:
             b = (query.get("before") or ["0"])[0]
             return app.chat_history_page(parts[1], int(b) if b.isdigit() else 0)
+        if route == ("GET", "chat-presence"):
+            return {"sessions": app.chat_presence((query.get("watch") or [""])[0])}
+        if route == ("POST", "codex-sessions"):
+            body = self._body()
+            return app.codex_browse(body.get("project"), str(body.get("q") or "")[:256],
+                                    str(body.get("watch") or "")[:80], str(body.get("agent") or ""))
         if route == ("GET", "claude-sessions"):
             return {"sessions": app.claude_sessions(parts[1] if len(parts) > 1 else "")}
         if route == ("POST", "sync") and len(parts) == 3 and parts[2] == "approve":

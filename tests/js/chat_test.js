@@ -265,6 +265,29 @@ const tests = {
       assert(!tab.effortSel.classList.contains('hidden'));
       tab.applyInit({ models: [{ value: 'gpt-test', displayName: 'GPT Test' }] });
       assert(tab.modelSel.textContent.includes('GPT Test'));
+      tab.applyInit({ commands: [{ name: 'audit', skill: true }] });
+      tab.ta.value = '/';
+      tab.slashPopup();
+      assert(tab.slashEl.textContent.includes('/model'));
+      tab.pickSlash(tab.slashItems.findIndex(x => x.c && x.c.name === 'skills'));
+      assert.strictEqual(tab.slashItems.length, 1);
+      tab.pickSlash(0);
+      assert.strictEqual(tab.ta.value, '$audit ');
+      tab.onEvent({ type: '_codex_skills', commands: [{ name: 'lint', skill: true }] });
+      assert.strictEqual(tab.commands[0].name, 'lint');
+      tab.onEvent({ type: '_codex_child', id: 'child', prompt: 'inspect', status: 'running' });
+      tab.onEvent({ type: '_codex_child', id: 'child', status: 'completed' });
+      assert.strictEqual(tab.codexChildren.get('child').prompt, 'inspect');
+      assert.strictEqual(tab.codexChildren.size, 1);
+      const sent = [];
+      tab.sendText = text => sent.push(text);
+      for (const command of ['review', 'compact', 'init']) {
+        tab.ta.value = '/' + command;
+        tab.slashPopup();
+        tab.pickSlash(0);
+      }
+      assert.deepStrictEqual(sent.slice(0, 2), ['/review', '/compact']);
+      assert.match(sent[2], /AGENTS.md/);
       assert(!tab.modelSel.textContent.includes('Opus'));
     }
   },

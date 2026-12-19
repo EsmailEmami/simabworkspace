@@ -2735,3 +2735,7 @@ In gui/acp_bridge.py flatten Codex PC arguments for older clients, wait for miss
 
 ## 295. Release 1.99.30
 Ship section 294 with matching versions in gui/server.py, simabworkspace.sh and tests/test_gui_server.py. Verify the BashScript version test alongside the tool card tests.
+
+## 296. Codex token use and session counts
+gui/acp_bridge.py sums last usage per turn and deduplicates repeated totals. gui/static/chat.js shows API estimates and offers summary handoff or compact on long chats. Keep standalone codex_usd tables aligned with gui/admin_usage.py. Unknown models contribute tokens only.
+gui/server.py GET codex-usage runs personal-codex as the current account. gui/static/app.js reuses date and project views with distinct session indices. Reinstall gui/admin_usage.py on the server retaining all existing admins for the separate codex section in admin-usage. Reads ~/.codex/sessions only. Tests cover bridge events, transcript deduplication, cache pricing and provider isolation in test_codex.py and test_admin_usage.py. Run app_test.js and chat_test.js.

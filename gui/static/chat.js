@@ -2009,6 +2009,11 @@
       ? ' (model ' + (Math.min(e.duration_api_ms, e.duration_ms) / 1000).toFixed(1) + 's)' : ''));
     if (e.num_turns) parts.push(e.num_turns + (e.num_turns === 1 ? ' turn' : ' turns'));
     if (typeof e.total_cost_usd === 'number') parts.push('$' + e.total_cost_usd.toFixed(3));
+    if (e.codex_usage) {
+      var u = e.codex_usage;
+      parts.push(fmtTok(u.input) + ' in (' + fmtTok(u.cached) + ' cached)', fmtTok(u.output) + ' out',
+        u.usd == null ? 'Price unavailable' : '≈$' + u.usd.toFixed(4) + ' API');
+    }
     if (this.ctxTok) parts.push(fmtTok(this.ctxTok) + ' context');
     var err = e.is_error || (e.subtype && e.subtype !== 'success');
     var line = this.add(h('div', { class: 'result-line' + (err ? ' err' : '') }, (err ? '✗ ' : '✓ ') + parts.join(' · ')));
@@ -3067,11 +3072,11 @@
   // a long conversation: offer once to go on in a fresh one
   P.suggestFresh = function (line) {
     var self = this;
-    if (this.freshShown || this.agent || (this.ctxTok || 0) < CTX_LONG) return;
+    if (this.freshShown || (this.agent && !this.codex) || (this.ctxTok || 0) < Math.min(CTX_LONG, (this.ctxLimit || Infinity) * 0.8)) return;
     this.freshShown = true;
     line.append(h('div', { class: 'rl-hint rl-fresh' }, 'Long conversation (' + fmtTok(this.ctxTok) + ' tokens each message). ',
-      h('button', { class: 'rl-retry', title: 'Claude writes a summary; a new chat starts with it', onclick: function () { self.handoff(); } }, 'Continue in a new chat'),
-      h('button', { class: 'rl-retry', title: 'Claude shortens this conversation (/compact)', onclick: function () { self.compact(); } }, 'Compact')));
+      h('button', { class: 'rl-retry', title: 'Start a new chat with a summary', onclick: function () { self.handoff(); } }, 'Continue in a new chat'),
+      h('button', { class: 'rl-retry', title: 'Shorten this conversation (/compact)', onclick: function () { self.compact(); } }, 'Compact')));
   };
 
   P.sendText = function (text) {

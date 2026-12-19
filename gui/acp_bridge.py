@@ -396,7 +396,10 @@ class Bridge:
                 self.result(started, "error_during_execution", sign_in_hint(self, e) if isinstance(e, AgentError) else str(e))
 
     def result(self, started, subtype, text):
-        out({"type": "result", "subtype": subtype, "is_error": subtype != "success", "result": text,
+        extra = {}
+        if getattr(self, "_spent", None):
+            extra["codex_usage"], self._spent = self._spent, None
+        out({**extra, "type": "result", "subtype": subtype, "is_error": subtype != "success", "result": text,
              "duration_ms": int((time.time() - started) * 1000), "num_turns": 1, "session_id": self.sid})
 
     # permission questions -------------------------------------------------------
@@ -640,6 +643,23 @@ def parse(argv):
             k += 1
         k += 1
     return o, cmd
+
+
+# Standard API estimate per million tokens. Keep both standalone scripts in sync.
+def codex_usd(model, inputs, cached, outputs):
+    rates = {
+        "gpt-5.2": (1.75, .175, 14), "gpt-5.2-codex": (1.75, .175, 14),
+        "gpt-5.3-codex": (1.75, .175, 14), "gpt-5.4-mini": (.75, .075, 4.5),
+        "gpt-5.4": (2.5, .25, 15), "gpt-5.5": (5, .5, 30),
+        "gpt-6.3-astra": (8, .4, 40), "gpt-6.2-sol": (2, .1, 10),
+        "gpt-6.1-terra": (1, .05, 5), "gpt-6-luna": (.1, .01, .5),
+    }.get(model)
+    if not rates:
+        return None
+    i, c, o = rates
+    long = inputs > 272000 and (model.startswith("gpt-6") or model in ("gpt-5.4", "gpt-5.5"))
+    return (((inputs - cached) * i + cached * c) * (2 if long else 1)
+            + outputs * o * (1.5 if long else 1)) / 1e6
 
 
 class CodexBridge(Bridge):
@@ -1165,6 +1185,16 @@ class CodexBridge(Bridge):
         elif method == "thread/tokenUsage/updated":
             usage = p.get("tokenUsage") or {}
             last = usage.get("last") or {}
+            marker = (p.get("turnId"), (usage.get("total") or {}).get("totalTokens"))
+            if "inputTokens" in last and (marker[1] is None or marker != getattr(self, "_marker", None)):
+                self._marker = marker
+                u = getattr(self, "_spent", None) or dict(input=0, cached=0, output=0, usd=0)
+                i, o = last["inputTokens"], last.get("outputTokens", 0)
+                c = min(i, last.get("cachedInputTokens", 0))
+                cost = codex_usd(self.model, i, c, o)
+                u.update(input=u["input"] + i, cached=u["cached"] + c, output=u["output"] + o,
+                         usd=None if cost is None or u["usd"] is None else u["usd"] + cost)
+                self._spent = u
             out({"type": "_context", "used": last.get("totalTokens"), "limit": usage.get("modelContextWindow")})
         elif method == "turn/diff/updated":
             self.turn_diff = p.get("diff") or ""

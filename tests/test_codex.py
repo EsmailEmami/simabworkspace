@@ -199,6 +199,19 @@ class Codex(unittest.TestCase):
             (root / "win32-x64/codex.exe").unlink()
             self.assertEqual(sw.codex_executable(), "codex.exe")
 
+    def test_turn_usage(self):
+        b = self.b
+        b.sid, b.model, b.started, b.finished = "t", "gpt-5.4", 0, threading.Event()
+        for total in (120, 120, 240):
+            b.event("thread/tokenUsage/updated", {"threadId": "t", "tokenUsage": {
+                "last": {"inputTokens": 100, "cachedInputTokens": 40, "outputTokens": 20},
+                "total": {"totalTokens": total}}})
+        b.event("turn/completed", {"threadId": "t", "turn": {"status": "completed"}})
+        u = self.events[-1]["codex_usage"]
+        self.assertEqual(u["input"], 200)
+        self.assertAlmostEqual(u["usd"], .00092)
+        self.assertIsNone(b._spent)
+
     def test_windows_context_and_turn_diff(self):
         b = self.b
         b.event("account/rateLimits/updated", {"rateLimits": {"primary": {"usedPercent": 0, "private": "omit"}}})

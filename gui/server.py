@@ -20030,6 +20030,14 @@ class Handler(BaseHTTPRequestHandler):
             return {"tunnels": app.toggle_tunnel(parts[1], parts[2], self._body().get("on") is True)}
         if route == ("GET", "usage"):
             return app.usage.summary()
+        if route == ("GET", "codex-usage"):
+            if app.conf.configured:
+                return remote_python(app.conf, (HERE / "admin_usage.py").read_text(encoding="utf-8"),
+                                     ["personal-codex"], multiplex=bool(app.store.settings.get("sshMultiplex")))
+            if app.web:
+                raise ApiError(400, "Connect to the server first.")
+            import admin_usage
+            return admin_usage.personal_codex()
         if route == ("GET", "admin-usage"):
             return app.admin_usage()
         if route == ("POST", "codex-trust"):

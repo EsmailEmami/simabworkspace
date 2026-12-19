@@ -13,7 +13,9 @@ mode 0400) — works at once, no new sign-in or group needed.
 Cost = what the same tokens would cost on the Claude API (subscriptions do not pay it;
 it shows who uses the most). Standard library only.
 """
-import argparse, datetime, json, os, pwd, re, shutil, subprocess, sys, time
+import argparse, datetime, json, os, re, shutil, subprocess, sys, time
+if os.name == "posix":
+    import pwd
 
 OUT_DIR = "/var/lib/simab-admin"
 CACHE = OUT_DIR + "/cache.json"
@@ -116,10 +118,73 @@ def server_users(min_uid=1000):
             yield p
 
 
-def scan_user(home: str, cache: dict, now: float) -> dict:
+# Standard API estimate per million tokens. Keep both standalone scripts in sync.
+def codex_usd(model, inputs, cached, outputs):
+    rates = {
+        "gpt-5.2": (1.75, .175, 14), "gpt-5.2-codex": (1.75, .175, 14),
+        "gpt-5.3-codex": (1.75, .175, 14), "gpt-5.4-mini": (.75, .075, 4.5),
+        "gpt-5.4": (2.5, .25, 15), "gpt-5.5": (5, .5, 30),
+        "gpt-6.3-astra": (8, .4, 40), "gpt-6.2-sol": (2, .1, 10),
+        "gpt-6.1-terra": (1, .05, 5), "gpt-6-luna": (.1, .01, .5),
+    }.get(model)
+    if not rates:
+        return None
+    i, c, o = rates
+    long = inputs > 272000 and (model.startswith("gpt-6") or model in ("gpt-5.4", "gpt-5.5"))
+    return (((inputs - cached) * i + cached * c) * (2 if long else 1)
+            + outputs * o * (1.5 if long else 1)) / 1e6
+
+
+def parse_codex(path, home):
+    buckets, cwd, model, previous = {}, "", "", None
+    try:
+        with open(path, encoding="utf8", errors="replace") as f:
+            for line in f:
+                if not any(key in line for key in ('"session_meta"', '"turn_context"', '"token_count"')):
+                    continue
+                try:
+                    row = json.loads(line)
+                    data = row["payload"]
+                    if row["type"] in ("session_meta", "turn_context"):
+                        cwd = data.get("cwd") or cwd
+                        model = data.get("model") or model
+                        continue
+                    if row["type"] != "event_msg" or data.get("type") != "token_count":
+                        continue
+                    info = data["info"]
+                    marker = (info.get("total_token_usage") or {}).get("total_tokens")
+                    if marker is not None and previous == marker:
+                        continue
+                    last = info["last_token_usage"]
+                    i, o = int(last["input_tokens"]), int(last["output_tokens"])
+                    c = int(last.get("cached_input_tokens") or 0)
+                    ts = row["timestamp"]
+                    day = local_day(ts)
+                    if not day or not 0 <= c <= i or o < 0:
+                        continue
+                    cost = codex_usd(model, i, c, o)
+                    key = day + "|" + short_path(cwd, home)
+                    previous = marker
+                    b = buckets.setdefault(key, [0., 0, 0, 0, 0, 0, ""])
+                    b[0] += cost or 0
+                    b[1] += i - c
+                    b[2] += o
+                    b[4] += c
+                    b[5] += 1
+                    b[6] = max(b[6], ts)
+                except (KeyError, ValueError, TypeError, AttributeError, OverflowError):
+                    continue
+    except OSError:
+        pass
+    return buckets
+
+
+def scan_user(home: str, cache: dict, now: float, codex=False) -> dict:
     """Buckets of every transcript changed in the last KEEP_DAYS; unchanged files come from cache."""
-    root = os.path.join(home, ".claude", "projects")
+    root = os.path.join(home, ".codex", "sessions") if codex else os.path.join(home, ".claude", "projects")
+    parse = parse_codex if codex else parse_transcript
     buckets = {}
+    session = 0
     for dirpath, _dirs, files in os.walk(root):
         for n in files:
             if not n.endswith(".jsonl"):
@@ -133,13 +198,18 @@ def scan_user(home: str, cache: dict, now: float) -> dict:
                 continue
             c = cache.get(p)
             if not c or c.get("size") != st.st_size or c.get("mtime") != st.st_mtime:
-                c = cache[p] = {"size": st.st_size, "mtime": st.st_mtime, "b": parse_transcript(p, home)}
+                c = cache[p] = {"size": st.st_size, "mtime": st.st_mtime, "b": parse(p, home)}
             c["used"] = True
+            session += 1
             for k, v in c["b"].items():
                 t = buckets.setdefault(k, [0.0, 0, 0, 0, 0, 0, ""])
                 for i in range(6):
                     t[i] += v[i]
                 t[6] = max(t[6], v[6])
+                if codex:
+                    if len(t) == 7:
+                        t.append([])
+                    t[7].append(session)  # opaque index, deduplicate across days without sharing paths
     return buckets
 
 
@@ -194,7 +264,7 @@ def summarize(users: list, now: float) -> dict:
         for k, b in u["buckets"].items():
             day, proj = k.split("|", 1)
             tok = b[1] + b[2] + b[3] + b[4]
-            series.setdefault(proj, {})[day] = [round(b[0], 4), tok, b[2], b[5]]   # usd, tokens, output, replies
+            series.setdefault(proj, {})[day] = [round(b[0], 4), tok, b[2], b[5], *b[7:]]   # optional session indices
             for name, span in (("today", {today}), ("week", week), ("month", month)):
                 if day in span:
                     tot[name][0] += b[0]
@@ -266,6 +336,8 @@ def collect():
     users = [{"user": p.pw_name, "home": p.pw_dir, "buckets": scan_user(p.pw_dir, cache, now),
               "online": online.get(p.pw_name, []), "running": running.get(p.pw_uid, {})} for p in server_users()]
     report = summarize(users, now)
+    report["codex"] = summarize([dict(u, running={}, buckets=scan_user(u["home"], cache, now, True))
+                                 for u in users], now)
     report["admins"] = admins
     for n in os.listdir(OUT_DIR):                     # admins no longer in the list lose their copy
         if n.endswith(".json") and n != "cache.json" and n[:-5] not in admins:
@@ -356,5 +428,15 @@ def main(argv=None):
         print(json.dumps(r, indent=1) if a.json else report_text(r))
 
 
+def personal_codex():
+    home = os.path.expanduser("~")
+    now = time.time()
+    return summarize([dict(user="Me", home=home, online=[], running={},
+                           buckets=scan_user(home, {}, now, True))], now)
+
+
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["personal-codex"]:
+        print(json.dumps(personal_codex()))
+    else:
+        main()

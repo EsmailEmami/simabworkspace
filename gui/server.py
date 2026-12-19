@@ -59,7 +59,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.99.32"
+VERSION = "1.99.33"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -16713,6 +16713,18 @@ class App:
                              [name, "--quiet-only"] if quiet else [name],
                              multiplex=bool(self.store.settings.get("sshMultiplex")), timeout=20)
 
+    def enable_codex_sandbox(self, name):
+        conf = self.conf
+        if not conf.configured or not self.admin_usage(conf).get("admin"):
+            raise ApiError(403, "Server admin required")
+        if not isinstance(name, str) or not valid_name(name):
+            raise ApiError(400, "Invalid project name")
+        target = self._project_conf(self._project(name))
+        if (target.user, target.host, str(target.port)) != (conf.user, conf.host, str(conf.port)):
+            raise ApiError(409, "Only the main Codex server is supported.")
+        return remote_python(conf, (HERE / "codex_sandbox.py").read_text(encoding="utf-8"), [],
+                             multiplex=bool(self.store.settings.get("sshMultiplex")), timeout=90)
+
     def codex_version(self, action, version=None):
         conf = self.conf
         if not conf.configured or not self.admin_usage(conf).get("admin"):
@@ -20040,6 +20052,8 @@ class Handler(BaseHTTPRequestHandler):
             return admin_usage.personal_codex()
         if route == ("GET", "admin-usage"):
             return app.admin_usage()
+        if route == ("POST", "codex-sandbox"):
+            return app.enable_codex_sandbox(self._body().get("project"))
         if route == ("POST", "codex-trust"):
             body = self._body()
             return app.trust_codex_mount(body.get("project"), body.get("quietOnly") is True)

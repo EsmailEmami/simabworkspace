@@ -66,6 +66,26 @@ const tests = {
       assert.ok(closed);
     } finally { global.apiImpl = old; global.SW.openModal = modal; }
   },
+  async 'Sandbox setup requires a confirmed live Codex warning'() {
+    const { tab } = newTab();
+    tab.agent = 'codex-server';
+    const old = global.apiImpl, confirm = SW.confirmDlg, calls = [];
+    try {
+      global.apiImpl = async (...args) => { calls.push(args); return { enabled: true }; };
+      const msg = "Codex's Linux sandbox uses bubblewrap and needs access to create user namespaces.";
+      tab.notice('System warning', msg, true);
+      tab.notice('System warning', msg);
+      const buttons = tab.msgs.querySelectorAll('button').filter(b => b.textContent === 'Enable sandbox');
+      assert.strictEqual(buttons.length, 1);
+      SW.confirmDlg = async () => false;
+      buttons[0].click(); await Promise.resolve();
+      assert.strictEqual(calls.length, 0);
+      SW.confirmDlg = async () => true;
+      buttons[0].click(); await Promise.resolve(); await Promise.resolve();
+      assert.deepStrictEqual(calls, [['POST', 'codex-sandbox', { project: 'p' }]]);
+      assert.match(buttons[0].textContent, /Verified/);
+    } finally { global.apiImpl = old; SW.confirmDlg = confirm; }
+  },
   async 'Trust only the live mounted Codex server project after confirmation'() {
     const { tab } = newTab();
     const old = global.SW.project, oldApi = global.apiImpl, confirm = global.SW.confirmDlg;

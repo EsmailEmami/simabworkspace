@@ -1333,6 +1333,25 @@
     var danger = /violation|denied|blocked|error/i.test(title);
     var body = text ? noticeBody(text) : null;
     if (body && !historical && !this.replaying && this.agent === 'codex-server' &&
+        title === 'System warning' && text.includes("Codex's Linux sandbox uses bubblewrap and needs access to create user namespaces.")) {
+      var sandboxProject = this.info.spec.project;
+      var enable = h('button', { class: 'btn sm', onclick: async function () {
+        if (enable.disabled) return;
+        enable.disabled = true;
+        try {
+          if (!await SW.confirmDlg('On the main server, install bubblewrap with apt if missing and load its system-wide AppArmor profile if needed? Requires server admin access.', 'Enable sandbox', true)) {
+            enable.disabled = false;
+            return;
+          }
+          var result = await api('POST', 'codex-sandbox', { project: sandboxProject });
+          if (!result.enabled) throw new Error('Sandbox verification failed.');
+          enable.textContent = 'Verified · Restart chat';
+          toast('Bubblewrap verified. Restart the chat.', 'ok');
+        } catch (e) { enable.disabled = false; fail(e); }
+      } }, 'Enable sandbox');
+      body.append(enable);
+    }
+    if (body && !historical && !this.replaying && this.agent === 'codex-server' &&
         title === 'System warning' && /until the project is trusted/i.test(text)) {
       var name = this.info.spec.project, project = name && SW.project(name);
       if (project && project.remote === '~/.simab-mnt/' + name && text.includes('/.simab-mnt/' + name + '/.codex')) {

@@ -2748,3 +2748,9 @@ In gui/acp_bridge.py _prompt_loop use on-request for server Auto so Codex can as
 
 ## 299. Release 1.99.32
 Ship section 298. Update the shell, server and BashScript version checks together.
+
+## 300. Codex bubblewrap warning
+gui/static/chat.js offers Enable sandbox on live Codex server warnings. POST codex-sandbox in gui/server.py checks admin and main host. Ship gui/codex_sandbox.py alongside server.py. It probes user and network namespaces as the account, installs missing bubblewrap via apt and loads the distribution AppArmor profile when necessary. Requires root or noninteractive sudo for changes. Restart chat after verification. Tests in tests/test_codex_sandbox.py and tests/js/chat_test.js.
+
+## 301. Release 1.99.33
+Ship section 300 with matching shell, server and BashScript versions.

@@ -979,8 +979,8 @@ class CodexBridge(Bridge):
                 policy = {"type": "workspaceWrite", "writableRoots": [self.cwd], "networkAccess": False} if self.mode in ("acceptEdits", "auto") else {"type": "readOnly"}
                 args = {"threadId": self.sid, "input": inputs, "model": self.model,
                         "effort": "xhigh" if self.effort == "max" else self.effort,
-                        # Mounted tools request consent through simab_pc even in auto mode.
-                        "approvalPolicy": "never" if plan or (self.mode == "auto" and not getattr(self, "mounted", False)) else "on-request",
+                        # Server Auto also needs a consent path for sandbox denials.
+                        "approvalPolicy": "never" if plan else "on-request",
                         "sandboxPolicy": policy}
                 if command == "/compact":
                     self.call("thread/compact/start", {"threadId": self.sid}, timeout=90)

@@ -505,7 +505,7 @@ for line in sys.stdin:
         b.ready.set()
         b.finished = threading.Event()
         b.call = Mock(return_value={"turn": {"id": "t1"}})
-        for mounted, policy in [(True, "on-request"), (False, "never")]:
+        for mounted in (True, False):
             b.mode, b.mounted = "auto", mounted
             b.finished.set()
             b.queued["first"] = [{"type": "text", "text": "hello"}]
@@ -514,7 +514,7 @@ for line in sys.stdin:
             with self.assertRaises(StopIteration):
                 b._prompt_loop()
             args = b.call.call_args.args[1]
-            self.assertEqual(args["approvalPolicy"], policy)
+            self.assertEqual(args["approvalPolicy"], "on-request")
             self.assertEqual(args["sandboxPolicy"]["type"], "workspaceWrite")
 
     def test_plan_and_image(self):

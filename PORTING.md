@@ -2742,3 +2742,9 @@ gui/server.py GET codex-usage runs personal-codex as the current account. gui/st
 
 ## 297. Release 1.99.31
 Ship section 296. Match the version in simabworkspace.sh, gui/server.py and tests/test_gui_server.py and verify BashScript.
+
+## 298. Codex server Auto sandbox requests
+In gui/acp_bridge.py _prompt_loop use on-request for server Auto so Codex can ask after sandbox denials. Keep workspaceWrite, network restrictions and Plan unchanged. No UI changes. Cover both project types in tests/test_codex.py test_auto_mcp_policy.
+
+## 299. Release 1.99.32
+Ship section 298. Update the shell, server and BashScript version checks together.

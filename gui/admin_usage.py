@@ -194,7 +194,10 @@ def scan_user(home: str, cache: dict, now: float, codex=False) -> dict:
                 st = os.stat(p)
             except OSError:
                 continue
-            if now - st.st_mtime > KEEP_DAYS * 86400:
+            # Codex session files are append-only and may remain untouched after
+            # they were created. Their dated directories are not a reliable
+            # reason to exclude usage; older turns still belong in the report.
+            if not codex and now - st.st_mtime > KEEP_DAYS * 86400:
                 continue
             c = cache.get(p)
             if not c or c.get("size") != st.st_size or c.get("mtime") != st.st_mtime:

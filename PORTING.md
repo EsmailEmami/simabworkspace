@@ -2766,3 +2766,7 @@ Share in-flight read probes by SSH configuration and payload in remote_python. I
 - In gui/static/chat.js savedMessages, add an optional title to New/Edit. Render it above the clamped preview in app.css. Insert only the body into the draft.
 - POST saved-messages/{project} uses Store.saved_messages in gui/server.py. Keep legacy entries and preserve titles on omitted fields. Blank clears the title. Limit single-line titles to 120 characters.
 - Tests: StoreTests.test_saved_message_titles, test_saved_messages and tests/js/chat_test.js.
+
+## 305. Keep older Codex usage in personal reports
+
+`gui/admin_usage.py` `scan_user` no longer drops Codex session files based on mtime; Codex sessions are append-only and their directory dates can contain the usage history needed by the daily and per-project report. Claude transcript scanning retains its 60-day cutoff. Covered an old Codex session with `tests/test_admin_usage.py`.

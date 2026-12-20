@@ -48,6 +48,22 @@ class Transcripts(unittest.TestCase):
             self.assertEqual(row[7], [1])
             self.assertFalse(au.scan_user(home, {}, time.time()))
 
+    def test_codex_old_session_files_still_contribute_daily_project_usage(self):
+        with tempfile.TemporaryDirectory() as home:
+            path = Path(home, ".codex/sessions/2026/01/01/old.jsonl")
+            path.parent.mkdir(parents=True)
+            context = dict(type="turn_context", payload=dict(model="gpt-5.4", cwd=home + "/shop"))
+            info = dict(total_token_usage=dict(total_tokens=120),
+                        last_token_usage=dict(input_tokens=100, cached_input_tokens=40, output_tokens=20))
+            event = dict(timestamp="2026-01-01T01:00:00Z", type="event_msg",
+                         payload=dict(type="token_count", info=info))
+            path.write_text("\n".join(map(json.dumps, [context, event])))
+            old = time.time() - (au.KEEP_DAYS + 10) * 86400
+            os.utime(path, (old, old))
+            buckets = au.scan_user(home, {}, time.time(), True)
+            self.assertIn("2026-01-01|~/shop", buckets)
+            self.assertEqual(buckets["2026-01-01|~/shop"][1:6], [60, 20, 0, 40, 1])
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.home = self.tmp.name

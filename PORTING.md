@@ -2754,3 +2754,15 @@ gui/static/chat.js offers Enable sandbox on live Codex server warnings. POST cod
 
 ## 301. Release 1.99.33
 Ship section 300 with matching shell, server and BashScript versions.
+
+## 302. Remote helper memory growth · 1.99.34 · a45052a
+In gui/server.py remote_python, enforce the SSH client deadline on the server for Docker listing, PC setup/admin and server checks. Use timeout with a two-second kill grace period and setitimer when timeout is unavailable. Preserve framed stdin and quoted arguments. DOCKER_PY normalizes .simab-mnt roots and Compose working directories without walking stalled SSHFS mounts. Existing orphan processes need separate cleanup. Update clients to apply. No UI changes. Tests cover DockerScript, ServerScripts and BashScript.
+
+## 303. Memory monitoring and probe cleanup · 1.99.34 · 4dd51c8
+Share in-flight read probes by SSH configuration and payload in remote_python. In docker_watch_loop check every 15 minutes when SSH is healthy. CLEAN_PROBES_PY uses pidfds and TERM for matching orphan helpers aged 10 minutes or more under the current non-root UID. SERVER_STATS_PY top reports cgroup v2 memory less inactive file cache. In gui/static/app.js pause secondary polling when hidden, label users at 25%, warn at 90% overall and rearm below 85%. Test ProbeSafety, ServerStats, DockerScript, DockerLogic and visibility changes.
+
+## 304. Saved message titles · v1.99.34
+
+- In gui/static/chat.js savedMessages, add an optional title to New/Edit. Render it above the clamped preview in app.css. Insert only the body into the draft.
+- POST saved-messages/{project} uses Store.saved_messages in gui/server.py. Keep legacy entries and preserve titles on omitted fields. Blank clears the title. Limit single-line titles to 120 characters.
+- Tests: StoreTests.test_saved_message_titles, test_saved_messages and tests/js/chat_test.js.

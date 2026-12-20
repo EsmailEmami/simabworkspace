@@ -111,6 +111,20 @@ class StoreTests(TmpHome):
             with self.assertRaises(sw.ApiError):
                 messages("p", req)
 
+    def test_saved_message_titles(self):
+        messages = self.store.saved_messages
+        old = messages("p", dict(action="add", text="one"))[0]
+        edit = dict(action="edit", id=old["id"], text="one")
+        messages("p", dict(edit, title=" دسته "))
+        self.assertEqual(messages("p", edit)[0]["title"], "دسته")
+        new = messages("p", dict(action="add", title="Two", text="two"))[0]
+        self.assertEqual(sw.Store(self.store.path).saved_messages("p", dict(action="list")),
+                         [dict(new, title="Two"), dict(old, title="دسته")])
+        self.assertEqual(messages("p", dict(edit, title=" "))[1]["title"], "")
+        for title in (123, "x" * 121, "a\nb"):
+            with self.assertRaises(sw.ApiError):
+                messages("p", dict(edit, title=title))
+
     def test_project_starter_message(self):
         self.assertEqual(self.store.set_starter("p", "  Read memory first.\nپاسخ فارسی  "), "Read memory first.\nپاسخ فارسی")
         self.assertEqual(sw.Store(self.store.path).data["projects"]["p"]["starter"], "Read memory first.\nپاسخ فارسی")

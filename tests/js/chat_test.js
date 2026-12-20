@@ -55,11 +55,12 @@ const tests = {
       global.SW.openModal = opts => { body = opts.body; return { close() { closed = true; } }; };
       global.apiImpl = async (method, url, data) => {
         assert.deepStrictEqual([method, url, data.action], ['POST', 'saved-messages/p', 'list']);
-        return { items: [{ text: 'اول' }, { text: 'دوم\nnext' }] };
+        return { items: [{ text: 'اول' }, { title: 'نمونه', text: 'دوم\nnext' }] };
       };
       tab.ta.value = 'draft';
       tab.ta.dispatchEvent = event => tab.ta.dispatch(event.type);
       await tab.savedMessages();
+      assert.ok(byClass(body, 'saved-text')[1].textContent.includes('نمونه'));
       byClass(body, 'saved-text')[1].click();
       assert.strictEqual(tab.ta.value, 'draft\nدوم\nnext');
       assert.strictEqual(tab.ta.selectionStart, tab.ta.value.length);

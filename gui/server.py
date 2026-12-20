@@ -689,10 +689,17 @@ class Store:
                 text = request.get("text")
                 if not isinstance(text, str) or not text.strip() or len(text) > 20000:
                     raise ApiError(400, "Enter a message up to 20,000 characters")
+                item = {"id": secrets.token_hex(12)} if action == "add" else items[index].copy()
+                item["text"] = text
+                if "title" in request:
+                    title = request["title"]
+                    if not isinstance(title, str) or len(title) > 120 or "\n" in title or "\r" in title:
+                        raise ApiError(400, "Use a single-line title up to 120 characters")
+                    item["title"] = title.strip()
                 if action == "add":
-                    items.insert(0, {"id": secrets.token_hex(12), "text": text})
+                    items.insert(0, item)
                 else:
-                    items[index] = dict(items[index], text=text)
+                    items[index] = item
             self.data["projects"].setdefault(project, {})["savedMessages"] = items
             self.save()
             return items

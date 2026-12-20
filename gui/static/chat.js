@@ -2993,14 +2993,17 @@
       ta.dispatchEvent(new Event('input', { bubbles: true }));
     }
     function edit(item) {
+      var title = h('input', { class: 'inp saved-title', dir: 'auto', maxlength: 120,
+        placeholder: 'Title (optional)', 'aria-label': 'Message title' });
+      title.value = (item && item.title) || '';
       var ta = h('textarea', { class: 'inp starter-ta', rows: 9, dir: 'auto', maxlength: 20000, placeholder: 'Message text' });
       ta.value = item ? item.text : tab.ta.value;
       var save = button('Save', function () {
         if (!ta.value.trim()) { ta.focus(); return; }
-        update({ action: item ? 'edit' : 'add', id: item && item.id, text: ta.value }, save);
+        update({ action: item ? 'edit' : 'add', id: item && item.id, title: title.value.trim(), text: ta.value }, save);
       }, 'primary');
-      body.replaceChildren(ta, h('div', { class: 'saved-row' }, button('Cancel', list), save));
-      ta.focus();
+      body.replaceChildren(title, ta, h('div', { class: 'saved-row' }, button('Cancel', list), save));
+      title.focus();
     }
     function list() {
       body.replaceChildren(button('New message', function () { edit(); }, 'primary'));
@@ -3012,7 +3015,9 @@
         });
         body.append(h('div', { class: 'saved-row' },
           h('button', { class: 'saved-text', dir: 'auto', title: 'Insert into chat',
-            onclick: function () { insert(item.text); } }, item.text),
+            onclick: function () { insert(item.text); } },
+            item.title ? h('strong', { dir: 'auto' }, item.title) : null,
+            h('span', { dir: 'auto' }, item.text)),
           button('Edit', function () { edit(item); }), remove));
       });
     }

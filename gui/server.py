@@ -59,7 +59,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.99.33"
+VERSION = "1.99.34"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -4127,9 +4127,18 @@ STDIN_PRELUDE = ("import sys as _s, io as _io; _n = int(_s.stdin.buffer.readline
 
 
 def remote_python(conf: ServerConf, code: str, args: list, multiplex=True, timeout=30, stdin: bytes = None):
+    # Closing SSH on a client timeout can leave a blocked helper running indefinitely.
+    probe = code in (DOCKER_PY, PC_SETUP_PY, PC_ADMIN_PY, SERVER_CHECK_PY)
     if stdin is not None:
         code, stdin = STDIN_PRELUDE + code, b"%d\n" % len(stdin) + stdin
     cmd = "python3 -c " + shlex.quote(code) + " " + " ".join(shlex.quote(a) for a in args)
+    if probe and timeout:
+        # Cover stdin too. GNU timeout escalates if a stalled FUSE lookup ignores TERM.
+        seconds = float(timeout)
+        cmd = (f'set -- {cmd}; if command -v timeout >/dev/null 2>&1; '
+               f'then exec timeout -k 2 {seconds:g} "$@"; '
+               f'else script=$3; shift 3; exec python3 -c "import signal; signal.setitimer(signal.ITIMER_REAL, {seconds})'
+               '\n$script" "$@"; fi')
     try:
         with tempfile.TemporaryFile() as errf:
             r = subprocess.run(ssh_base(conf, multiplex=multiplex) + ["-T", "-o", "BatchMode=yes", conf.target, cmd],
@@ -8351,10 +8360,14 @@ class Activity:
 # project's server folder (argv: name=path …); the longest matching folder wins.
 DOCKER_PY = r'''
 import sys, os, json, subprocess
+def project_path(path):
+    # Compose labels and configured roots can both point at a disconnected PC.
+    return os.path.normpath(path) if ".simab-mnt" in path.split("/") else os.path.realpath(path)
+
 roots = []
 for a in sys.argv[1:]:
     name, _, path = a.partition("=")
-    p = os.path.realpath(os.path.expanduser(path))
+    p = project_path(os.path.expanduser(path))
     roots.append((name, p.rstrip("/") or "/"))
 roots.sort(key=lambda r: -len(r[1]))
 def run(args):
@@ -8378,7 +8391,7 @@ for c in data:
     cfg = c.get("Config") or {}
     lab = cfg.get("Labels") or {}
     wd = lab.get("com.docker.compose.project.working_dir") or ""
-    rwd = os.path.realpath(wd) if wd else ""
+    rwd = project_path(wd) if wd else ""
     proj = ""
     for name, root in roots:
         if rwd and (rwd == root or rwd.startswith(root + "/")):

@@ -85,6 +85,39 @@ elif a[:1] == ["inspect"]:
 class DockerScript(unittest.TestCase):
     """DOCKER_PY is what runs on the server: feed it a fake docker."""
 
+    def test_mount_paths_are_matched_without_io(self):
+        scope = {}
+        exec(sw.DOCKER_PY.split("roots = []")[0], scope)
+        with mock.patch.object(os.path, "realpath", side_effect=AssertionError):
+            self.assertEqual(scope["project_path"]("/home/u/.simab-mnt/app/."), "/home/u/.simab-mnt/app")
+
+    def test_remote_probe_has_independent_deadline(self):
+        with mock.patch.object(sw, "ssh_base", return_value=["ssh"]), \
+                mock.patch.object(sw.subprocess, "run", return_value=mock.Mock(returncode=0, stdout=b"{}")) as run:
+            for code in (sw.DOCKER_PY, sw.PC_ADMIN_PY, sw.PC_SETUP_PY, sw.SERVER_CHECK_PY):
+                sw.remote_python(mock.Mock(target="test"), code, [], timeout=1, stdin=b"{}")
+                self.assertIn("exec timeout", run.call_args.args[0][-1])
+            sw.remote_python(mock.Mock(target="test"), sw.DOCKER_PY, [], timeout=1)
+            cmd = run.call_args.args[0][-1]
+        with tempfile.TemporaryDirectory() as d:
+            docker = Path(d, "docker")
+            docker.write_text("#!/bin/sh\nexec sleep 30\n")
+            docker.chmod(0o755)
+            result = subprocess.run(["sh", "-c", cmd], timeout=5, env=dict(os.environ, PATH=d + ":" + os.environ["PATH"]))
+            self.assertEqual(result.returncode, 124)
+
+    def test_probe_without_timeout_binary(self):
+        import signal
+        with mock.patch.object(sw, "DOCKER_PY", "import time; time.sleep(30)"), \
+                mock.patch.object(sw, "ssh_base", return_value=["ssh"]), \
+                mock.patch.object(sw.subprocess, "run", return_value=mock.Mock(returncode=0, stdout=b"{}")) as run:
+            sw.remote_python(mock.Mock(target="test"), sw.DOCKER_PY, [], timeout=1)
+            cmd = run.call_args.args[0][-1]
+        with tempfile.TemporaryDirectory() as d:
+            os.symlink(sys.executable, Path(d, "python3"))
+            result = subprocess.run(["/bin/sh", "-c", cmd], timeout=5, env=dict(os.environ, PATH=d))
+            self.assertEqual(result.returncode, -signal.SIGALRM)
+
     def test_lists_only_containers_of_the_projects(self):
         with tempfile.TemporaryDirectory() as d:
             root = os.path.realpath(d)

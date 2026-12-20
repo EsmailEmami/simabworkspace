@@ -59,7 +59,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.99.35"
+VERSION = "1.99.36"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -20183,6 +20183,11 @@ class Handler(BaseHTTPRequestHandler):
                                      ["personal-codex"], multiplex=bool(app.store.settings.get("sshMultiplex")))
             if app.web:
                 raise ApiError(400, "Connect to the server first.")
+            import admin_usage
+            return admin_usage.personal_codex()
+        if route == ("GET", "codex-local-usage"):
+            if app.web:
+                raise ApiError(400, "Local Codex usage is available in the installed app.")
             import admin_usage
             return admin_usage.personal_codex()
         if route == ("GET", "admin-usage"):

@@ -6695,7 +6695,15 @@
             md.close();
             adminUsageDialog(Object.assign({}, r, { installed: true, personal: true }), true);
           }).catch(fail).finally(function () { button.disabled = false; });
-        } }, 'My token usage…'));
+        } }, 'Server token usage…'));
+        if (!S.web) details.append(h('button', { class: 'btn', onclick: function () {
+          var button = this;
+          button.disabled = true;
+          api('GET', 'codex-local-usage').then(function (r) {
+            md.close();
+            adminUsageDialog(Object.assign({}, r, { installed: true, personal: true, local: true }), true);
+          }).catch(fail).finally(function () { button.disabled = false; });
+        } }, 'This computer token usage…'));
         api('GET', 'admin-usage').then(function (r) {
         if (!r || !r.admin) return;
         details.append(h('button', { class: 'btn', onclick: function () {

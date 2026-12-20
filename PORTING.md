@@ -2770,3 +2770,7 @@ Share in-flight read probes by SSH configuration and payload in remote_python. I
 ## 305. Keep older Codex usage in personal reports
 
 `gui/admin_usage.py` `scan_user` no longer drops Codex session files based on mtime; Codex sessions are append-only and their directory dates can contain the usage history needed by the daily and per-project report. Claude transcript scanning retains its 60-day cutoff. Covered an old Codex session with `tests/test_admin_usage.py`.
+
+## 306. Separate local and server Codex usage
+
+`GET /api/codex-usage` continues to read the server account over SSH. Add `GET /api/codex-local-usage` for the installed app's own `~/.codex/sessions`; reject it on web because the web process is not the user's computer. In `gui/static/app.js`, show separate Server token usage… and This computer token usage… buttons. Both open the existing daily/project report.

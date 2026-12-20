@@ -851,6 +851,15 @@ class HttpServer(TmpHome):
         self.assertIn("simabworkspace", d["error"])
         self.assertEqual(self.req("POST", "/api/settings", [1, 2])[0], 400)
 
+    def test_codex_local_usage_is_separate_and_unavailable_on_web(self):
+        expected = {"personal": True, "users": []}
+        with mock.patch("admin_usage.personal_codex", return_value=expected):
+            self.assertEqual(self.req("GET", "/api/codex-local-usage"), (200, expected))
+            self.app.web = True
+            status, result = self.req("GET", "/api/codex-local-usage")
+            self.assertEqual(status, 400)
+            self.assertIn("installed app", result["error"])
+
     def ws_connect(self, sid, origin=None):
         s = socket.create_connection(("127.0.0.1", self.port), timeout=5)
         key = base64.b64encode(os.urandom(16)).decode()
@@ -2769,7 +2778,7 @@ class BashScript(unittest.TestCase):
         self.assertEqual(subprocess.run(["bash", "-n", str(script)]).returncode, 0)
         text = script.read_text()
         self.assertIn("gui)", text)
-        self.assertIn('VERSION="1.99.35"', text)
+        self.assertIn('VERSION="1.99.36"', text)
 
 
 if __name__ == "__main__":

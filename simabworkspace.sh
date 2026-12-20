@@ -83,6 +83,7 @@
 #    1.99.34 2026-12-20  Optional titles for saved chat messages
 #    1.99.34 2026-12-20  Limit and clean up remote probes, avoid SSHFS lookups and show memory by user
 #    1.99.35 2026-12-20  Include older Codex sessions in personal daily and project usage reports
+#    1.99.36 2026-12-20  Show separate local and server Codex usage reports
 #    1.99.33 2026-12-19  Enable and verify bubblewrap from Codex server warnings
 #    1.99.32 2026-12-19  Allow Codex to request sandbox approval in server Auto mode
 #    1.99.30 2026-12-17  Show Codex commands, file paths and edit diffs in live and restored web chats
@@ -519,7 +520,7 @@
 
 set -u -o pipefail
 
-VERSION="1.99.35"
+VERSION="1.99.36"
 APP="simabworkspace"
 LABEL="simabworkspace=managed"
 

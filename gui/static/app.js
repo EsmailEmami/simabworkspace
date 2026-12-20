@@ -6522,12 +6522,18 @@
     return h('span', { class: 'um' + (p >= 90 ? ' err' : p >= 75 ? ' warn' : ''), title: title },
       h('span', { class: 'ul' }, label), h('span', { class: 'ub' }, h('i', { style: 'width:' + p + '%' })), h('span', { class: 'up' }, p + '%'));
   }
+  var memoryWarned = false;
   function renderStats() {
     var el = $('#server-stats'), d = S.stats;
     if (!el) return;
     if (!d || d.error || !d.memTotal) { el.classList.add('hidden'); return; }
     el.classList.remove('hidden');
     var mem = 100 * d.memUsed / d.memTotal, disk = d.diskTotal ? 100 * d.diskUsed / d.diskTotal : 0;
+    if (mem < 85) memoryWarned = false;
+    if (mem >= 90 && !memoryWarned && !document.hidden) {
+      memoryWarned = true;
+      toast('Server memory ' + Math.round(mem) + '% · Open server stats for details', 'err');
+    }
     el.title = 'Server now — CPU ' + d.cpu + '% of ' + d.cores + ' cores (load ' + d.load.join(' ') + ')\n' +
       'Memory ' + gb(d.memUsed) + ' of ' + gb(d.memTotal) + '\nDisk ' + gb(d.diskUsed) + ' of ' + gb(d.diskTotal) + ' (' + gb(d.diskFree) + ' free)\nclick for details';
     el.replaceChildren(statMeter('cpu', d.cpu), statMeter('ram', mem), statMeter('disk', disk));
@@ -6602,7 +6608,10 @@
         h('div', { class: 'uhead' }, h('b', null, label), h('span', { class: 'muted' }, text)),
         h('div', { class: 'ub' }, h('i', { style: 'width:' + p + '%' })));
     }
+    var reading = false;
     function load() {
+      if (document.hidden || reading) return;
+      reading = true;
       api('GET', 'server-stats?top=1').then(function (d) {
         if (d.error) { body.replaceChildren(h('div', { class: 'muted' }, d.error)); return; }
         S.stats = d; renderStats();
@@ -6610,10 +6619,16 @@
           big('CPU', d.cpu, d.cpu + '% of ' + d.cores + ' cores · load ' + d.load.join(' ')),
           big('Memory', 100 * d.memUsed / d.memTotal, gb(d.memUsed) + ' of ' + gb(d.memTotal) + (d.swapUsed > 1e8 ? ' · swap ' + gb(d.swapUsed) : '')),
           big('Disk', d.diskTotal ? 100 * d.diskUsed / d.diskTotal : 0, gb(d.diskUsed) + ' of ' + gb(d.diskTotal) + ' · ' + gb(d.diskFree) + ' free · ' + d.diskPath),
+          (d.users || []).length ? h('div', null, h('div', { class: 'sec' }, 'Memory by user'),
+            d.users.map(function (row) {
+              var share = 100 * row.bytes / d.memTotal;
+              return big(row.user, share, gb(row.bytes) + ' · ' + Math.round(share) + '%' + (share >= 25 ? ' · High' : ''));
+            })) : h('div', { class: 'muted' }, 'User memory unavailable'),
           h('div', { class: 'sec' }, 'Most CPU'), procTable(d.topCpu || [], 'cpu'),
           h('div', { class: 'sec' }, 'Most memory'), procTable(d.topMem || [], 'mem'),
           h('div', { class: 'muted', style: 'font-size:11px;margin-top:6px' }, '* cpu of a process: its average since it started (100% = one core).'));
-      }).catch(function (e) { body.replaceChildren(h('div', { class: 'muted' }, e.message)); });
+      }).catch(function (e) { body.replaceChildren(h('div', { class: 'muted' }, e.message)); })
+        .finally(function () { reading = false; });
     }
     openModal({ title: 'Server — ' + (S.server && S.server.host || ''), body: body, onclose: function () { clearInterval(timer); } });
     load();
@@ -7847,21 +7862,24 @@
       startWindows(st);
       // first run on a new machine: everything is set up in Settings
       if (!st.server.configured && !S.web) { toast('Welcome — set up this machine and your server here', 'ok', { timeout: 8000 }); settingsDialog(); }
-      setInterval(refreshProjects, 5000);
+      function visibleInterval(fn, ms) {
+        setInterval(function () { if (!document.hidden) fn(); }, ms);
+      }
+      visibleInterval(refreshProjects, 5000);
       if (!S.web) {
         setTimeout(function () { checkUpdate(false); }, 3000);
         setInterval(function () { checkUpdate(false); }, 6 * 3600 * 1000);
       }
       refreshGit();
-      setInterval(function () { refreshGit(); }, 10000);
+      visibleInterval(function () { refreshGit(); }, 10000);
       refreshRunning();
       setInterval(function () { refreshRunning(); }, 8000);
-      setInterval(function () { refreshStatus(false); }, 20000);
+      visibleInterval(function () { refreshStatus(false); }, 20000);
       refreshDocker();
-      setInterval(refreshDocker, 15000);
-      if (!S.web) { refreshTunnels(); setInterval(refreshTunnels, 5000); }
+      visibleInterval(refreshDocker, 15000);
+      if (!S.web) { refreshTunnels(); visibleInterval(refreshTunnels, 5000); }
       refreshUsage();
-      setInterval(refreshUsage, 30000);
+      visibleInterval(refreshUsage, 30000);
       refreshStats();
       setInterval(refreshStats, 5000);
       window.addEventListener('sw-usage', debounce(refreshUsage, 500));

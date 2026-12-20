@@ -4126,9 +4126,42 @@ STDIN_PRELUDE = ("import sys as _s, io as _io; _n = int(_s.stdin.buffer.readline
                  "_s.stdin = _io.TextIOWrapper(_io.BytesIO(_s.stdin.buffer.read(_n)), encoding='utf-8')\n")
 
 
+_probe_lock = threading.Lock()
+_pending_probes = {}
+
+
 def remote_python(conf: ServerConf, code: str, args: list, multiplex=True, timeout=30, stdin: bytes = None):
+    # Only share read-only calls across windows with the same SSH identity.
+    if code not in (DOCKER_PY, SERVER_STATS_PY, SERVER_CHECK_PY) and not (
+            code == PC_ADMIN_PY and args[:1] in (["list"], ["check"])):
+        return _remote_python(conf, code, args, multiplex, timeout, stdin)
+    from concurrent.futures import Future
+    from copy import deepcopy
+    key = (conf.target, conf.port, conf.key, code, tuple(args), multiplex, timeout, stdin)
+    with _probe_lock:
+        future = _pending_probes.get(key)
+        if future is None:
+            _pending_probes[key] = future = Future()
+            leader = True
+        else:
+            leader = False
+    if not leader:
+        return deepcopy(future.result())
+    try:
+        result = _remote_python(conf, code, args, multiplex, timeout, stdin)
+        future.set_result(deepcopy(result))
+        return result
+    except BaseException as exc:
+        future.set_exception(exc)
+        raise
+    finally:
+        with _probe_lock:
+            del _pending_probes[key]
+
+
+def _remote_python(conf, code, args, multiplex, timeout, stdin):
     # Closing SSH on a client timeout can leave a blocked helper running indefinitely.
-    probe = code in (DOCKER_PY, PC_SETUP_PY, PC_ADMIN_PY, SERVER_CHECK_PY)
+    probe = code in (DOCKER_PY, PC_SETUP_PY, PC_ADMIN_PY, SERVER_CHECK_PY, SERVER_STATS_PY, CLEAN_PROBES_PY)
     if stdin is not None:
         code, stdin = STDIN_PRELUDE + code, b"%d\n" % len(stdin) + stdin
     cmd = "python3 -c " + shlex.quote(code) + " " + " ".join(shlex.quote(a) for a in args)
@@ -4184,6 +4217,63 @@ FILE_LIMIT = 30000
 
 # The server's load right now: CPU (two samples 0.3 s apart), memory, the disk of the home
 # folder. "top": also the processes using the most CPU / memory. Linux (/proc) only.
+CLEAN_PROBES_PY = r'''
+import json, os, signal, time
+
+def stale(argv, fields, now, hz):
+    # /proc/PID/stat after the command name: state, ppid, ... starttime.
+    if fields[1] != "1" or fields[0] not in ("S", "D") or now - int(fields[19]) / hz < 600:
+        return False
+    if len(argv) < 3 or argv[:2] != ["python3", "-c"]:
+        return False
+    code = argv[2]
+    if code.startswith("\nimport sys, os, json, subprocess\n") and "roots = []\nfor a in sys.argv[1:]" in code:
+        return 'run(["docker", "ps", "-aq", "--no-trunc"])' in code and 'com.docker.compose.project.working_dir' in code
+    if '~/.cache/simabworkspace/pc' not in code:
+        return False
+    if code.startswith("import sys as _s, io as _io; _n = int(_s.stdin.buffer.readline()"):
+        code = code.partition("\n")[2]
+    if code.startswith("\nimport os, sys, json, socket\nD = ") and "def builds_of(" in code:
+        return argv[3:4] in (["list"], ["check"])
+    return (len(argv) == 3 and code.startswith("\nimport os, sys, json\ncfg = json.loads(sys.stdin.read()")
+            and "onpc" in code and 'cfg.get("paths")' in code and "real[k]" in code)
+
+def clean():
+    if not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal") or not os.getuid():
+        return 0
+    with open("/proc/uptime") as f:
+        now = float(f.read().split()[0])
+    hz = os.sysconf("SC_CLK_TCK")
+    count = 0
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        path = "/proc/" + name
+        try:
+            if os.stat(path).st_uid != os.getuid():
+                continue
+            fd = os.pidfd_open(int(name))
+            try:
+                with open(path + "/stat") as f:
+                    stat = f.read()
+                if not stat.startswith(name + " (python3) "):
+                    continue
+                with open(path + "/cmdline", "rb") as f:
+                    argv = f.read(131072).decode(errors="replace").rstrip("\0").split("\0")
+                if stale(argv, stat.rsplit(")", 1)[1].split(), now, hz):
+                    signal.pidfd_send_signal(fd, signal.SIGTERM)
+                    count += 1
+            finally:
+                os.close(fd)
+        except (OSError, ValueError, IndexError):
+            continue
+    return count
+
+if __name__ == "__main__":
+    print(json.dumps({"signalled": clean()}))
+'''
+
+
 SERVER_STATS_PY = r'''
 import os, sys, json, time, subprocess
 def cpu():
@@ -4210,6 +4300,21 @@ out = {"cpu": round(100.0 * (1 - (i2 - i1) / float(t2 - t1)), 1) if t2 > t1 else
        "swapTotal": mem.get("SwapTotal", 0), "swapUsed": mem.get("SwapTotal", 0) - mem.get("SwapFree", 0),
        "diskTotal": total, "diskUsed": used, "diskFree": avail, "diskPath": home}
 if len(sys.argv) > 1 and sys.argv[1] == "top":
+    # One cgroup per login account. RSS sums double-count shared pages.
+    import glob, pwd
+    users = []
+    for folder in glob.glob("/sys/fs/cgroup/user.slice/user-*.slice"):
+        try:
+            uid = int(os.path.basename(folder)[5:-6])
+            with open(folder + "/memory.current") as f:
+                size = int(f.read())
+            with open(folder + "/memory.stat") as f:
+                stats = dict(line.split() for line in f)
+            size = max(0, size - int(stats.get("inactive_file", 0)))
+            users.append({"user": pwd.getpwuid(uid).pw_name, "bytes": size})
+        except (KeyError, OSError, ValueError):
+            continue
+    out["users"] = sorted(users, key=lambda row: -row["bytes"])
     def top(key):
         try:
             pr = subprocess.Popen(["ps", "-eo", "pid,user,pcpu,pmem,rss,comm", "--sort=-" + key, "--no-headers"],
@@ -16844,7 +16949,17 @@ class App:
 
     def docker_watch_loop(self, interval=30):
         pause = 0
+        next_cleanup = 0
         while not getattr(self, "_stopping", False):
+            if (self.conf.configured and self._status.get("ssh") == "ok"
+                    and time.monotonic() >= next_cleanup):
+                next_cleanup = time.monotonic() + 900
+                try:
+                    result = remote_python(self.conf, CLEAN_PROBES_PY, [], timeout=20)
+                    if result and result.get("signalled"):
+                        log_line(f"stale probes sent TERM: {result['signalled']}")
+                except ApiError as exc:
+                    log_line(f"probe cleanup: {exc.message}")
             if pause <= 0 and self.store.settings.get("dockerWatch", True) and self.conf.configured \
                     and self._status.get("ssh") != "err":
                 try:

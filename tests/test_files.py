@@ -174,6 +174,45 @@ class ServerPathCompletion(base.TmpHome):
                 app.server_ls("~/x", project="no-such-project")
 
 
+class ProbeSafety(unittest.TestCase):
+    def test_only_old_orphan_helpers(self):
+        ns = {"__name__": "test"}
+        exec(sw.CLEAN_PROBES_PY, ns)
+        def stale(code, args=(), parent="1", age=601):
+            return ns["stale"](["python3", "-c", code, *args], ["S", parent] + ["0"] * 18, age, 100)
+        self.assertTrue(stale(sw.DOCKER_PY))
+        self.assertTrue(stale(sw.STDIN_PRELUDE + sw.PC_ADMIN_PY, ["list"]))
+        self.assertTrue(stale(sw.PC_SETUP_PY))
+        self.assertFalse(stale(sw.DOCKER_PY, parent="42"))
+        self.assertFalse(stale(sw.DOCKER_PY, age=599))
+        self.assertFalse(stale(sw.PC_ADMIN_PY, ["builds"]))
+        self.assertFalse(stale(sw.CHAT_RELAY_PY))
+        self.assertFalse(stale(sw.PC_MOUNT_PY))
+
+    def test_join_inflight_reads_only(self):
+        from concurrent.futures import Future, ThreadPoolExecutor
+        started, joined = threading.Event(), threading.Event()
+        class Observed(Future):
+            def result(self, *args, **kwargs):
+                joined.set()
+                return super().result(*args, **kwargs)
+        def read(*args):
+            started.set()
+            self.assertTrue(joined.wait(3))
+            return {"items": []}
+        conf = sw.ServerConf("a", "host")
+        with mock.patch.object(sw, "_remote_python", side_effect=read) as remote, \
+                mock.patch("concurrent.futures.Future", Observed), ThreadPoolExecutor(2) as pool:
+            first = pool.submit(sw.remote_python, conf, sw.DOCKER_PY, [])
+            self.assertTrue(started.wait(3))
+            second = sw.remote_python(conf, sw.DOCKER_PY, [])
+            second["items"].append(1)
+            self.assertEqual(first.result(), {"items": []})
+            self.assertEqual(remote.call_count, 1)
+            sw.remote_python(conf, sw.DOCKER_PY, [])
+            self.assertEqual(remote.call_count, 2)
+
+
 class ServerStats(base.TmpHome):
     @unittest.skipUnless(os.path.exists("/proc/stat"), "Linux only")
     def test_real_numbers_and_a_short_cache(self):
@@ -184,6 +223,8 @@ class ServerStats(base.TmpHome):
         self.assertTrue(0 < d["diskUsed"] <= d["diskTotal"])
         self.assertGreaterEqual(d["cores"], 1)
         self.assertTrue(d["topCpu"] and d["topMem"])
+        sizes = [row["bytes"] for row in d["users"]]
+        self.assertEqual(sizes, sorted(sizes, reverse=True))
         self.assertNotIn("ps", [x["name"] for x in d["topCpu"] if x["pid"] == 0])
         app = sw.App(self.store, sw.ServerConf("esi", "h"))
         calls = []

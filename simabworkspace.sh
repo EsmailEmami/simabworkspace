@@ -80,7 +80,7 @@
 #    1.94.0  2026-12-12  Shared Claude login in the installed app too: an admin saves the token, one sudo line puts it on the server for every user
 #    1.96.0  2026-12-12  Translate connections: chats in English, Claude's questions in Persian, select → Translate, voice via the provider
 #    1.99.31 2026-12-19  Show Codex token and cost estimates, session counts and per-user reports
-#    1.99.34 2026-12-20  Bound remote probes and avoid SSHFS lookups during Docker polling
+#    1.99.34 2026-12-20  Limit and clean up remote probes, avoid SSHFS lookups and show memory by user
 #    1.99.33 2026-12-19  Enable and verify bubblewrap from Codex server warnings
 #    1.99.32 2026-12-19  Allow Codex to request sandbox approval in server Auto mode
 #    1.99.30 2026-12-17  Show Codex commands, file paths and edit diffs in live and restored web chats

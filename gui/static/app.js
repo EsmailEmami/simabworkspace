@@ -972,6 +972,29 @@
     return el;
   }
   function fail(e) { if (e && e.offline) return; toast(e && e.message ? e.message : String(e), 'err'); }
+  var approvalDock = null;
+  function dockApproval(tab, card) {
+    if (!card || !tab) return;
+    if (!approvalDock) {
+      approvalDock = h('div', { id: 'approval-dock', role: 'region', 'aria-label': 'Chat approval' });
+      document.body.append(approvalDock);
+    }
+    var slot = h('div', { class: 'approval-dock-item' }, h('div', { class: 'approval-dock-head' }, h('b', null, tab.info.title || 'Chat'), h('button', { class: 'icon-btn', title: 'Open chat', onclick: function () { activate(tab); } }, '↗')));
+    var anchor = h('span', { class: 'approval-dock-anchor hidden' });
+    card.parentNode && card.parentNode.insertBefore(anchor, card);
+    slot.append(card);
+    approvalDock.append(slot);
+    card._approvalDockSlot = slot; card._approvalDockAnchor = anchor;
+  }
+  function undockApproval(card) {
+    var slot = card && card._approvalDockSlot;
+    if (!slot) return;
+    var anchor = card._approvalDockAnchor;
+    if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(card, anchor);
+    if (anchor) anchor.remove();
+    slot.remove(); card._approvalDockSlot = null; card._approvalDockAnchor = null;
+    if (approvalDock && !approvalDock.children.length) { approvalDock.remove(); approvalDock = null; }
+  }
 
   // ------------------------------------------------------------------ menus
   var menuEl = null;
@@ -7707,7 +7730,7 @@
     togglePin: function (tab) { setTabStyle(tab, { pin: !tabPrefs(tab).pin }); },
     closeTab: closeTab, renderProjects: renderProjects, refreshProjects: refreshProjects, activate: activate, nestTab: nestTab, setupDrag: setupDrag, isGlobalShortcut: isGlobalShortcut,
     confirmDlg: confirmDlg, promptDlg: promptDlg, openModal: openModal, openSession: openSession, showMenu: showMenu, renameTab: renameTab, renderTitle: renderTitle,
-    notify: notify, sound: sound, pickClaudeSession: pickClaudeSession, layoutItemsFor: layoutItems, tabEl: tabEl, viewImage: viewImage,
+    notify: notify, sound: sound, dockApproval: dockApproval, undockApproval: undockApproval, pickClaudeSession: pickClaudeSession, layoutItemsFor: layoutItems, tabEl: tabEl, viewImage: viewImage,
     claudeInTerminal: claudeInTerminal, fullLocal: fullLocal, projectColor: projectColor, openTasks: openTasks, serverTerminal: serverTerminal, serverFiles: serverFiles,
     pushedNotice: pushedNotice, pendingWork: pendingWork, quitApp: quitApp, gitCode: gitCode, diffEl: diffEl, parseConflicts: parseConflicts, mergeText: mergeText, gitDialog: gitDialog, branchPicker: branchPicker, serverFolderDialog: serverFolderDialog, starterDialog: starterDialog,
     claudeSessionsDialog: claudeSessionsDialog, claudeStop: claudeStop, claudeTakeOver: claudeTakeOver, runningConv: runningConv, refreshRunning: refreshRunning,

@@ -2777,3 +2777,6 @@ Share in-flight read probes by SSH configuration and payload in remote_python. I
 ## 307. Trust the active server Codex project from its warning · v1.99.37
 `gui/static/chat.js` now offers Trust project when the live server Codex warning names the exact active project folder, including ordinary server projects such as `sanammarket`. `gui/server.py` passes the selected project's configured path to `gui/codex_trust.py`, which resolves that exact existing directory and writes only its `trust_level = "trusted"` entry, preserving other settings and backing up the prior config. The confirmation explains that trust enables project settings, hooks and execution policies. Restart the chat to load them. Tests: `tests/test_codex_trust.py`, `tests/js/chat_test.js`.
 
+## 308. Keep chat approvals visible outside the chat · v1.99.38
+In `gui/static/app.js`, add a fixed top approval dock that holds the live permission, question and plan card, preserving its original button handlers. In `gui/static/chat.js`, move each pending card into the dock and restore it to the conversation when answered. Style the drop-in panel in `gui/static/app.css`; this is client-only and needs no API changes. Test: `BashScript.test_syntax_and_gui_command`.
+

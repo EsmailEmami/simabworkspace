@@ -2180,6 +2180,7 @@
       actions, reason);
     this.perms[rid] = card;
     this.add(card);
+    SW.dockApproval(this, card);
     this.pendingPerm = rid;
     this.stick = true;
     this.scrollEnd();
@@ -2234,6 +2235,7 @@
         b('Deny', 'deny', 'danger'), modeSel ? h('span', { class: 'pc-mode-l' }, 'mode', modeSel) : null, left));
     this.perms[key] = card;
     this.add(card);
+    SW.dockApproval(this, card);
     this.alertUser('Claude wants to run a command on this computer', 'permission');
     if (this.inView() && SW.sound) SW.sound('permission', this);     // in view too: the user asked to hear it
     return { left: left, close: function (text) { self.closePerm(key, text); } };
@@ -2469,6 +2471,7 @@
     paint();
     if (window.SWTranslate) window.SWTranslate.localize(card);   // shown in Persian, answered with the original
     this.add(card);
+    SW.dockApproval(this, card);
     focusStep();
   };
 
@@ -2496,11 +2499,13 @@
     });
     this.perms[rid] = card;
     this.add(card);
+    SW.dockApproval(this, card);
   };
 
   P.closePerm = function (rid, text) {
     var card = this.perms[rid];
     if (!card) return;
+    SW.undockApproval(card);
     card.classList.add('done');
     var a = card.querySelector('.perm-actions');
     if (a) a.replaceChildren(h('span', { class: 'perm-done', dir: 'auto' }, text));

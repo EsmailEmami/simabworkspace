@@ -250,6 +250,11 @@ html.tear-in body { animation: tear-in .28s ease-out; }
 .hit { color: var(--accent); font-weight: 600; }
 .palette .res .grp { margin-left: auto; font: 11px var(--mono); color: var(--faint); }
 #toasts { position: fixed; bottom: 14px; right: 14px; z-index: 70; display: flex; flex-direction: column; gap: 6px; }
+#approval-dock { position: fixed; z-index: 95; top: max(10px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); width: min(680px, calc(100vw - 20px)); max-height: min(72vh, 620px); overflow: auto; display: flex; flex-direction: column; gap: 8px; animation: approval-drop .22s ease-out; }
+.approval-dock-item { padding: 8px; border: 1px solid var(--warn); border-radius: 10px; background: var(--bg2); box-shadow: 0 12px 36px #000b; }
+.approval-dock-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 6px; color: var(--muted); font-size: 11px; }
+.approval-dock-item .perm-card { max-height: calc(72vh - 45px); overflow: auto; }
+@keyframes approval-drop { from { opacity: 0; transform: translate(-50%, -12px); } to { opacity: 1; transform: translate(-50%, 0); } }
 .toast { max-width: 380px; padding: 8px 12px; border-radius: 7px; background: var(--bg3); border: 1px solid var(--line2); border-left: 2px solid var(--accent); font-size: 12.5px; box-shadow: 0 8px 24px #0009; cursor: pointer; }
 .toast.err { border-left-color: var(--err); }
 .toast.ok { border-left-color: var(--ok); }

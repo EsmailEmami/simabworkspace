@@ -297,7 +297,11 @@
   function toolSummary(tab, name, input) {
     input = input || {};
     switch (name) {
-      case 'Run': case 'Bash': return h('code', { class: 'ic', dir: 'ltr' }, input.command || '');
+      case 'Run': case 'Bash': {
+        var preview = String(input.description || input.command || '').replace(/\s+/g, ' ').trim();
+        if (preview.length > 140) preview = preview.slice(0, 137) + '…';
+        return h('code', { class: 'ic', dir: 'ltr' }, preview || 'Command');
+      }
       case 'Read': case 'Write': case 'Edit': case 'MultiEdit': case 'NotebookEdit':
         return h('code', { class: 'ic path', dir: 'ltr' }, relPath(tab, input.file_path || input.notebook_path || ''));
       case 'Grep': return h('span', null, h('code', { class: 'ic', dir: 'ltr' }, input.pattern || ''), input.path ? [' in ', h('code', { class: 'ic', dir: 'ltr' }, relPath(tab, input.path))] : null);
@@ -2168,6 +2172,7 @@
         self.answer(rid, false, false, reason.value);
       } }, 'Deny  3'));
     reason.addEventListener('keydown', function (ev) { if (ev.key === 'Enter') { ev.preventDefault(); self.answer(rid, false, false, reason.value); } });
+    var detail = name === 'Permissions' ? noticeBody(JSON.stringify(req.input, null, 2)) : toolDetail(this, name, req.input);
     var card = h('div', { class: 'perm-card' },
       h('div', { class: 'perm-title' }, 'Allow ', h('b', null, TOOL_FA[name] || name), ' ', toolSummary(this, name, req.input)),
       req.input && req.input.network ? noticeBody('Network access\n' + JSON.stringify(req.input.network, null, 2)) : null,
@@ -2176,7 +2181,7 @@
       req.blocked_path ? noticeBody('Blocked path: ' + req.blocked_path) : null,
       req.message && req.message !== req.decision_reason ? noticeBody(String(req.message)) : null,
       req.decision_reason ? h('div', { class: 'perm-reason', dir: 'auto' }, String(req.decision_reason)) : null,
-      h('div', { class: 'perm-detail' }, name === 'Permissions' ? noticeBody(JSON.stringify(req.input, null, 2)) : toolDetail(this, name, req.input)),
+      h('details', { class: 'perm-review' }, h('summary', null, 'Review full request'), h('div', { class: 'perm-detail' }, detail)),
       actions, reason);
     this.perms[rid] = card;
     this.add(card);
@@ -3397,6 +3402,7 @@
   };
 
   P.dispose = function () {
+    SW.clearApprovalDock(this);
     hideTip();
     this.closed = true;
     clearInterval(this.timer);

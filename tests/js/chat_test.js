@@ -20,7 +20,7 @@ function makeSW() {
     S: { settings: {}, active: null }, faNum: String, token: 't', project: () => ({ remote: '/home/esi/p' }),
     closeTab() {}, activate() {}, setupDrag() {}, isGlobalShortcut: () => false,
     confirmDlg: () => Promise.resolve(true), openSession() {}, showMenu() {}, renameTab() {},
-    notify() {}, pickClaudeSession() {}, layoutItemsFor: () => [], viewImage(src) { global.viewed = src; },
+    notify() {}, dockApproval() {}, undockApproval() {}, clearApprovalDock() {}, pickClaudeSession() {}, layoutItemsFor: () => [], viewImage(src) { global.viewed = src; },
     tabEl(tab) { tab.ttlEl = h('span', { class: 'ttl' }, tab.info.title); tab.el = h('div', { class: 'tab' }, tab.ttlEl); }
   };
 }
@@ -47,6 +47,17 @@ function newTab() {
 const byClass = (el, c) => el.querySelectorAll('.' + c);
 
 const tests = {
+  'permission cards summarize long commands and keep full details folded'() {
+    const { tab, feed } = newTab();
+    const command = 'docker exec -i provider node -e ' + 'const database = require("better-sqlite3"); '.repeat(30);
+    feed({ t: 'e', e: { type: 'control_request', request_id: 'p1', request: { subtype: 'can_use_tool', tool_name: 'Bash',
+      input: { command: command } } } });
+    const card = tab.perms.p1;
+    assert.ok(card.querySelector('.perm-review'), 'full request is available in a disclosure');
+    assert.ok(card.querySelector('.perm-title').textContent.length < 160, 'the visible command summary stays short');
+    assert.strictEqual(card.querySelector('.perm-review').open, false, 'large command is folded initially');
+    tab.dispose();
+  },
   async 'saved messages append to the project draft without sending'() {
     const { tab } = newTab();
     const old = global.apiImpl, modal = global.SW.openModal;

@@ -2780,3 +2780,6 @@ Share in-flight read probes by SSH configuration and payload in remote_python. I
 ## 308. Keep chat approvals visible outside the chat · v1.99.38
 In `gui/static/app.js`, add a fixed top approval dock that holds the live permission, question and plan card, preserving its original button handlers. In `gui/static/chat.js`, move each pending card into the dock and restore it to the conversation when answered. Style the drop-in panel in `gui/static/app.css`; this is client-only and needs no API changes. Test: `BashScript.test_syntax_and_gui_command`.
 
+## 309. Make the approval dock readable and tied to its chat · v1.99.39
+In `gui/static/chat.js`, shorten the visible Bash/Run summary and fold the full request under “Review full request”. In `gui/static/app.js`, label the dock with the chat title and project and move pending cards into it only while another chat is active (return them to the chat when selected). Refine spacing, contrast and wrapping in `gui/static/app.css`. `tests/js/chat_test.js` covers the short command summary and folded details.
+

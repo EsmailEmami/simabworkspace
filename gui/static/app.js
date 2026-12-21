@@ -973,18 +973,40 @@
   }
   function fail(e) { if (e && e.offline) return; toast(e && e.message ? e.message : String(e), 'err'); }
   var approvalDock = null;
+  document.addEventListener('visibilitychange', syncApprovalDock);
+  function syncApprovalDock() {
+    if (!approvalDock) return;
+    var visible = 0;
+    Array.prototype.forEach.call(approvalDock.children, function (slot) {
+      var show = document.hidden || !slot._tab || S.active !== slot._tab;
+      slot.classList.toggle('hidden', !show);
+      var card = slot._card, anchor = card && card._approvalDockAnchor;
+      if (show && card && card.parentNode !== slot) slot.append(card);
+      else if (!show && card && anchor && anchor.parentNode && card.parentNode !== anchor.parentNode) anchor.parentNode.insertBefore(card, anchor);
+      if (show) visible++;
+    });
+    approvalDock.classList.toggle('hidden', !visible);
+  }
   function dockApproval(tab, card) {
     if (!card || !tab) return;
     if (!approvalDock) {
       approvalDock = h('div', { id: 'approval-dock', role: 'region', 'aria-label': 'Chat approval' });
       document.body.append(approvalDock);
     }
-    var slot = h('div', { class: 'approval-dock-item' }, h('div', { class: 'approval-dock-head' }, h('b', null, tab.info.title || 'Chat'), h('button', { class: 'icon-btn', title: 'Open chat', onclick: function () { activate(tab); } }, '↗')));
+    var projectName = tab.info.spec && tab.info.spec.project || '';
+    var chatName = tab.info.title || 'Chat';
+    var slot = h('div', { class: 'approval-dock-item' },
+      h('div', { class: 'approval-dock-head' },
+        h('div', { class: 'approval-dock-context' }, h('span', { class: 'approval-dock-kicker' }, 'Approval needed'),
+          h('b', { class: 'approval-dock-chat', dir: 'auto' }, chatName),
+          h('span', { class: 'approval-dock-project', dir: 'auto' }, projectName ? 'Project · ' + projectName : 'No project')),
+        h('button', { class: 'icon-btn', title: 'Open this chat', 'aria-label': 'Open this chat', onclick: function () { activate(tab); } }, '↗')));
     var anchor = h('span', { class: 'approval-dock-anchor hidden' });
     card.parentNode && card.parentNode.insertBefore(anchor, card);
-    slot.append(card);
+    slot._tab = tab; slot._card = card;
     approvalDock.append(slot);
     card._approvalDockSlot = slot; card._approvalDockAnchor = anchor;
+    syncApprovalDock();
   }
   function undockApproval(card) {
     var slot = card && card._approvalDockSlot;
@@ -994,6 +1016,13 @@
     if (anchor) anchor.remove();
     slot.remove(); card._approvalDockSlot = null; card._approvalDockAnchor = null;
     if (approvalDock && !approvalDock.children.length) { approvalDock.remove(); approvalDock = null; }
+    else syncApprovalDock();
+  }
+  function clearApprovalDock(tab) {
+    if (!approvalDock) return;
+    Array.prototype.slice.call(approvalDock.children).forEach(function (slot) {
+      if (slot._tab === tab) undockApproval(slot._card);
+    });
   }
 
   // ------------------------------------------------------------------ menus
@@ -2154,6 +2183,7 @@
       L.groups.forEach(function (x) { x.el.classList.toggle('focused', x === g && L.groups.length > 1); });
     }
     S.active = tab;
+    syncApprovalDock();
     $('#empty').classList.add('hidden');
     g.renderEmpty();
     tab.el.classList.remove('activity', 'bell', 'done', 'has-warning');
@@ -7730,7 +7760,7 @@
     togglePin: function (tab) { setTabStyle(tab, { pin: !tabPrefs(tab).pin }); },
     closeTab: closeTab, renderProjects: renderProjects, refreshProjects: refreshProjects, activate: activate, nestTab: nestTab, setupDrag: setupDrag, isGlobalShortcut: isGlobalShortcut,
     confirmDlg: confirmDlg, promptDlg: promptDlg, openModal: openModal, openSession: openSession, showMenu: showMenu, renameTab: renameTab, renderTitle: renderTitle,
-    notify: notify, sound: sound, dockApproval: dockApproval, undockApproval: undockApproval, pickClaudeSession: pickClaudeSession, layoutItemsFor: layoutItems, tabEl: tabEl, viewImage: viewImage,
+    notify: notify, sound: sound, dockApproval: dockApproval, undockApproval: undockApproval, clearApprovalDock: clearApprovalDock, pickClaudeSession: pickClaudeSession, layoutItemsFor: layoutItems, tabEl: tabEl, viewImage: viewImage,
     claudeInTerminal: claudeInTerminal, fullLocal: fullLocal, projectColor: projectColor, openTasks: openTasks, serverTerminal: serverTerminal, serverFiles: serverFiles,
     pushedNotice: pushedNotice, pendingWork: pendingWork, quitApp: quitApp, gitCode: gitCode, diffEl: diffEl, parseConflicts: parseConflicts, mergeText: mergeText, gitDialog: gitDialog, branchPicker: branchPicker, serverFolderDialog: serverFolderDialog, starterDialog: starterDialog,
     claudeSessionsDialog: claudeSessionsDialog, claudeStop: claudeStop, claudeTakeOver: claudeTakeOver, runningConv: runningConv, refreshRunning: refreshRunning,

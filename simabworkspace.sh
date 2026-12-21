@@ -85,6 +85,7 @@
 #    1.99.35 2026-12-20  Include older Codex sessions in personal daily and project usage reports
 #    1.99.37 2026-12-21  Trust the exact active server Codex project from its warning
 #    1.99.38 2026-12-21  Show pending chat approvals in a top dock
+#    1.99.39 2026-12-21  Make chat approval cards readable and show their chat and project
 #    1.99.36 2026-12-20  Show separate local and server Codex usage reports
 #    1.99.33 2026-12-19  Enable and verify bubblewrap from Codex server warnings
 #    1.99.32 2026-12-19  Allow Codex to request sandbox approval in server Auto mode
@@ -522,7 +523,7 @@
 
 set -u -o pipefail
 
-VERSION="1.99.38"
+VERSION="1.99.39"
 APP="simabworkspace"
 LABEL="simabworkspace=managed"
 

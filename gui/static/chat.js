@@ -1354,7 +1354,8 @@
     if (body && !historical && !this.replaying && this.agent === 'codex-server' &&
         title === 'System warning' && /until the project is trusted/i.test(text)) {
       var name = this.info.spec.project, project = name && SW.project(name);
-      if (project && project.remote === '~/.simab-mnt/' + name && text.includes('/.simab-mnt/' + name + '/.codex')) {
+      if (project && project.remote && (text.includes(project.remote + '/.codex') ||
+          (project.remote[0] === '~' && text.includes(project.remote.slice(1) + '/.codex')))) {
         var trust = h('button', { class: 'btn sm', onclick: function () {
           if (trust.disabled) return;
           trust.disabled = true;

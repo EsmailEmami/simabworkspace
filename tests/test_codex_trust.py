@@ -48,6 +48,14 @@ class ProjectTrust(unittest.TestCase):
         self.assertEqual(self.config.stat().st_mode & 0o777, 0o600)
         self.assertEqual([x.read_bytes() for x in self.config.parent.glob("config.backup-*")], [old])
 
+    def test_trust_exact_server_project_path(self):
+        import tomllib
+        project = self.home / "workspace" / "sanammarket"
+        project.mkdir(parents=True)
+        self.configure(self.home, "sanammarket", path=str(project))
+        self.assertEqual(tomllib.loads(self.config.read_text())["projects"],
+                         {str(project): {"trust_level": "trusted"}})
+
     def test_no_blanket_trust_or_unmounted_folder(self):
         for name in ["other", "../demo", "demo", "missing"]:
             with self.assertRaises(ValueError):
@@ -60,10 +68,11 @@ class ProjectTrust(unittest.TestCase):
         app._project_conf.return_value = server.ServerConf("user", "host")
         with patch.object(server, "remote_python") as run:
             app._project.return_value = {"remote": "/tmp/demo"}
-            for name in ("demo", "../demo", None):
+            for name in ("../demo", None):
                 with self.assertRaises(server.ApiError):
                     server.App.trust_codex_mount(app, name)
-            run.assert_not_called()
+            server.App.trust_codex_mount(app, "demo")
+            self.assertEqual(run.call_args.args[2], ["demo", "--path", "/tmp/demo"])
             app._project.return_value = {"remote": "~/.simab-mnt/demo"}
             server.App.trust_codex_mount(app, "demo")
-            self.assertEqual(run.call_args.args[2], ["demo"])
+            self.assertEqual(run.call_args.args[2], ["demo", "--path", "~/.simab-mnt/demo"])

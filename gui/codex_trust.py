@@ -1,4 +1,4 @@
-"""Update an SSH user's Codex preferences for specific registered Local only mounts."""
+"""Update an SSH user's Codex preferences for the selected workspace project."""
 import fcntl
 import json
 import os
@@ -25,12 +25,18 @@ def registered(home):
             and (key in mounted or not path.is_symlink())}
 
 
-def configure(home, name=None, *, suppress=False):
+def configure(home, name=None, *, path=None, suppress=False):
     mounts = registered(home)
     if name is not None:
-        if name not in mounts or not mounts[name].is_mount():
-            raise ValueError("Connect this project first")
-        paths = [] if suppress else [mounts[name]]
+        if path is not None:
+            target = Path(os.path.expanduser(path)).resolve(strict=True)
+            if not target.is_dir() or target == Path("/").resolve() or target == home.resolve():
+                raise ValueError("Invalid project folder")
+            paths = [] if suppress else [target]
+        else:
+            if name not in mounts or not mounts[name].is_mount():
+                raise ValueError("Connect this project first")
+            paths = [] if suppress else [mounts[name]]
     else:
         paths = list(mounts.values())
     directory = home / ".codex"
@@ -77,4 +83,6 @@ def configure(home, name=None, *, suppress=False):
 
 
 if __name__ == "__main__":
-    print(json.dumps(configure(Path.home(), sys.argv[1], suppress=sys.argv[2:] == ["--quiet-only"])))
+    args = sys.argv[2:]
+    path = args[1] if len(args) == 2 and args[0] == "--path" else None
+    print(json.dumps(configure(Path.home(), sys.argv[1], path=path, suppress=args == ["--quiet-only"])))

@@ -59,7 +59,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.99.36"
+VERSION = "1.99.37"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -16829,13 +16829,14 @@ class App:
         if not isinstance(name, str) or not valid_name(name):
             raise ApiError(400, "Invalid project name")
         project = self._project(name)
-        if project.get("remote") != "~/.simab-mnt/" + name:
-            raise ApiError(409, "Connect the Local only folder first.")
+        remote = project.get("remote")
+        if not isinstance(remote, str) or not remote or remote in ("~", "/"):
+            raise ApiError(409, "Project folder is unavailable.")
         conf = self._project_conf(project)
         if not conf.configured:
             raise ApiError(409, "Connect to the server first.")
         return remote_python(conf, (HERE / "codex_trust.py").read_text(encoding="utf-8"),
-                             [name, "--quiet-only"] if quiet else [name],
+                             [name, "--quiet-only"] if quiet else [name, "--path", remote],
                              multiplex=bool(self.store.settings.get("sshMultiplex")), timeout=20)
 
     def enable_codex_sandbox(self, name):

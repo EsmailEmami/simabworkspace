@@ -2774,3 +2774,6 @@ Share in-flight read probes by SSH configuration and payload in remote_python. I
 ## 306. Separate local and server Codex usage
 
 `GET /api/codex-usage` continues to read the server account over SSH. Add `GET /api/codex-local-usage` for the installed app's own `~/.codex/sessions`; reject it on web because the web process is not the user's computer. In `gui/static/app.js`, show separate Server token usage… and This computer token usage… buttons. Both open the existing daily/project report.
+## 307. Trust the active server Codex project from its warning · v1.99.37
+`gui/static/chat.js` now offers Trust project when the live server Codex warning names the exact active project folder, including ordinary server projects such as `sanammarket`. `gui/server.py` passes the selected project's configured path to `gui/codex_trust.py`, which resolves that exact existing directory and writes only its `trust_level = "trusted"` entry, preserving other settings and backing up the prior config. The confirmation explains that trust enables project settings, hooks and execution policies. Restart the chat to load them. Tests: `tests/test_codex_trust.py`, `tests/js/chat_test.js`.
+

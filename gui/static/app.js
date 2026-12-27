@@ -7769,6 +7769,68 @@
   };
 
   // ------------------------------------------------------------------ boot
+  // Keep the original question card in its chat. Its handlers own the answers,
+  // translation, step navigation and request ID, even when the chat is inactive.
+  function floatQuestions(host, current, refresh) {
+    var copies = new WeakMap(), previous;
+    function sync(parent, nodes, tab, card) {
+      Array.prototype.forEach.call(nodes, function (source, i) {
+        var copy = copies.get(source);
+        if (!copy) {
+          if (!source.tagName) copy = document.createTextNode(source.textContent);
+          else {
+            var tag = source.tagName.toLowerCase();
+            copy = h(['button', 'input', 'span', 'b', 'div', 'br'].includes(tag) ? tag : 'span');
+            function live() {
+              return tab === current() && S.tabs.includes(tab) && Object.values(tab.perms || {}).includes(card) &&
+                card.contains(source) && !source.disabled && !card.contains(source.closest('.hidden'));
+            }
+            if (tag === 'button') copy.addEventListener('click', function () {
+              if (!live()) return;
+              source.click();
+              refresh();
+            });
+            if (tag === 'input') {
+              copy.addEventListener('input', function () {
+                if (!live()) return;
+                source.value = copy.value;
+                source.dispatchEvent(new Event('input', { bubbles: true }));
+              });
+              copy.addEventListener('keydown', function (event) {
+                if (event.key !== 'Enter' || event.isComposing || !live()) return;
+                event.preventDefault();
+                source.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+                refresh();
+              });
+            }
+          }
+          copies.set(source, copy);
+        }
+        if (source.tagName) {
+          copy.className = source.className;
+          ['dir', 'placeholder', 'title'].forEach(function (name) {
+            var value = source.getAttribute(name);
+            if (value) copy.setAttribute(name, value);
+          });
+          copy.disabled = source.disabled;
+          if (source.tagName === 'INPUT' && copy.value !== source.value) copy.value = source.value;
+          sync(copy, source.childNodes, tab, card || source);
+        } else if (copy.textContent !== source.textContent) copy.textContent = source.textContent;
+        if (parent.childNodes[i] !== copy) parent.insertBefore(copy, parent.childNodes[i] || null);
+      });
+      while (parent.childNodes.length > nodes.length) parent.lastChild.remove();
+    }
+    return function (tab) {
+      var cards = Object.values(tab && tab.perms || {}).filter(function (card) {
+        return card && card.classList && card.classList.contains('q-card') && !card.classList.contains('done');
+      });
+      host.hidden = !cards.length;
+      if (previous !== tab) { host.replaceChildren(); previous = tab; }
+      sync(host, cards, tab, null);
+      return cards.length > 0;
+    };
+  }
+
   function floatMessage(el, mine) {
     var parts = [];
     if (mine) {
@@ -7906,6 +7968,25 @@
       section small{text-align:center;margin-top:16px}
       footer{margin:10px 13px 13px;padding:5px 6px 5px 14px;border-radius:23px;border:1px solid #39393c;
         background:#202022;align-items:flex-end;transition:border-color .15s}
+      .questions{overflow:auto;min-height:0;flex:0 1 auto;max-height:78%;padding:8px 12px 12px}
+      .questions .hidden{display:none}
+      .q-card{background:#192522;border:1px solid #33514a;border-radius:16px;padding:12px;overflow-wrap:anywhere}
+      .q-card+.q-card{margin-top:10px}
+      .perm-title{display:flex;justify-content:space-between;color:#91e4c9;font-weight:600;font-size:12px}
+      .q-block{margin:8px 0}
+      .q-head,.q-hint,.q-card .qd,.q-card .q-num{color:#b1bfbc;font-size:12px;white-space:normal}
+      .q-card .q-num{margin-inline-end:7px}
+      .q-text{line-height:1.85;margin-bottom:8px}
+      .q-card button,.q-other{border-radius:10px;padding:6px 10px;background:#25332f;color:inherit;font:inherit}
+      .q-card button:hover,.q-card button.on{background:#34594e}
+      .q-card .q-opt,.q-card .q-row,.q-other{display:block;width:100%;margin:5px 0;text-align:start;border:1px solid #40504c}
+      .q-card .q-opt.on{border-color:#8de5cc}
+      .q-card b,.q-card span{display:block;white-space:normal;color:inherit;font:inherit}
+      .q-card .q-num{display:inline}
+      .q-card .q-other{background:#121b19}
+      .q-steps,.perm-actions{display:flex;gap:5px;flex-wrap:wrap;margin-top:9px;font-size:12px}
+      .q-card .primary{background:#8de5cc;color:#13201d;font-weight:600}
+      .q-card button:disabled{opacity:.5}
       footer:focus-within{border-color:#6dbbad}
       footer button{background:#8de5cc;color:#13201d;font-weight:600}
       footer button:hover{background:#acf9e5}
@@ -7930,7 +8011,9 @@
     var status = h('b'), composer = h('footer', null, input, send);
     var header = h('header', null, avatar, h('div', null, heading, context), status, open);
     var hint = h('small', { hidden: true, style: 'padding:12px 16px;text-align:center' });
-    doc.body.append(header, list, feed, hint, composer);
+    var questions = h('div', { class: 'questions', hidden: true });
+    var showQuestions = floatQuestions(questions, function () { return selected; }, refresh);
+    doc.body.append(header, list, feed, questions, hint, composer);
     input.onkeydown = function (event) {
       if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
         event.preventDefault();
@@ -7975,8 +8058,9 @@
       context.textContent = selected && selected.info.spec.project || '';
       status.textContent = selected ? floatingStatus(selected) : '';
       status.setAttribute('data-alert', String(status.textContent === 'Attention'));
-      composer.hidden = input.hidden = send.hidden = !editable();
-      hint.hidden = !selected || !composer.hidden;
+      var asking = showQuestions(selected);
+      composer.hidden = input.hidden = send.hidden = asking || !editable();
+      hint.hidden = asking || !selected || !composer.hidden;
       if (!hint.hidden) hint.textContent = selected.attachments && selected.attachments.length ?
         'Review attachments in Workspace ↗' : 'Continue in Workspace ↗';
       var draft = input.hidden ? '' : selected.ta.value;

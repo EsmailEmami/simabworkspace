@@ -374,6 +374,61 @@ const tests = {
       if (cleanup) cleanup();
     }
   },
+  async 'floating tabs mirror real question choices, custom answers and expiration'() {
+    await settle();
+    const S = SW.S, saved = S.tabs, body = new Element('body');
+    const originalText = document.createTextNode, dock = SW.dockApproval;
+    let refresh, cleanup, result;
+    window.documentPictureInPicture = { requestWindow: async () => ({
+      document: { body, head: new Element('head') },
+      addEventListener(k, fn) { cleanup = fn; }, setInterval(fn) { refresh = fn; }, clearInterval() {}
+    }) };
+    try {
+      document.createTextNode = text => { const el = new Element('div'); el.append(text); return el.firstChild; };
+      SW.dockApproval = () => {};
+      const tab = { codex: true, info: { title: 'A', spec: { kind: 'chat' } }, el: new Element('div'),
+        msgs: new Element('div'), ta: new Element('textarea'), attachments: [], submit() {}, perms: {},
+        add(card) { this.msgs.append(card); },
+        answer(id, allow, always, message, payload) { result = [id, payload]; delete this.perms[id]; } };
+      S.tabs = [tab];
+      document.body.querySelector('#btn-float-tabs').click();
+      await settle();
+      SWChat.ChatTab.prototype.questionCard.call(tab, 'req', { questions: [
+        { id: 'one', question: 'کدام؟', options: [{ label: 'اول' }] },
+        { id: 'two', question: 'توضیح؟', options: [] }
+      ] });
+      refresh();
+      tab.perms.req.querySelectorAll('.q-other').forEach(el => {
+        el.dispatchEvent = event => el.dispatch(event.type);
+      });
+      const panel = body.querySelector('.questions');
+      assert.ok(!panel.hidden && panel.textContent.includes('کدام؟'));
+      assert.ok(body.querySelector('footer').hidden);
+      const option = panel.querySelector('.q-opt');
+      option.click();
+      const custom = panel.querySelectorAll('.q-other')[1];
+      assert.ok(!custom.closest('.hidden'));
+      custom.value = 'پاسخ';
+      custom.dispatch('input');
+      refresh();
+      assert.strictEqual(panel.querySelectorAll('.q-other')[1], custom);
+      panel.querySelector('.q-next').click();
+      assert.ok(panel.querySelector('.q-review').textContent.includes('پاسخ'));
+      panel.querySelector('.q-next').click();
+      assert.deepStrictEqual(result, ['req', { answers: { one: 'اول', two: 'پاسخ' }, byQuestionId: true }]);
+      assert.ok(panel.hidden && !body.querySelector('footer').hidden);
+      assert.ok(tab.msgs.querySelector('.q-card'));
+      result = null;
+      option.click();
+      assert.strictEqual(result, null);
+    } finally {
+      if (cleanup) cleanup();
+      document.createTextNode = originalText;
+      SW.dockApproval = dock;
+      S.tabs = saved;
+      delete window.documentPictureInPicture;
+    }
+  },
   async 'floating tabs track attention and send only to selected chat'() {
     await settle();
     const S = SW.S, saved = S.tabs, body = new Element('body');

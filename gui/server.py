@@ -59,7 +59,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.99.39"
+VERSION = "1.99.40"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -17992,7 +17992,7 @@ class Pusher:
 # web server's own disk: no local terminals, sync, VS Code, port forwarding or upkeep.
 WEB_COOKIE = "sw_web"
 WEB_KINDS = ("chat", "shell", "claude", "run", "docker")
-WEB_BLOCKED = {("POST", "editor"), ("POST", "open-folder"), ("POST", "pick-folder"), ("POST", "sync"), ("POST", "git-sync"), ("GET", "connection"), ("POST", "connection"),
+WEB_BLOCKED = {("POST", "float-tabs"), ("POST", "editor"), ("POST", "open-folder"), ("POST", "pick-folder"), ("POST", "sync"), ("POST", "git-sync"), ("GET", "connection"), ("POST", "connection"),
                ("POST", "ssh-key"), ("POST", "autostart"), ("POST", "login-start"), ("POST", "sync-service"), ("POST", "shortcut"),
                ("GET", "update"), ("POST", "update"), ("GET", "prereqs"), ("POST", "prereqs"), ("POST", "move"),
                ("POST", "uninstall"), ("POST", "quit"), ("POST", "tunnels"), ("POST", "add-project")}
@@ -19860,6 +19860,18 @@ class Handler(BaseHTTPRequestHandler):
         if app.web and route == ("POST", "manual"):
             b = dict(self._body(), local="")
             self._cached_body = b
+        if route == ("POST", "float-tabs"):
+            marker = self._body().get("marker")
+            if not isinstance(marker, str) or not re.fullmatch(r"[0-9a-f]{32}", marker):
+                raise ApiError(400, "Invalid floating window")
+            if not sys.platform.startswith("linux") or not os.environ.get("DISPLAY"):
+                return {"pinned": False}
+            try:
+                result = subprocess.run([sys.executable, str(Path(__file__).with_name("float_tabs.py")), marker],
+                                        timeout=5, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return {"pinned": result.returncode == 0}
+            except (OSError, subprocess.TimeoutExpired):
+                return {"pinned": False}
         if route == ("POST", "client-error"):
             return app.client_error(self._body())
         if route == ("GET", "ping"):

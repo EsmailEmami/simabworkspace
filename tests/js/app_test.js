@@ -107,7 +107,8 @@ global.fetch = (url, opts) => {
   const body = opts && typeof opts.body === 'string' ? JSON.parse(opts.body) : opts && opts.body;
   calls.push({ method, url, body, headers: opts && opts.headers });
   let res = {};
-  if (url === '/api/state') res = state;
+  if (url === '/api/float-tabs') res = { pinned: true };
+  else if (url === '/api/state') res = state;
   else if (url === '/api/projects') res = { projects: state.projects };
   else if (url.startsWith('/api/status')) res = { ssh: 'ok', daemon: true };
   else if (url.startsWith('/api/git/cheshmeh/repos')) res = { where: 'local', gitSync: true, repos: ['cheshmeh-api-service', 'cheshmeh-web-app'],
@@ -315,11 +316,68 @@ function loadRest() {
   global.SW && require(path.join(ROOT, 'gui/static/prompts.js'));
   global.SW && require(path.join(ROOT, 'gui/static/agents.js'));
   document.readyState = 'interactive';
+  window.documentPictureInPicture = {};
   domReady();
 }
 const freshMarks = () => global.SWComputers && global.SWComputers._fresh(true);      // as after the first answer
 
 const tests = {
+  async 'floating tabs pin a single Linux popup on the current monitor'() {
+    await settle();
+    const old = [navigator.platform, global.screen, window.open, SW.S.web];
+    let cleanup, count = 0, focused = 0, features;
+    const doc = { head: new Element('head'), body: new Element('body') };
+    try {
+      navigator.platform = 'Linux x86_64';
+      SW.S.web = false;
+      global.screen = { availLeft: 1920, availTop: 0, availWidth: 1920, availHeight: 1080 };
+      window.open = (url, name, options) => {
+        count++; features = options;
+        return { document: doc, focus() { focused++; }, addEventListener(k, fn) { cleanup = fn; },
+          setInterval() {}, clearInterval() {} };
+      };
+      const btn = document.body.querySelector('#btn-float-tabs');
+      btn.click();
+      await settle();
+      assert.ok(features.includes('left=3450,top=580'));
+      assert.match(calls.find(c => c.url === '/api/float-tabs').body.marker, /^[a-f0-9]{32}$/);
+      assert.strictEqual(doc.title, 'Workspace tabs');
+      btn.click();
+      assert.strictEqual(count, 1);
+      assert.strictEqual(focused, 1);
+    } finally {
+      [navigator.platform, global.screen, window.open, SW.S.web] = old;
+      if (cleanup) cleanup();
+    }
+  },
+  async 'floating tabs track attention and send only to selected chat'() {
+    await settle();
+    const S = SW.S, saved = S.tabs, body = new Element('body');
+    let refresh, sent, cleanup;
+    const fake = { document: { body, head: new Element('head') },
+      addEventListener(k, fn) { cleanup = fn; }, setInterval(fn) { refresh = fn; return 1; },
+      clearInterval() { refresh = null; } };
+    window.documentPictureInPicture = { requestWindow: async () => fake };
+    try {
+      S.tabs = ['One', 'Two'].map(title => ({ info: { title, spec: { kind: 'chat' } },
+        el: new Element('div'), msgs: new Element('div'), ta: new Element('textarea'),
+        attachments: [], submit() { sent = [title, this.ta.value]; } }));
+      S.tabs[1].perms = { pending: true };
+      S.tabs[1].ta.value = 'hello';
+      document.body.querySelector('#btn-float-tabs').click();
+      await settle();
+      const second = body.querySelector('nav').querySelectorAll('button')[1];
+      assert.ok(second.textContent.includes('Attention'));
+      second.click();
+      body.querySelector('footer').querySelector('button').click();
+      assert.deepStrictEqual(sent, ['Two', 'hello']);
+      S.tabs.pop();
+      refresh();
+      assert.strictEqual(body.querySelector('textarea').value, '');
+      cleanup();
+      assert.strictEqual(refresh, null);
+    } finally { S.tabs = saved; delete window.documentPictureInPicture; }
+  },
   'local paths: ~ shown as the real folder (Windows and Linux)'() {
     const S = global.SW.S, old = S.home;
     S.home = 'C:\\Users\\me';

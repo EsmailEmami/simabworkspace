@@ -7769,7 +7769,137 @@
   };
 
   // ------------------------------------------------------------------ boot
+  function floatingStatus(tab) {
+    var flags = tab.el.classList;
+    if (tab.perms && Object.keys(tab.perms).length || flags.contains('bell')) return 'Attention';
+    if (tab.busy || flags.contains('busy')) return 'Working';
+    if (flags.contains('done')) return 'Done';
+    if (flags.contains('activity')) return 'New';
+    return tab.conn || tab.info.spec.kind;
+  }
+
+  var floatingWindow;
+  function desktopFloat() {
+    return !S.web && /Linux/.test(navigator.platform || '') && !/Android/.test(navigator.userAgent || '');
+  }
+
+  async function floatTabs() {
+    if (floatingWindow && !floatingWindow.closed) return floatingWindow.focus();
+    var win, marker;
+    if (desktopFloat()) {
+      marker = Array.from(crypto.getRandomValues(new Uint8Array(16)), function (b) {
+        return b.toString(16).padStart(2, '0');
+      }).join('');
+      var left = screen.availLeft + Math.max(0, screen.availWidth - 390);
+      var top = screen.availTop + Math.max(0, screen.availHeight - 500);
+      win = window.open('', '_blank', 'popup,width=370,height=480,left=' + left + ',top=' + top);
+      if (!win) throw new Error('Allow pop-ups to open floating tabs');
+    } else {
+      win = await window.documentPictureInPicture.requestWindow({ width: 370, height: 480 });
+    }
+    floatingWindow = win;
+    var doc = win.document, selected = S.active, previous = '', preview = '';
+    doc.title = marker ? 'Simab Float ' + marker : 'Workspace tabs';
+    if (marker) {
+      api('POST', 'float-tabs', { marker: marker }).catch(function () { return {}; }).then(function (result) {
+        if (win.closed || win.document !== doc) return;
+        doc.title = 'Workspace tabs';
+        if (!result.pinned) doc.body.prepend(h('small', null, 'Could not pin automatically. Use the window menu to keep above and on all workspaces.'));
+      });
+    }
+    doc.head.append(h('style', null, `
+      * {box-sizing:border-box}
+      body {margin:0;padding:10px;background:#151619;color:#eee;color-scheme:dark;
+        font:14px system-ui;display:flex;height:100vh;flex-direction:column;gap:8px}
+      nav,section {overflow:auto;min-height:0}
+      nav {flex:1}
+      button,textarea {background:#26282e;color:inherit;font:inherit;border:0;border-radius:10px;padding:9px}
+      button {cursor:pointer}
+      button:hover,button[aria-pressed=true] {background:#304852}
+      nav button {width:100%;display:flex;align-items:center;gap:8px;margin-bottom:4px;text-align:start}
+      span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+      small {display:block;color:#aab5c3}
+      b {color:#75dbc3;font-size:12px}
+      b[data-alert=true] {color:#ffc16f}
+      section {flex:1.4}
+      p {white-space:pre-wrap;overflow-wrap:anywhere;margin:5px 0;background:#22242a;padding:10px;border-radius:12px}
+      p.mine {background:#28404c;margin-left:24px}
+      footer {display:flex;gap:6px}
+      textarea {flex:1;min-width:0;resize:none}
+    `));
+    var list = h('nav'), feed = h('section'), input = h('textarea', { rows: 2, dir: 'auto', placeholder: 'Message' });
+    var send = h('button', { onclick: function () {
+      if (!editable() || selected.ta.value !== input.value) return refresh();
+      selected.submit();
+      refresh();
+    } }, 'Send');
+    var open = h('button', { onclick: function () {
+      if (S.tabs.includes(selected)) { window.focus(); activate(selected); }
+    } }, 'Open ↗');
+    doc.body.append(list, feed, h('footer', null, input, send, open));
+    function editable() {
+      return S.tabs.includes(selected) && selected.msgs && selected.ta && selected.submit && !selected.watching &&
+        !selected.trBusy && !selected.gone && !selected.attachments.length && !selected.ta.disabled;
+    }
+    input.oninput = function () {
+      if (!editable()) return;
+      selected.ta.value = input.value;
+      selected.ta.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    function refresh() {
+      if (!S.tabs.includes(selected)) selected = S.tabs[0];
+      var rows = S.tabs.map(function (t) {
+        return [t.info.id, t.info.title, t.info.spec.project, floatingStatus(t), t === selected];
+      });
+      var key = JSON.stringify(rows);
+      if (previous !== key) {
+        previous = key;
+        list.replaceChildren();
+        if (!rows.length) list.append('No open tabs');
+        rows.forEach(function (row, i) {
+          var tab = S.tabs[i];
+          list.append(h('button', { 'aria-pressed': String(row[4]), onclick: function () {
+            selected = tab; preview = ''; refresh();
+          } }, h('span', { dir: 'auto' }, row[1], h('small', null, row[2])),
+          h('b', { 'data-alert': String(row[3] === 'Attention') }, row[3])));
+        });
+      }
+      open.disabled = !selected;
+      input.hidden = send.hidden = !editable();
+      var draft = input.hidden ? '' : selected.ta.value;
+      if (input.value !== draft) input.value = draft;
+      send.disabled = !draft.trim();
+      send.textContent = selected && selected.busy ? 'Queue' : 'Send';
+      feed.hidden = !(selected && selected.msgs);
+      if (feed.hidden) { preview = ''; feed.replaceChildren(); return; }
+      var messages = [];
+      for (var el = selected.msgs.lastElementChild; el && messages.length < 12; el = el.previousElementSibling) {
+        if (el.matches('.umsg,.amsg')) messages.unshift([el.matches('.umsg'), (el.querySelector('.ubody') || el).textContent.slice(-4000)]);
+      }
+      var next = JSON.stringify(messages);
+      if (preview === next) return;
+      var follow = !preview || feed.scrollHeight - feed.scrollTop - feed.clientHeight < 32;
+      preview = next;
+      feed.replaceChildren();
+      messages.forEach(function (m) { feed.append(h('p', { class: m[0] ? 'mine' : '', dir: 'auto' }, m[1])); });
+      if (follow) feed.scrollTop = feed.scrollHeight;
+    }
+    function closeFloat() { if (!win.closed) win.close(); }
+    win.addEventListener('pagehide', function () {
+      window.removeEventListener('pagehide', closeFloat);
+      win.clearInterval(timer);
+      if (floatingWindow === win) floatingWindow = null;
+    });
+    window.addEventListener('pagehide', closeFloat, { once: true });
+    refresh();
+    var timer = win.setInterval(refresh, 750);
+  }
+
   function wire() {
+    if ((desktopFloat() || window.documentPictureInPicture) && $('#btn-tasks')) {
+      $('#btn-tasks').parentNode.append(h('button', { class: 'rbtn', id: 'btn-float-tabs', title: 'Floating tabs',
+        onclick: function () { floatTabs().catch(fail); } }, h('i', null, '▣'), h('span', null, 'Float')));
+    }
     $('#btn-palette').addEventListener('click', openPalette);
     // closing the app window with work the other computers cannot see: the browser asks once
     if (!S.web) window.addEventListener('beforeunload', function (e) {

@@ -2801,3 +2801,6 @@ In gui/static/app.js floatTabs uses the bundled Arabic font, a compact header, d
 ## 315. Working tab activity ring · 4f35653
 In gui/float_tabs.py:100 paint_face draws a persistent track with a rotating mint arc for Working. The existing GTK frame callback stops on completion. tests/test_float_tabs.py checks bounds and animation restart. tests/js/app_test.js checks Working and Done on the same tab.
 
+## 316. Answer questions in Float · 6401558
+gui/static/app.js:7772 floatQuestions mirrors pending q-card controls for the selected tab. Reuse controls during refresh to preserve focus. Forward clicks and input to the original card so chat.js owns navigation and answer IDs. Keep ordinary permissions in the main app. tests/js/app_test.js exercises a real two-step Codex card with Persian choice, custom input, review and expiration.
+

@@ -59,7 +59,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.99.40"
+VERSION = "1.99.41"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -19593,8 +19593,14 @@ def float_panel(marker, action, rows):
         proc.stdin.write(b'"collapse"\n')
         proc.stdin.flush()
         return {}
+    def details_ok(info):
+        return (isinstance(info, dict) and isinstance(info.get("note", ""), str)
+                and isinstance(info.get("question", False), bool)
+                and all(type(info.get(k, 0)) is int and 0 <= info.get(k, 0) < 2**53
+                        for k in ("start", "end", "face", "unread")))
+
     if action == "update" and isinstance(rows, list) and all(
-            isinstance(r, list) and len(r) == 4 and type(r[0]) is int and
+            isinstance(r, list) and (len(r) == 4 or (len(r) == 5 and details_ok(r[4]))) and type(r[0]) is int and
             all(isinstance(v, str) for v in r[1:3]) and isinstance(r[3], bool) for r in rows):
         proc.stdin.write(json.dumps(rows).encode() + b"\n")
         proc.stdin.flush()

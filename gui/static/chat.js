@@ -1011,6 +1011,8 @@
   P.reset = function () {
     if (this.codex) this.codexState('checking');
     this.msgs.replaceChildren();
+    this.floatChanges = this.floatResult = null;
+    this.floatUnread = 0;
     this.activityRun = null; this.turnFiles = Object.create(null); this.turnPatches = []; this.turnDiff = '';
     this.limits = null; this.limitBtn.classList.add('hidden');
     this.diffCut = false;
@@ -1136,6 +1138,7 @@
 
   P.setBusy = function (b) {
     this.busy = !!b;
+    if (this.busy && !this.replaying) this.floatResult = null;
     if (this.busy) this.el.classList.remove('done');
     this.el.classList.toggle('busy', this.busy || !!this.kidsLive);   // its chats still work: the tab keeps blinking
     this._updateActionBtn();
@@ -2059,6 +2062,11 @@
     var modelUse = e.modelUsage && e.modelUsage[this.modelName];
     if (!modelUse && e.modelUsage && Object.keys(e.modelUsage).length === 1) modelUse = Object.values(e.modelUsage)[0];
     if (modelUse && modelUse.contextWindow && this.ctxTok) this.setCtx(this.ctxTok, modelUse.contextWindow);
+    if (!this.replaying) {
+      this.floatResult = { at: Date.now(), error: !!err,
+        summary: String(err ? e.result || 'Error' : lastReply || '').replace(/\s+/g, ' ').slice(0, 140) };
+      if (!this.inView()) this.floatUnread = (this.floatUnread || 0) + 1;
+    }
     this.turnFilesLine();
     if (!Object.keys(this.perms).length) this.el.classList.remove('bell');      // nothing waits for you any more
     var liveChoices = this.liveChoices;
@@ -2137,6 +2145,7 @@
     this.turnFiles = Object.create(null); this.turnPatches = []; this.turnDiff = ''; this.diffCut = false;
     if (!files.length && diff) files = Array.from(new Set(Array.from(diff.matchAll(/^diff --git a\/.*? b\/(.+)$/gm), function (m) { return m[1]; })));
     if (!files.length && !diff) return;
+    if (!this.replaying || !this.floatChanges) this.floatChanges = { files: files, diff: diff, cut: cut };
     var plus = 0, minus = 0;
     diff.split('\n').forEach(function (l) {
       if (l.startsWith('+') && !l.startsWith('+++ ')) plus++;

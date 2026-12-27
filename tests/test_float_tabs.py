@@ -23,11 +23,13 @@ class FloatingTabs(unittest.TestCase):
         edge.get_size.return_value = (44, 48)
         monitor.get_workarea.return_value = SimpleNamespace(x=1920, y=30, width=1920, height=1050)
         gtk.Box.return_value.get_children.return_value = []
+        gdk.EventMask.BUTTON_PRESS_MASK = 1
+        gdk.EventMask.BUTTON_RELEASE_MASK = 2
         picked = Mock()
         update = float_tabs.dock(target, screen, monitor, gtk, gdk, picked)
         update([[1, "A", "Working", True], [2, "B", "Attention", False]])
-        self.assertEqual(gtk.Button.call_count, 2)
-        gtk.Button.return_value.set_tooltip_text.assert_called_with(None)
+        self.assertEqual(gtk.Button.call_count, 3)
+        gtk.Button.return_value.set_has_tooltip.assert_called_with(True)
         button = gtk.Button.return_value
         target.is_minimized.return_value = False
         button.connect.call_args.args[1](button, 2)
@@ -36,8 +38,9 @@ class FloatingTabs(unittest.TestCase):
         target.minimize.assert_not_called()
         button.connect.call_args.args[1](button, 2)
         target.minimize.assert_called_once()
-        update([[2, "B", "Done", True]])
-        self.assertEqual(gtk.Button.call_count, 2)
+        update([[2, "B", "Done", True, {"unread": 3, "face": 5}]])
+        self.assertEqual((button.face, button.unread), (5, 3))
+        self.assertEqual(gtk.Button.call_count, 3)
         self.assertEqual(button.status, "Done")
         edge.set_decorated.assert_called_once_with(False)
         edge.stick.assert_called_once_with()
@@ -51,6 +54,9 @@ class FloatingTabs(unittest.TestCase):
             import cairo
         except ImportError:
             self.skipTest("optional Linux desktop renderer")
+        left = float_tabs.rail_region(52, 168, left=True)
+        self.assertTrue(left.contains_point(0, 0))
+        self.assertFalse(left.contains_point(51, 0))
         for height in (52, 110, 284):
             mask = float_tabs.rail_region(52, height)
             for x in (0, 51):
@@ -136,6 +142,10 @@ class FloatingTabs(unittest.TestCase):
             process.stdin.write.assert_called_once_with(b'[[4, "Title", "New", true]]\n')
             server.float_panel("one", "collapse", None)
             process.stdin.write.assert_called_with(b'"collapse"\n')
+            server.float_panel("one", "update", [[4, "Title", "Working", True,
+                                                {"start": 12345, "face": 3, "unread": 1}]])
+            with self.assertRaises(server.ApiError):
+                server.float_panel("one", "update", [[4, "Title", "Working", True, {"start": "bad"}]])
             events.put(b"4")
             self.assertEqual(server.float_panel("one", "wait", None), {"selected": 4})
             self.assertEqual(server.float_panel("two", "wait", None), {"closed": True})

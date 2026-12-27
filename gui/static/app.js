@@ -2183,6 +2183,7 @@
       L.groups.forEach(function (x) { x.el.classList.toggle('focused', x === g && L.groups.length > 1); });
     }
     S.active = tab;
+    tab.floatUnread = 0;
     syncApprovalDock();
     $('#empty').classList.add('hidden');
     g.renderEmpty();
@@ -7863,12 +7864,31 @@
     var flags = tab.el.classList;
     if (tab.perms && Object.keys(tab.perms).length || flags.contains('bell')) return 'Attention';
     if (tab.busy || flags.contains('busy')) return 'Working';
-    if (flags.contains('done')) return 'Done';
+    if (tab.floatResult && tab.floatResult.error) return 'Error';
+    if (flags.contains('done') || tab.floatResult) return 'Done';
     if (flags.contains('activity')) return 'New';
     return tab.conn || tab.info.spec.kind;
   }
 
-  var floatingWindow;
+  function floatDetails(tab, number) {
+    var name = tab.info.spec.project || '', hash = 0;
+    for (var i = 0; i < name.length; i++) hash = (hash * 31 + name.charCodeAt(i)) >>> 0;
+    var result = tab.floatResult, start = tab.turnStart || 0;
+    var card = Object.values(tab.perms || {}).find(function (c) { return c && c.querySelector && c.querySelector('.q-text'); });
+    var question = card && card.querySelector('.q-text');
+    var text = question ? question.textContent : tab.busy ? tab.phaseText : result && result.summary;
+    return { face: name ? hash % 6 + 1 : number, start: start, end: result ? result.at : 0,
+      unread: tab.floatUnread || 0, question: !!question,
+      note: String(text || '').replace(/[a-zA-Z0-9+/=_-]{100,}/g, '…').slice(0, 140) };
+  }
+
+  function floatTime(details) {
+    if (!details.start && !details.end) return '';
+    var seconds = Math.max(0, Math.floor((Date.now() - (details.start || details.end)) / 1000));
+    return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') + (details.start ? '' : ' ago');
+  }
+
+  var floatingWindow, floatOverview;
   function desktopFloat() {
     return !S.web && /Linux/.test(navigator.platform || '') && !/Android/.test(navigator.userAgent || '');
   }
@@ -7890,6 +7910,11 @@
     floatingWindow = win;
     var doc = win.document, selected = S.active, previous = '', preview = '';
     var rail = false, numbers = new WeakMap(), serial = 0, sent = '', updating = false;
+    var collapseTimer;
+    function cancelCollapse() {
+      clearTimeout(collapseTimer);
+      doc.body.classList.remove('leaving');
+    }
     function number(tab) {
       if (!numbers.has(tab)) numbers.set(tab, ++serial);
       return numbers.get(tab);
@@ -7899,7 +7924,11 @@
         try {
           var event = await api('POST', 'float-tabs', { marker: marker, action: 'wait' });
           if (event.closed || win.closed) { rail = false; return; }
+          if (event.selected) cancelCollapse();
+          if (event.selected === -1) { showBoard(true); continue; }
+          if (event.selected === -2) { showBoard(false); continue; }
           if (event.selected) {
+            showChat();
             var tab = S.tabs.find(function (t) { return number(t) === event.selected; });
             if (tab && tab !== selected) { selected = tab; preview = ''; refresh(); }
           }
@@ -7910,7 +7939,7 @@
       if (!rail || updating) return;
       var rows = S.tabs.map(function (t) {
         return [number(t), [t.info.spec.project, t.info.title].filter(Boolean).join(' · ').slice(0, 240),
-          String(floatingStatus(t)), t === selected];
+          String(floatingStatus(t)), t === selected, floatDetails(t, number(t))];
       });
       var signature = JSON.stringify(rows);
       if (signature === sent) return;
@@ -7997,6 +8026,28 @@
       .q-card .primary{background:#8de5cc;color:#13201d;font-weight:600}
       .q-card button:disabled{opacity:.5}
       footer:focus-within{border-color:#6dbbad}
+      .bar,.files,.board-top{display:flex;align-items:center;gap:5px;padding:3px 14px}
+      .bar{border-bottom:1px solid #26262b;padding-bottom:7px}
+      .bar button,.files button,.board button{background:#252529;border-radius:10px;padding:4px 9px;font-size:12px}
+      .bar button:hover,.board button:hover,.bar [aria-pressed=true]{background:#285049;color:#adffe4}
+      .bar small{flex:1;text-align:end;font-variant-numeric:tabular-nums}
+      .bar .stop{color:#ffaaa3}
+      .files{flex-wrap:wrap;overflow:auto;max-height:92px}
+      .files button{max-width:100%;overflow-wrap:anywhere}
+      .files img{width:38px;height:32px;object-fit:cover;vertical-align:middle;border-radius:6px}
+      .board{position:absolute;inset:0;background:#121215;z-index:3;overflow:auto;padding:12px}
+      .board-top{padding:0 0 10px;position:sticky;top:0;background:#121215}
+      .board-top strong{flex:1}
+      .board .item{display:block;width:100%;margin-top:6px;padding:11px;text-align:start;font-size:14px}
+      .board .item b{float:right;margin-left:6px}
+      .board select{max-width:100%;padding:7px;background:#252529;color:inherit;border-radius:8px;margin:6px 0}
+      .board pre,.gl{font:12px/1.6 monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+      .add{color:#99e7bd;background:#153024}.del{color:#ffa7a7;background:#351e25}.hunk,.meta{color:#80bbff}
+      @media(prefers-reduced-motion:no-preference){
+        .reveal{animation:enter .19s ease-out}
+        .leaving{animation:enter .13s ease-in reverse both}
+        @keyframes enter{from{opacity:.4;transform:translateX(var(--slide,18px)) scale(.975)}}
+      }
       footer button{background:#8de5cc;color:#13201d;font-weight:600}
       footer button:hover{background:#acf9e5}
       footer button:disabled{background:#37373a;color:#909095;cursor:default}
@@ -8009,7 +8060,8 @@
       input.style.height = Math.max(32, input.scrollHeight) + 'px';
     }
     var send = h('button', { onclick: function () {
-      if (!editable() || selected.ta.value !== input.value) return refresh();
+      if (!editable() || selected.ta.value !== input.value || selected.attachments.length !== shownFiles.length ||
+          shownFiles.some(function (a, i) { return selected.attachments[i] !== a; })) return refresh();
       selected.submit();
       refresh();
     } }, '↑');
@@ -8021,13 +8073,148 @@
     var dismiss = h('button', { title: 'Close Float', 'aria-label': 'Close Float',
       onclick: function () {
         if (!rail) return win.close();
-        api('POST', 'float-tabs', { marker: marker, action: 'collapse' }).catch(fail);
+        doc.body.classList.remove('reveal');
+        doc.body.classList.add('leaving');
+        clearTimeout(collapseTimer);
+        collapseTimer = setTimeout(function () {
+          doc.body.classList.remove('leaving');
+          if (rail && !win.closed) api('POST', 'float-tabs', { marker: marker, action: 'collapse' }).catch(fail);
+        }, 135);
       } }, '×');
     var header = h('header', null, avatar, h('div', null, heading, context), status, open, dismiss);
     var hint = h('small', { hidden: true, style: 'padding:12px 16px;text-align:center' });
     var questions = h('div', { class: 'questions', hidden: true });
     var showQuestions = floatQuestions(questions, function () { return selected; }, refresh);
-    doc.body.append(header, list, feed, questions, hint, composer);
+    var pinned = localStorage.getItem('sw-float-pin') === '1';
+    var pin = h('button', { 'aria-pressed': String(pinned), title: 'Keep open when switching windows', onclick: function () {
+      pinned = !pinned;
+      pin.setAttribute('aria-pressed', String(pinned));
+      localStorage.setItem('sw-float-pin', pinned ? '1' : '0');
+    } }, 'Pin');
+    var stop = h('button', { class: 'stop', onclick: function () {
+      if (selected && selected.busy && selected.interrupt) selected.interrupt();
+    } }, '■ Stop');
+    var changes = h('button', { onclick: showChanges }, 'Diff');
+    var stats = h('small');
+    var bar = h('div', { class: 'bar' }, h('button', { title: 'All tabs · Ctrl+Alt+J', onclick: function () { showBoard(false); } }, 'Tabs'),
+      h('button', { title: 'New chat', onclick: function () { showBoard(true); } }, '+'), pin, changes, stop, stats);
+    var files = h('div', { class: 'files', hidden: true }), shownFiles = [];
+    var board = h('div', { class: 'board', hidden: true }), overview = false, boardKey = '';
+    doc.body.append(header, bar, list, feed, questions, hint, files, composer, board);
+
+    function showChat() {
+      overview = false; board.hidden = true;
+      board.replaceChildren();
+    }
+    function boardTitle(title) {
+      board.hidden = false;
+      board.replaceChildren(h('div', { class: 'board-top' }, h('strong', null, title),
+        h('button', { onclick: showChat, title: 'Back' }, '×')));
+    }
+    function showChanges() {
+      var change = selected && selected.floatChanges;
+      if (!change) return;
+      overview = false;
+      boardTitle(change.cut ? 'Changes · partial' : 'Changes');
+      board.append(h('pre', null, change.files.join('\n')));
+      if (change.diff) board.append(diffEl(change.diff));
+    }
+    function renderBoard() {
+      var items = S.tabs.map(function (tab) {
+        var info = floatDetails(tab, number(tab));
+        return [number(tab), tab.info.spec.project, tab.info.title, floatingStatus(tab), floatTime(info), info.note, info.unread];
+      });
+      var key = JSON.stringify(items);
+      if (key === boardKey) return;
+      boardKey = key;
+      var top = board.scrollTop;
+      boardTitle('All tabs · ' + items.length);
+      board.append(h('button', { onclick: function () { showBoard(true); } }, '+ New chat'));
+      items.forEach(function (item, index) {
+        var tab = S.tabs[index];
+        board.append(h('button', { class: 'item', onclick: function () {
+          if (!S.tabs.includes(tab)) return;
+          selected = tab; preview = ''; showChat(); refresh();
+        } }, h('b', { 'data-alert': String(item[3] === 'Attention') }, item[3] + (item[6] ? ' · ' + item[6] : '')),
+        h('strong', { dir: 'auto' }, item[1] || item[2]), h('small', { dir: 'auto' }, item[2]),
+        h('small', { dir: 'auto' }, [item[4], item[5]].filter(Boolean).join(' · '))));
+      });
+      board.scrollTop = top;
+    }
+    function showBoard(create) {
+      overview = !create;
+      if (!create) { boardKey = ''; renderBoard(); return; }
+      boardTitle('New chat');
+      var picker = h('select', { 'aria-label': 'Project' }, h('option', { value: '' }, 'No project'),
+        S.projects.map(function (p) { return h('option', { value: p.name }, p.name); }));
+      picker.value = selected && selected.info.spec.project || '';
+      var providers = h('div');
+      function choices() {
+        var p = S.projects.find(function (p) { return p.name === picker.value; });
+        providers.replaceChildren();
+        function add(label, agent) {
+          var btn = h('button', { class: 'item', onclick: async function () {
+            btn.disabled = true;
+            var spec = { kind: 'chat', project: picker.value || undefined };
+            if (agent === 'claude') spec.provider = agent;
+            else spec.agent = agent;
+            var tab = await openSession(spec, { background: true });
+            btn.disabled = false;
+            if (tab) { selected = tab; preview = ''; showChat(); refresh(); }
+            else btn.textContent = label + ' · Retry';
+          } }, label);
+          providers.append(btn);
+        }
+        if (!S.web && (!p || p.localExists)) add('Codex · Computer', 'codex');
+        if (!p || hasRemote(p)) { add('Codex · Server', 'codex-server'); add('Claude · Server', 'claude'); }
+        if (!providers.children.length) providers.append('Open this project in Workspace to connect.');
+      }
+      picker.onchange = choices;
+      board.append(picker, providers);
+      choices();
+    }
+    floatOverview = function () { win.focus(); showBoard(false); };
+    function shortcut(event) {
+      if (event.ctrlKey && event.altKey && event.code === 'KeyJ') {
+        event.preventDefault(); floatOverview();
+      }
+    }
+    window.addEventListener('keydown', shortcut);
+    win.addEventListener('keydown', shortcut);
+    win.addEventListener('focus', function () {
+      cancelCollapse();
+      if (!rail || !doc.body.style.setProperty) return;
+      doc.body.style.setProperty('--slide', win.screenX < screen.availLeft + screen.availWidth / 2 ? '-18px' : '18px');
+      doc.body.classList.remove('reveal');
+      void doc.body.offsetWidth;
+      doc.body.classList.add('reveal');
+      refresh();
+    });
+    win.addEventListener('blur', function () {
+      setTimeout(function () {
+        if (rail && !pinned && !win.closed && !doc.hasFocus() && !doc.hidden) dismiss.click();
+      }, 180);
+    });
+    input.addEventListener('paste', function (event) {
+      if (editable() && selected.pasteFiles) selected.pasteFiles(event);
+    });
+    doc.body.addEventListener('dragover', function (e) { e.preventDefault(); });
+    doc.body.addEventListener('drop', function (e) {
+      e.preventDefault();
+      if (editable() && board.hidden && questions.hidden && selected.addFiles) selected.addFiles(e.dataTransfer.files);
+    });
+    function attachments(tab) {
+      var items = tab && tab.attachments || [];
+      if (items.length === shownFiles.length && items.every(function (a, i) { return a === shownFiles[i]; })) return;
+      shownFiles = items.slice();
+      files.replaceChildren();
+      items.forEach(function (a) {
+        files.append(h('button', { title: 'Remove attachment', onclick: function () {
+          var i = tab.attachments.indexOf(a);
+          if (i >= 0) { tab.attachments.splice(i, 1); tab.renderAttach(); refresh(); }
+        } }, a.name || h('img', { src: a.url, alt: 'Image' }), ' ×'));
+      });
+    }
     input.onkeydown = function (event) {
       if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
         event.preventDefault();
@@ -8036,16 +8223,19 @@
     };
     function editable() {
       return S.tabs.includes(selected) && selected.msgs && selected.ta && selected.submit && !selected.watching &&
-        !selected.trBusy && !selected.gone && !selected.attachments.length && !selected.ta.disabled;
+        !selected.trBusy && !selected.gone && !selected.ta.disabled;
     }
     input.oninput = function () {
       if (!editable()) return;
       fitInput();
       selected.ta.value = input.value;
       selected.ta.dispatchEvent(new Event('input', { bubbles: true }));
+      send.disabled = !input.value.trim() && !shownFiles.length;
     };
     function refresh() {
       if (!S.tabs.includes(selected)) selected = S.tabs[0];
+      if (selected && board.hidden && doc.hasFocus && doc.hasFocus()) selected.floatUnread = 0;
+      if (overview) renderBoard();
       syncRail();
       var rows = S.tabs.map(function (t) {
         return [t.info.id, t.info.title, t.info.spec.project, floatingStatus(t), t === selected];
@@ -8065,23 +8255,31 @@
       }
       open.disabled = !selected;
       S.tabs.forEach(number);
-      var shape = selected ? (number(selected) - 1) % 6 : 2;
+      var details = selected && floatDetails(selected, number(selected));
+      var shape = selected ? (details.face - 1) % 6 : 2;
       avatar.setAttribute('data-shape', String(shape));
       avatar.setAttribute('style', '--face:' + ['#ffc533','#40aaff','#37dbab','#f077ae','#a785ff','#ff9159'][shape]);
       var project = selected && selected.info.spec.project;
       heading.textContent = selected ? project || selected.info.title || selected.info.spec.kind : 'No open tabs';
       context.textContent = project ? selected.info.title || '' : '';
       var state = selected && floatingStatus(selected);
-      status.textContent = ['Working', 'Attention', 'Done', 'New'].includes(state) ? state : '';
+      status.textContent = ['Working', 'Attention', 'Done', 'New', 'Error'].includes(state) ? state : '';
       status.setAttribute('data-alert', String(status.textContent === 'Attention'));
       var asking = showQuestions(selected);
+      status.title = asking ? 'Question waiting' : '';
       composer.hidden = input.hidden = send.hidden = asking || !editable();
       hint.hidden = asking || !selected || !composer.hidden;
       if (!hint.hidden) hint.textContent = selected.attachments && selected.attachments.length ?
         'Review attachments in Workspace ↗' : 'Continue in Workspace ↗';
       var draft = input.hidden ? '' : selected.ta.value;
       if (input.value !== draft) { input.value = draft; fitInput(); }
-      send.disabled = !draft.trim();
+      attachments(selected);
+      files.hidden = composer.hidden || !shownFiles.length;
+      send.disabled = !draft.trim() && !shownFiles.length;
+      stop.hidden = !(selected && selected.busy && selected.interrupt);
+      changes.hidden = !(selected && selected.floatChanges);
+      stats.textContent = [details && floatTime(details), selected && selected.ctxEl && selected.ctxEl.textContent].filter(Boolean).join(' · ');
+      stats.title = selected && selected.ctxEl && selected.ctxEl.title || '';
       send.title = selected && selected.busy ? 'Queue message' : 'Send message';
       send.setAttribute('aria-label', send.title);
       send.textContent = selected && selected.busy ? '↥' : '↑';
@@ -8111,6 +8309,9 @@
     function closeFloat() { if (!win.closed) win.close(); }
     win.addEventListener('pagehide', function () {
       window.removeEventListener('pagehide', closeFloat);
+      cancelCollapse();
+      window.removeEventListener('keydown', shortcut);
+      floatOverview = null;
       rail = false;
       win.clearInterval(timer);
       if (floatingWindow === win) floatingWindow = null;

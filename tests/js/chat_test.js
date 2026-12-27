@@ -835,6 +835,8 @@ const tests = {
       { type: 'tool_use', id: 't3', name: 'Edit', input: { file_path: '/home/esi/p/web/app.ts', old_string: 'b', new_string: 'c' } },
       { type: 'tool_use', id: 't4', name: 'Read', input: { file_path: '/home/esi/p/x.go' } }] } } });
     feed({ t: 'e', e: { type: 'result', subtype: 'success', result: 'done' } });
+    assert.strictEqual(tab.floatResult.summary, 'done');
+    assert.strictEqual(tab.floatChanges.files.length, 2);
     const line = byClass(tab.msgs, 'turn-files')[0];
     assert.ok(line, 'a line after the turn');
     assert.match(line.textContent, /2 files changed:app\.tsREADME\.md/);

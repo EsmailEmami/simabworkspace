@@ -58,7 +58,7 @@ def face_path(cr, shape):
     cr.close_path()
 
 
-def paint_face(cr, key, state, hover, phase):
+def paint_face(cr, key, state, hover, phase, unread=0):
     import cairo
     shape = (key - 1) % len(_PALETTE)
     cr.save()
@@ -90,6 +90,19 @@ def paint_face(cr, key, state, hover, phase):
     cr.rel_line_to(3, -2)
     cr.stroke()
     for x in (-4.3, 4.3):
+        if state == "Error":
+            cr.set_line_width(2.5)
+            cr.set_source_rgb(1, .96, .9)
+            cr.move_to(x - 2, -2 if x < 0 else 1)
+            cr.line_to(x + 2, 1 if x < 0 else -2)
+            cr.stroke()
+            continue
+        if state == "Attention" and math.cos(phase) < -.95:
+            cr.set_source_rgb(1, 1, 1)
+            cr.move_to(x - 2, 1)
+            cr.line_to(x + 2, 1)
+            cr.stroke()
+            continue
         for dy, rgba in ((1, (.12, .09, .19, .36)), (0, (1, .99, .91, 1))):
             cr.set_source_rgba(*rgba)
             cr.set_line_width(4)
@@ -113,11 +126,12 @@ def paint_face(cr, key, state, hover, phase):
         cr.set_source_rgb(.9, 1, .96)
         cr.fill()
         cr.restore()
-    elif state in ("Attention", "New", "Done"):
+    if state in ("Attention", "Error", "New", "Done") or unread:
         cr.save()
         cr.translate(12, 11)
         cr.arc(0, 0, 8, 0, math.tau)
-        cr.set_source_rgb(*{"Attention": (.94,.32,.32), "New": (.49,.34,.74), "Done": (.08,.58,.42)}[state])
+        alert = state in ("Attention", "Error")
+        cr.set_source_rgb(*((.94,.32,.32) if alert else (.08,.58,.42) if state == "Done" else (.49,.34,.74)))
         cr.fill_preserve()
         cr.set_source_rgb(.09, .09, .1)
         cr.set_line_width(1.5)
@@ -125,7 +139,7 @@ def paint_face(cr, key, state, hover, phase):
         cr.set_source_rgb(1, 1, 1)
         cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
         cr.set_font_size(11)
-        mark = {"Attention": "!", "New": "•", "Done": "✓"}[state]
+        mark = "!" if alert else ("9+" if unread > 9 else str(unread)) if unread else "✓" if state == "Done" else "•"
         x, y, w, h, _, _ = cr.text_extents(mark)
         cr.move_to(-x - w/2, -y - h/2)
         cr.show_text(mark)
@@ -137,13 +151,13 @@ def animate_face(button, key):
 
     def draw(widget, cr):
         cr.translate(widget.get_allocated_width()/2, widget.get_allocated_height()/2)
-        paint_face(cr, key, widget.status, motion["hover"], motion["phase"])
+        paint_face(cr, widget.face, widget.status, motion["hover"], motion["phase"], widget.unread)
         return True
 
     def tick(widget, clock):
         delta = motion["goal"] - motion["hover"]
         motion["hover"] += delta * .24
-        working = widget.status == "Working"
+        working = widget.status in ("Working", "Attention")
         motion["phase"] = clock.get_frame_time() / 330000 + key if working else 0
         widget.queue_draw()
         if not working and abs(delta) < .01:
@@ -163,14 +177,14 @@ def animate_face(button, key):
     button.animate = start
 
 
-def rail_region(width, height, panel=False):
+def rail_region(width, height, panel=False, left=False):
     import cairo
     radius = min(width / 2, height / 2, 24 if panel else 26)
     region = cairo.Region()
     for y in range(height):
         dy = max(0, radius - min(y + .5, height - y - .5))
         inset = int(radius - math.sqrt(radius * radius - dy * dy))
-        region.union(cairo.RectangleInt(inset, y, width - (2 if panel else 1) * inset, 1))
+        region.union(cairo.RectangleInt(0 if left else inset, y, width - (2 if panel else 1) * inset, 1))
     return region
 
 
@@ -197,19 +211,118 @@ def dock(target, screen, monitor, Gtk, Gdk, on_pick):
     style = Gtk.CssProvider()
     style.load_from_data(b"""
       window#simab-edge {background: #121214; border-radius: 26px 0 0 26px; box-shadow: none; border: none;}
-      #simab-edge viewport, #simab-edge scrolledwindow {background: transparent; border: none;}
-      #simab-edge button {background: transparent; border: none; padding: 0;
+      window#simab-left {background: #121214; border-radius: 0 26px 26px 0;}
+      #simab-preview {background: #1c2024; color: #eee; border: 1px solid #3a5350;}
+      #simab-preview label {padding: 12px;}
+      #simab-edge label, #simab-left label {color: #b3b4bd;}
+      #simab-edge #simab-plus, #simab-left #simab-plus {font-size: 22px;}
+      #simab-left viewport, #simab-left scrolledwindow, #simab-edge viewport, #simab-edge scrolledwindow {background: transparent; border: none;}
+      #simab-left button, #simab-edge button {background: transparent; border: none; padding: 0;
         min-width: 52px; min-height: 52px; box-shadow: none; color: #ddd;}
     """)
     edge.set_name("simab-edge")
     Gtk.StyleContext.add_provider_for_screen(edge.get_screen(), style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
     edge.add(scroll)
     chosen = [None]
+    placement = {"left": False, "center": None, "drag": None}
+    notice = [None]
+    previews = [True]
+
+    def hide_notice(*_):
+        if notice[0]:
+            notice[0].destroy()
+            notice[0] = None
+
+    def preview(title, state, info, key):
+        if not previews[0] or not target.is_minimized():
+            return
+        from gi.repository import GLib
+        hide_notice()
+        popup = Gtk.Window(type=Gtk.WindowType.POPUP)
+        notice[0] = popup
+        popup.set_accept_focus(False)
+        popup.set_keep_above(True)
+        popup.set_name("simab-preview")
+        label = Gtk.Label()
+        label.set_xalign(0)
+        label.set_line_wrap(True)
+        label.set_max_width_chars(32)
+        label.set_text(title[:46] + "\n" + state + "\n" + str(info.get("note", ""))[:140])
+        action = Gtk.EventBox()
+        action.set_visible_window(False)
+        action.add(label)
+        action.connect("button-press-event", lambda *_: show_extra(None, key))
+        popup.add(action)
+        popup.show_all()
+        x, y = edge.get_position()
+        w, h = popup.get_size()
+        area = monitor.get_workarea()
+        popup.move(x + 62 if placement["left"] else x - w - 10,
+                   max(area.y, min(y, area.y + area.height - h)))
+        def expire():
+            if notice[0] is popup:
+                hide_notice()
+            return False
+        GLib.timeout_add(9000 if info.get("question") else 4500, expire)
+
+    def show_extra(_, key):
+        hide_notice()
+        on_pick(key)
+        toggle(target, Gtk.get_current_event_time(), False)
+
+    def drag_start(_, event):
+        if event.button == 1:
+            placement["drag"] = (event.x_root, event.y_root)
+        return True
+
+    def drag_end(_, event):
+        origin = placement["drag"]
+        placement["drag"] = None
+        if not origin or event.button != 1:
+            return True
+        if math.hypot(event.x_root - origin[0], event.y_root - origin[1]) < 5:
+            show_extra(None, -2)
+            return True
+        area = monitor.get_workarea()
+        placement["center"] = event.y_root
+        placement["left"] = event.x_root < area.x + area.width / 2
+        edge.set_name("simab-left" if placement["left"] else "simab-edge")
+        edge.queue_draw()
+        align()
+        shape(edge, edge.get_allocation())
+        place_chat()
+        return True
+
+    handle = Gtk.EventBox()
+    handle.add(Gtk.Label(label="⠿"))
+    handle.set_visible_window(False)
+    handle.set_tooltip_text("All tabs · Drag to reposition")
+    handle.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK)
+    handle.connect("button-press-event", drag_start)
+    handle.connect("button-release-event", drag_end)
+    handle.set_size_request(52, 24)
+    plus = Gtk.Button(label="+")
+    plus.set_name("simab-plus")
+    plus.set_tooltip_text("New chat")
+    plus.connect("clicked", show_extra, -1)
+    box.pack_start(handle, False, False, 0)
+    box.pack_end(plus, False, False, 0)
 
     def menu(widget, event):
         if event.button != 3:
             return False
         popup = Gtk.Menu()
+        show = Gtk.CheckMenuItem(label="Show previews")
+        show.set_active(previews[0])
+
+        def change_previews(item):
+            previews[0] = item.get_active()
+            hide_notice()
+            for widget in buttons.values():
+                widget.set_has_tooltip(previews[0])
+
+        show.connect("toggled", change_previews)
+        popup.append(show)
         close = Gtk.MenuItem(label="Close Float")
         close.connect("activate", lambda *_: target.close(Gtk.get_current_event_time()))
         popup.append(close)
@@ -220,24 +333,42 @@ def dock(target, screen, monitor, Gtk, Gdk, on_pick):
         return True
 
     def pick(_, key):
+        hide_notice()
         same = chosen[0] == key
         chosen[0] = key
         on_pick(key)
         toggle(target, Gtk.get_current_event_time(), same)
 
     buttons = {}
+    history = {}
+
+    def tooltip(button, x, y, keyboard, tip):
+        if not target.is_minimized():
+            return False
+        info = button.details
+        start = info.get("start") or info.get("end")
+        seconds = max(0, int(time.time() - start / 1000)) if start else 0
+        elapsed = f" · {seconds // 60}:{seconds % 60:02}" if start else ""
+        tip.set_text(button.caption[:52] + "\n" + button.status + elapsed +
+                     ("\n" + info["note"][:76] if info.get("note") else ""))
+        return True
 
     def update(rows):
         live = {row[0] for row in rows} or {0}
         for key in set(buttons) - live:
             buttons.pop(key).destroy()
-        for index, (key, title, state, current) in enumerate(rows or [(0, "No tabs", "Close", False)]):
+            history.pop(key, None)
+        for index, row in enumerate(rows or [(0, "No tabs", "Close", False)]):
+            key, title, state, current = row[:4]
+            info = row[4] if len(row) > 4 else {}
             if current:
                 chosen[0] = key
             if key not in buttons:
                 button = buttons[key] = Gtk.Button()
                 if key:
                     animate_face(button, key)
+                    button.set_has_tooltip(previews[0])
+                    button.connect("query-tooltip", tooltip)
                     button.connect("button-press-event", menu)
                     button.connect("clicked", pick, key)
                 else:
@@ -245,13 +376,21 @@ def dock(target, screen, monitor, Gtk, Gdk, on_pick):
                     button.connect("clicked", lambda *_: target.close(Gtk.get_current_event_time()))
                 box.pack_start(button, False, False, 0)
             button = buttons[key]
-            box.reorder_child(button, index)
-            button.set_tooltip_text(None)
+            box.reorder_child(button, index + 1)
+            button.face = info.get("face", key)
+            button.unread = info.get("unread", 0)
+            button.caption, button.details = title, info
+            last = history.get(key)
+            stamp = (info.get("end"), info.get("question") and info.get("note"))
+            if (stamp[1] and (not last or last[1] != stamp[1])) or (last and stamp[0] and last[0] != stamp[0]):
+                preview(title, state, info, key)
+            history[key] = stamp
+            button.queue_draw()
             button.get_accessible().set_name(title + " · " + state)
             if key and getattr(button, "status", None) != state:
                 button.status = state
                 button.animate()
-        height = min(max(1, len(rows)) * 58 - 6, monitor.get_workarea().height - 24)
+        height = min(max(1, len(rows)) * 58 + 82, monitor.get_workarea().height - 24)
         scroll.set_size_request(52, height)
         edge.resize(52, height)
         edge.show_all()
@@ -260,13 +399,24 @@ def dock(target, screen, monitor, Gtk, Gdk, on_pick):
     def align(*_):
         area = monitor.get_workarea()
         width, height = edge.get_size()
-        edge.move(area.x + area.width - width, area.y + (area.height - height) // 2)
+        center = placement["center"] if placement["center"] is not None else area.y + area.height / 2
+        y = max(area.y, min(int(center - height / 2), area.y + area.height - height))
+        edge.move(area.x if placement["left"] else area.x + area.width - width, y)
+
+    def place_chat():
+        from gi.repository import Wnck
+        area = monitor.get_workarea()
+        _, _, w, h = target.get_geometry()
+        x = area.x + 70 if placement["left"] else area.x + area.width - w - 70
+        y = max(area.y, min(int(placement["center"] - h / 2), area.y + area.height - h))
+        target.set_geometry(Wnck.WindowGravity.STATIC, Wnck.WindowMoveResizeMask.X | Wnck.WindowMoveResizeMask.Y,
+                            x, y, w, h)
 
     # Clip the native X11 window as well as the GTK background.
     def shape(widget, allocation):
         window = widget.get_window()
         if window and allocation.width > 1 and allocation.height > 1:
-            mask = rail_region(allocation.width, allocation.height)
+            mask = rail_region(allocation.width, allocation.height, left=placement["left"])
             window.shape_combine_region(mask, 0, 0)
             window.input_shape_combine_region(mask, 0, 0)
 
@@ -309,6 +459,56 @@ def clip_panel(xid, width, height):
         return xcb.xcb_flush(conn) > 0
     finally:
         xcb.xcb_disconnect(conn)
+
+
+def overview_shortcut(target, display, Gdk, GLib, pick):
+    # A passive X11 grab receives only Ctrl+Alt+J. A conflict leaves the in-app
+    # shortcut and the clickable rail handle available.
+    import ctypes as c
+    mapping = Gdk.Keymap.get_for_display(display)
+    ok, keys = mapping.get_entries_for_keyval(Gdk.KEY_j)
+    if not ok or not keys:
+        return
+    root = Gdk.get_default_root_window().get_xid()
+    lib = c.CDLL("libxcb.so.1")
+    libc = c.CDLL(None)
+    ptr = c.c_void_p
+    libc.free.argtypes = [ptr]
+    lib.xcb_connect.restype = ptr
+    lib.xcb_disconnect.argtypes = [ptr]
+    lib.xcb_get_file_descriptor.argtypes = [ptr]
+    lib.xcb_grab_key_checked.argtypes = [ptr, c.c_uint8, c.c_uint32, c.c_uint16, c.c_uint8, c.c_uint8, c.c_uint8]
+    lib.xcb_request_check.argtypes = [ptr, c.c_uint]
+    lib.xcb_request_check.restype = ptr
+    lib.xcb_poll_for_event.argtypes = [ptr]
+    lib.xcb_poll_for_event.restype = ptr
+    conn = lib.xcb_connect(None, None)
+    if not conn:
+        return
+    for lock in (0, 2, 16, 18):
+        cookie = lib.xcb_grab_key_checked(conn, 0, root, 4 | 8 | lock, keys[0].keycode, 1, 1)
+        error = lib.xcb_request_check(conn, cookie)
+        if error:
+            libc.free(error)
+            lib.xcb_disconnect(conn)
+            return
+
+    def receive(_, condition):
+        if condition & (GLib.IO_HUP | GLib.IO_ERR):
+            lib.xcb_disconnect(conn)
+            return False
+        while True:
+            event = lib.xcb_poll_for_event(conn)
+            if not event:
+                return True
+            try:
+                if c.c_ubyte.from_address(event).value == 2:
+                    pick(-2)
+                    toggle(target, c.c_uint32.from_address(event + 4).value, False)
+            finally:
+                libc.free(event)
+
+    GLib.io_add_watch(lib.xcb_get_file_descriptor(conn), GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, receive)
 
 
 def style_panel(target, display, Gdk):
@@ -383,7 +583,14 @@ def main(marker):
                 target.minimize()
         elif target.is_pinned() and target.is_above():
             try:
-                update = dock(target, screen, monitor, Gtk, Gdk, lambda key: print(key, flush=True))
+                def send_pick(key):
+                    print(key, flush=True)
+
+                update = dock(target, screen, monitor, Gtk, Gdk, send_pick)
+                try:
+                    overview_shortcut(target, display, Gdk, GLib, send_pick)
+                except (OSError, AttributeError, ValueError):
+                    pass
                 pending = bytearray()
 
                 def receive(*_):

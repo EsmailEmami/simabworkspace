@@ -2810,3 +2810,6 @@ gui/float_tabs.py:166 rail_region bounds both the X11 window and its click area 
 ## 318. Flush right rail and separate chat panel · e56df77
 In gui/float_tabs.py:166 keep both right corners square on the rail and round all four on the X11 popup. Reapply the popup shape on resize. Remove overlapping tooltips. gui/static/app.js uses project and conversation in the header and provides a close button for undecorated windows. tests/test_float_tabs.py checks both masks and placement.
 
+## 319. Collapse chat without closing Float · fecb527
+gui/static/app.js sends collapse through gui/server.py float_panel to gui/float_tabs.py dispatch_panel. Minimize the popup and keep the rail alive. Right-click a tab for Close Float. Apply the rounded popup mask after restore and resize with libxcb-shape and a GDK fallback. tests/test_float_tabs.py and tests/js/app_test.js cover the mask and collapse request.
+

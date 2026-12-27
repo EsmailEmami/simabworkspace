@@ -2798,3 +2798,6 @@ In gui/float_tabs.py use GTK draw callbacks with Pycairo and the GI Cairo bridge
 ## 314. Floating chat layout and message previews · 84aa17b
 In gui/static/app.js floatTabs uses the bundled Arabic font, a compact header, directional bubbles and a growing composer. floatMessage reads user text and top-level reply blocks only. Long encoded tokens are abbreviated in previews. Keep unchanged bubbles during streaming. tests/js/app_test.js checks Persian text, attachment filtering, tool exclusion and selection.
 
+## 315. Working tab activity ring · 4f35653
+In gui/float_tabs.py:100 paint_face draws a persistent track with a rotating mint arc for Working. The existing GTK frame callback stops on completion. tests/test_float_tabs.py checks bounds and animation restart. tests/js/app_test.js checks Working and Done on the same tab.
+

@@ -2819,3 +2819,6 @@ In gui/float_tabs.py dock adds a draggable handle, project faces, unread counts,
 ## 321. Live rail dragging and compact overview · 5244cca
 gui/float_tabs.py:282 tracks motion relative to the grab point and snaps on release. fit_panel restores the previous chat height after the overview. gui/static/app.js:8158 places New chat in the header, reuses project faces and updates timers in place. The first tab metadata carries panelHeight in pixels. tests/test_float_tabs.py and tests/js/app_test.js cover motion before release, click threshold, resize and stable rows.
 
+## 322. Rounded frame during collapse · b173bf1
+gui/float_tabs.py:20 reapplies the mask before minimizing and restoring and checks the XCB reply. style_panel refreshes on state or size changes. gui/static/app.js:8080 fades the contents while the outer frame stays fixed. tests/test_float_tabs.py and tests/js/app_test.js cover operation order and exit style retention.
+

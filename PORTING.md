@@ -2813,3 +2813,6 @@ In gui/float_tabs.py:166 keep both right corners square on the rail and round al
 ## 319. Collapse chat without closing Float · fecb527
 gui/static/app.js sends collapse through gui/server.py float_panel to gui/float_tabs.py dispatch_panel. Minimize the popup and keep the rail alive. Right-click a tab for Close Float. Apply the rounded popup mask after restore and resize with libxcb-shape and a GDK fallback. tests/test_float_tabs.py and tests/js/app_test.js cover the mask and collapse request.
 
+## 320. Desktop overview and chat controls · v1.99.41 · fa3be1a
+In gui/float_tabs.py dock adds a draggable handle, project faces, unread counts, optional non-focusing previews and a new-chat button. overview_shortcut requests Ctrl+Alt+J through XCB. The handle opens the same overview if the shortcut is occupied. gui/server.py float_panel validates a fifth metadata field and passes negative selection IDs for new chat and overview. gui/static/app.js floatDetails and showBoard add timing, pin, collapse, file drop, paste, stop, queue, diff and project/provider selection. gui/static/chat.js retains the latest changes and result per chat. Deploy helper, server and scripts together. Tests in tests/test_float_tabs.py, tests/js/app_test.js, tests/js/chat_test.js and tests/test_gui_server.py cover protocol, layout, chat and version.
+

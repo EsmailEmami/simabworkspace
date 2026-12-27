@@ -2807,3 +2807,6 @@ gui/static/app.js:7772 floatQuestions mirrors pending q-card controls for the se
 ## 317. Rounded desktop rail · e3022c2
 gui/float_tabs.py:166 rail_region bounds both the X11 window and its click area on realization and resize. Use 52px buttons and 26px CSS corners. tests/test_float_tabs.py checks single and multiple tabs, all corners and activity ring clearance.
 
+## 318. Flush right rail and separate chat panel · e56df77
+In gui/float_tabs.py:166 keep both right corners square on the rail and round all four on the X11 popup. Reapply the popup shape on resize. Remove overlapping tooltips. gui/static/app.js uses project and conversation in the header and provides a close button for undecorated windows. tests/test_float_tabs.py checks both masks and placement.
+

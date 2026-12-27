@@ -7962,6 +7962,7 @@
         doc.title = 'Workspace tabs';
         if (result.rail) {
           rail = true;
+          doc.body.classList.add('rail-panel');
           dismiss.title = 'Hide chat';
           dismiss.setAttribute('aria-label', dismiss.title);
           list.hidden = true;
@@ -7979,6 +7980,7 @@
       [hidden]{display:none!important}
       body{margin:0;background:#101011;color:#f4f4f5;color-scheme:dark;font:14px/1.75 Geist,Arabic,sans-serif;
         display:flex;height:100vh;flex-direction:column;overflow:hidden}
+      body.rail-panel{clip-path:inset(0 round 24px);border-radius:24px}
       header,footer,nav button{display:flex;align-items:center;gap:10px}
       header{padding:16px 14px 8px 19px;gap:8px}
       header b{font-size:11px}
@@ -8074,9 +8076,10 @@
       .board pre,.gl{font:12px/1.6 monospace;white-space:pre-wrap;overflow-wrap:anywhere}
       .add{color:#99e7bd;background:#153024}.del{color:#ffa7a7;background:#351e25}.hunk,.meta{color:#80bbff}
       @media(prefers-reduced-motion:no-preference){
-        .reveal{animation:enter .19s ease-out}
-        .leaving{animation:enter .13s ease-in reverse both}
-        @keyframes enter{from{opacity:.4;transform:translateX(var(--slide,18px)) scale(.975)}}
+        body.reveal > *{animation:float-in .17s ease-out}
+        body.leaving > *{animation:float-out .12s ease-in both}
+        @keyframes float-in{from{opacity:.45;transform:translateX(var(--slide,12px))}}
+        @keyframes float-out{to{opacity:.3}}
       }
       footer button{background:#8de5cc;color:#13201d;font-weight:600}
       footer button:hover{background:#acf9e5}
@@ -8107,8 +8110,10 @@
         doc.body.classList.add('leaving');
         clearTimeout(collapseTimer);
         collapseTimer = setTimeout(function () {
-          doc.body.classList.remove('leaving');
-          if (rail && !win.closed) api('POST', 'float-tabs', { marker: marker, action: 'collapse' }).catch(fail);
+          if (!rail || win.closed) return cancelCollapse();
+          api('POST', 'float-tabs', { marker: marker, action: 'collapse' }).then(function (result) {
+            if (result.closed || result.pinned === false) cancelCollapse();
+          }).catch(function (err) { cancelCollapse(); fail(err); });
         }, 135);
       } }, '×');
     var header = h('header', null, avatar, h('div', null, heading, context), status, open, dismiss);
@@ -8233,6 +8238,9 @@
     }
     window.addEventListener('keydown', shortcut);
     win.addEventListener('keydown', shortcut);
+    if (doc.addEventListener) doc.addEventListener('visibilitychange', function () {
+      if (!doc.hidden) cancelCollapse();
+    });
     win.addEventListener('focus', function () {
       cancelCollapse();
       if (!rail || !doc.body.style.setProperty) return;

@@ -355,6 +355,8 @@ const tests = {
       dismiss.click();
       await new Promise(resolve => setTimeout(resolve, 160));
       await settle();
+      assert.ok(doc.body.classList.contains('rail-panel'));
+      assert.ok(doc.body.classList.contains('leaving'), 'retain exit style until hidden');
       const collapse = calls.find(c => c.url === '/api/float-tabs' && c.body.action === 'collapse');
       assert.strictEqual(collapse.body.marker, calls.find(c => c.url === '/api/float-tabs').body.marker);
       SW.S.tabs.shift();

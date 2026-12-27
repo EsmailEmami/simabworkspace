@@ -17,12 +17,25 @@ def position(window, area, geometry):
                         x, y, width, height)
 
 
+def keep_round(target):
+    # The compositor snapshots the window as soon as it receives minimize.
+    callback = getattr(target, "_float_shape", None)
+    if callback:
+        callback()
+
+
+def minimize_panel(target):
+    keep_round(target)
+    target.minimize()
+
+
 def toggle(target, timestamp, same=True):
     if target.is_minimized():
+        keep_round(target)
         target.unminimize(timestamp)
         target.activate(timestamp)
     elif same:
-        target.minimize()
+        minimize_panel(target)
     else:
         target.activate(timestamp)
 
@@ -491,9 +504,11 @@ def clip_panel(xid, width, height):
     xcb.xcb_connect.argtypes = [c.c_char_p, c.c_void_p]
     xcb.xcb_connect.restype = c.c_void_p
     xcb.xcb_disconnect.argtypes = [c.c_void_p]
-    xcb.xcb_flush.argtypes = [c.c_void_p]
+    xcb.xcb_request_check.argtypes = [c.c_void_p, c.c_uint]
+    xcb.xcb_request_check.restype = c.c_void_p
     xcb.xcb_connection_has_error.argtypes = [c.c_void_p]
-    shape.xcb_shape_rectangles.argtypes = [c.c_void_p, c.c_uint8, c.c_uint8, c.c_uint8,
+    shape.xcb_shape_rectangles_checked.restype = c.c_uint
+    shape.xcb_shape_rectangles_checked.argtypes = [c.c_void_p, c.c_uint8, c.c_uint8, c.c_uint8,
                                            c.c_uint32, c.c_int16, c.c_int16, c.c_uint32, c.c_char_p]
     rects = panel_rectangles(width, height)
     conn = xcb.xcb_connect(None, None)
@@ -502,8 +517,12 @@ def clip_panel(xid, width, height):
     try:
         if xcb.xcb_connection_has_error(conn):
             return False
-        shape.xcb_shape_rectangles(conn, 0, 0, 0, xid, 0, 0, len(rects) // 8, rects)
-        return xcb.xcb_flush(conn) > 0
+        cookie = shape.xcb_shape_rectangles_checked(conn, 0, 0, 0, xid, 0, 0, len(rects) // 8, rects)
+        error = xcb.xcb_request_check(conn, cookie)
+        if error:
+            c.CDLL(None).free(c.c_void_p(error))
+            return False
+        return True
     finally:
         xcb.xcb_disconnect(conn)
 
@@ -572,11 +591,11 @@ def style_panel(target, display, Gdk):
     from gi.repository import GLib
     timer = [None]
 
+    size = [None]
+
     def apply():
-        timer[0] = None
-        if target.is_minimized():
-            return False
         _, _, width, height = target.get_client_window_geometry()
+        size[0] = (width, height)
         if width > 1 and height > 1:
             try:
                 if clip_panel(target.get_xid(), width, height):
@@ -584,13 +603,23 @@ def style_panel(target, display, Gdk):
             except (OSError, AttributeError):
                 pass
             panel.shape_combine_region(rail_region(width, height, panel=True), 0, 0)
+            display.sync()
+
+    def settle():
+        timer[0] = None
+        if not target.is_minimized():
+            apply()
         return False
 
-    def reshape(*_):
+    def reshape(*args):
+        if len(args) == 1 and target.get_client_window_geometry()[2:] == size[0]:
+            return
         if timer[0]:
             GLib.source_remove(timer[0])
-        timer[0] = GLib.timeout_add(150, apply)
+        apply()
+        timer[0] = GLib.timeout_add(150, settle)
 
+    target._float_shape = apply
     target.connect("geometry-changed", reshape)
     target.connect("state-changed", reshape)
     reshape()
@@ -598,7 +627,8 @@ def style_panel(target, display, Gdk):
 
 def dispatch_panel(target, update, message):
     if message == "collapse":
-        target.minimize()
+        if not target.is_minimized():
+            minimize_panel(target)
     else:
         update(message)
 
@@ -627,7 +657,7 @@ def main(marker):
                 monitor = display.get_monitor_at_point(x + width // 2, y + height // 2)
                 style_panel(target, display, Gdk)
                 position(target, monitor.get_workarea(), Wnck)
-                target.minimize()
+                minimize_panel(target)
         elif target.is_pinned() and target.is_above():
             try:
                 def send_pick(key):

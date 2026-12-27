@@ -147,6 +147,10 @@ class FloatingTabs(unittest.TestCase):
 
     def test_edge_button_toggles_panel(self):
         window = Mock()
+        order = []
+        window._float_shape = lambda: order.append("shape")
+        window.unminimize.side_effect = lambda *_: order.append("restore")
+        window.minimize.side_effect = lambda: order.append("hide")
         window.is_minimized.return_value = True
         float_tabs.toggle(window, 123)
         window.unminimize.assert_called_once_with(123)
@@ -154,6 +158,7 @@ class FloatingTabs(unittest.TestCase):
         window.is_minimized.return_value = False
         float_tabs.toggle(window, 456)
         window.minimize.assert_called_once_with()
+        self.assertEqual(order, ["shape", "restore", "shape", "hide"])
 
     def test_popup_mask_and_collapse(self):
         import struct
@@ -166,7 +171,12 @@ class FloatingTabs(unittest.TestCase):
         self.assertEqual(sum(r[3] for r in rects), 562)
         self.assertEqual(max(r[2] for r in rects), 405)
         target, update = Mock(), Mock()
+        target.is_minimized.return_value = False
+        order = []
+        target._float_shape = lambda: order.append("shape")
+        target.minimize.side_effect = lambda: order.append("minimize")
         float_tabs.dispatch_panel(target, update, "collapse")
+        self.assertEqual(order, ["shape", "minimize"])
         target.minimize.assert_called_once_with()
         target.close.assert_not_called()
         update.assert_not_called()

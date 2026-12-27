@@ -2783,3 +2783,6 @@ In `gui/static/app.js`, add a fixed top approval dock that holds the live permis
 ## 309. Make the approval dock readable and tied to its chat · v1.99.39
 In `gui/static/chat.js`, shorten the visible Bash/Run summary and fold the full request under “Review full request”. In `gui/static/app.js`, label the dock with the chat title and project and move pending cards into it only while another chat is active (return them to the chat when selected). Refine spacing, contrast and wrapping in `gui/static/app.css`. `tests/js/chat_test.js` covers the short command summary and folded details.
 
+## 310. Floating tabs across desktops · v1.99.40 · d28bacf
+The Float button in gui/static/app.js opens a separate window with live tab status, recent chat text and a shared draft. It calls the original chat submit action. Keep the main app open. On Linux the local POST /api/float-tabs route in gui/server.py validates a random window marker and runs gui/float_tabs.py. GTK 3 and libwnck via Python GI pin the matching X11 window above other windows at the lower right of its monitor. Block the route on web. Other supported browsers use Document Picture-in-Picture. Tests in tests/test_float_tabs.py and tests/js/app_test.js cover placement, access, selection and sending.
+

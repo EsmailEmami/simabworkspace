@@ -7799,11 +7799,42 @@
     }
     floatingWindow = win;
     var doc = win.document, selected = S.active, previous = '', preview = '';
+    var rail = false, numbers = new WeakMap(), serial = 0, sent = '', updating = false;
+    function number(tab) {
+      if (!numbers.has(tab)) numbers.set(tab, ++serial);
+      return numbers.get(tab);
+    }
+    async function waitForTab() {
+      while (rail && !win.closed) {
+        try {
+          var event = await api('POST', 'float-tabs', { marker: marker, action: 'wait' });
+          if (event.closed || win.closed) { rail = false; return; }
+          if (event.selected) {
+            var tab = S.tabs.find(function (t) { return number(t) === event.selected; });
+            if (tab && tab !== selected) { selected = tab; preview = ''; refresh(); }
+          }
+        } catch (_) { await new Promise(function (resolve) { setTimeout(resolve, 1500); }); }
+      }
+    }
+    function syncRail() {
+      if (!rail || updating) return;
+      var rows = S.tabs.map(function (t) {
+        return [number(t), [t.info.spec.project, t.info.title].filter(Boolean).join(' · ').slice(0, 240),
+          String(floatingStatus(t)), t === selected];
+      });
+      var signature = JSON.stringify(rows);
+      if (signature === sent) return;
+      updating = true;
+      api('POST', 'float-tabs', { marker: marker, action: 'update', rows: rows }).then(function () {
+        sent = signature;
+      }).catch(function () {}).finally(function () { updating = false; });
+    }
     doc.title = marker ? 'Simab Float ' + marker : 'Workspace tabs';
     if (marker) {
       api('POST', 'float-tabs', { marker: marker }).catch(function () { return {}; }).then(function (result) {
         if (win.closed || win.document !== doc) return;
         doc.title = 'Workspace tabs';
+        if (result.rail) { rail = true; list.hidden = true; refresh(); waitForTab(); }
         if (!result.pinned) doc.body.prepend(h('small', null, 'Could not pin automatically. Use the window menu to keep above and on all workspaces.'));
       });
     }
@@ -7836,7 +7867,8 @@
     var open = h('button', { onclick: function () {
       if (S.tabs.includes(selected)) { window.focus(); activate(selected); }
     } }, 'Open ↗');
-    doc.body.append(list, feed, h('footer', null, input, send, open));
+    var header = h('strong', { dir: 'auto', hidden: true, style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap' });
+    doc.body.append(header, list, feed, h('footer', null, input, send, open));
     function editable() {
       return S.tabs.includes(selected) && selected.msgs && selected.ta && selected.submit && !selected.watching &&
         !selected.trBusy && !selected.gone && !selected.attachments.length && !selected.ta.disabled;
@@ -7848,6 +7880,7 @@
     };
     function refresh() {
       if (!S.tabs.includes(selected)) selected = S.tabs[0];
+      syncRail();
       var rows = S.tabs.map(function (t) {
         return [t.info.id, t.info.title, t.info.spec.project, floatingStatus(t), t === selected];
       });
@@ -7865,6 +7898,10 @@
         });
       }
       open.disabled = !selected;
+      if (rail) {
+        header.hidden = false;
+        header.textContent = selected ? number(selected) + ' · ' + (selected.info.title || selected.info.spec.kind) : 'No open tabs';
+      }
       input.hidden = send.hidden = !editable();
       var draft = input.hidden ? '' : selected.ta.value;
       if (input.value !== draft) input.value = draft;
@@ -7887,6 +7924,7 @@
     function closeFloat() { if (!win.closed) win.close(); }
     win.addEventListener('pagehide', function () {
       window.removeEventListener('pagehide', closeFloat);
+      rail = false;
       win.clearInterval(timer);
       if (floatingWindow === win) floatingWindow = null;
     });

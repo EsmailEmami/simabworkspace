@@ -22,7 +22,21 @@ class FloatingTabs(unittest.TestCase):
         edge = gtk.Window.return_value
         edge.get_size.return_value = (44, 48)
         monitor.get_workarea.return_value = SimpleNamespace(x=1920, y=30, width=1920, height=1050)
-        float_tabs.dock(target, screen, monitor, gtk, gdk, Mock())
+        gtk.Box.return_value.get_children.return_value = []
+        picked = Mock()
+        update = float_tabs.dock(target, screen, monitor, gtk, gdk, picked)
+        update([[1, "A", "Working", True], [2, "B", "Attention", False]])
+        self.assertEqual([c.kwargs["label"] for c in gtk.Button.call_args_list], ["1↻", "2!"])
+        button = gtk.Button.return_value
+        target.is_minimized.return_value = False
+        button.connect.call_args.args[1](button, 2)
+        picked.assert_called_once_with(2)
+        target.activate.assert_called_once()
+        target.minimize.assert_not_called()
+        button.connect.call_args.args[1](button, 2)
+        target.minimize.assert_called_once()
+        update([[2, "B", "Done", True]])
+        gtk.Button.assert_called_with(label="2✓")
         edge.set_decorated.assert_called_once_with(False)
         edge.stick.assert_called_once_with()
         edge.set_keep_above.assert_called_once_with(True)
@@ -40,7 +54,17 @@ class FloatingTabs(unittest.TestCase):
         float_tabs.toggle(window, 456)
         window.minimize.assert_called_once_with()
 
-    @patch.object(server.subprocess, "run")
+    def test_exchange(self):
+        import queue
+        process, events = Mock(), queue.Queue()
+        with patch.dict(server._float_panels, {"one": (process, events)}):
+            server.float_panel("one", "update", [[4, "Title", "New", True]])
+            process.stdin.write.assert_called_once_with(b'[[4, "Title", "New", true]]\n')
+            events.put(b"4")
+            self.assertEqual(server.float_panel("one", "wait", None), {"selected": 4})
+            self.assertEqual(server.float_panel("two", "wait", None), {"closed": True})
+
+    @patch.object(server, "float_panel")
     def test_only_local_generated_marker(self, run):
         handler = Mock()
         handler.app.web = True
@@ -55,8 +79,7 @@ class FloatingTabs(unittest.TestCase):
             request()
         run.assert_not_called()
         handler._body.return_value = {"marker": "a" * 32}
-        run.return_value.returncode = 0
+        run.return_value = {"pinned": True}
         with patch.dict(server.os.environ, DISPLAY=":0"), patch.object(server.sys, "platform", "linux"):
             self.assertTrue(request()["pinned"])
-            run.return_value.returncode = 1
-            self.assertFalse(request()["pinned"])
+            run.assert_called_once_with("a" * 32, "start", None)

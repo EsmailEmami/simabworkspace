@@ -19547,6 +19547,57 @@ MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=ut
         ".webmanifest": "application/manifest+json", ".crt": "application/x-x509-ca-cert"}
 
 
+_float_panels = {}
+
+
+def float_panel(marker, action, rows):
+    import queue
+    if action == "start":
+        if marker in _float_panels:
+            return {"pinned": False}
+        proc = subprocess.Popen([sys.executable, str(Path(__file__).with_name("float_tabs.py")), marker],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        events = queue.Queue()
+        _float_panels[marker] = (proc, events)
+
+        def listen():
+            try:
+                for line in proc.stdout:
+                    events.put(line.strip())
+            finally:
+                _float_panels.pop(marker, None)
+                events.put(None)
+                proc.wait()
+                proc.stdout.close()
+                proc.stdin.close()
+
+        threading.Thread(target=listen, daemon=True).start()
+        try:
+            if events.get(timeout=5) == b"ready":
+                return {"pinned": True, "rail": True}
+        except queue.Empty:
+            proc.terminate()
+        return {"pinned": False}
+
+    panel = _float_panels.get(marker)
+    if not panel:
+        return {"closed": True}
+    proc, events = panel
+    if action == "wait":
+        try:
+            key = events.get(timeout=15)
+            return {"selected": int(key)} if key else {"closed": True}
+        except queue.Empty:
+            return {}
+    if action == "update" and isinstance(rows, list) and all(
+            isinstance(r, list) and len(r) == 4 and type(r[0]) is int and
+            all(isinstance(v, str) for v in r[1:3]) and isinstance(r[3], bool) for r in rows):
+        proc.stdin.write(json.dumps(rows).encode() + b"\n")
+        proc.stdin.flush()
+        return {}
+    raise ApiError(400, "Invalid floating tabs")
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = f"{APP}/{VERSION}"
     app: App = None   # set on the subclass
@@ -19867,10 +19918,9 @@ class Handler(BaseHTTPRequestHandler):
             if not sys.platform.startswith("linux") or not os.environ.get("DISPLAY"):
                 return {"pinned": False}
             try:
-                result = subprocess.run([sys.executable, str(Path(__file__).with_name("float_tabs.py")), marker],
-                                        timeout=5, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                return {"pinned": result.returncode == 0}
-            except (OSError, subprocess.TimeoutExpired):
+                body = self._body()
+                return float_panel(marker, body.get("action", "start"), body.get("rows"))
+            except (OSError, ValueError):
                 return {"pinned": False}
         if route == ("POST", "client-error"):
             return app.client_error(self._body())

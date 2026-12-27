@@ -107,7 +107,12 @@ global.fetch = (url, opts) => {
   const body = opts && typeof opts.body === 'string' ? JSON.parse(opts.body) : opts && opts.body;
   calls.push({ method, url, body, headers: opts && opts.headers });
   let res = {};
-  if (url === '/api/float-tabs') res = { pinned: true };
+  if (url === '/api/float-tabs') {
+    if (body.action === 'wait') {
+      if (calls.filter(c => c.url === url && c.body.action === 'wait').length > 1) return new Promise(() => {});
+      res = { selected: 2 };
+    } else res = { pinned: true, rail: true };
+  }
   else if (url === '/api/state') res = state;
   else if (url === '/api/projects') res = { projects: state.projects };
   else if (url.startsWith('/api/status')) res = { ssh: 'ok', daemon: true };
@@ -325,7 +330,9 @@ const tests = {
   async 'floating tabs pin a single Linux popup on the current monitor'() {
     await settle();
     const old = [navigator.platform, global.screen, window.open, SW.S.web];
-    let cleanup, count = 0, focused = 0, features;
+    let cleanup, count = 0, focused = 0, features, refresh;
+    const saved = SW.S.tabs;
+    SW.S.tabs = ['First', 'Second'].map(title => ({ info: { title, spec: { kind: 'terminal' } }, el: new Element('div') }));
     const doc = { head: new Element('head'), body: new Element('body') };
     try {
       navigator.platform = 'Linux x86_64';
@@ -334,7 +341,7 @@ const tests = {
       window.open = (url, name, options) => {
         count++; features = options;
         return { document: doc, focus() { focused++; }, addEventListener(k, fn) { cleanup = fn; },
-          setInterval() {}, clearInterval() {} };
+          setInterval(fn) { refresh = fn; }, clearInterval() {} };
       };
       const btn = document.body.querySelector('#btn-float-tabs');
       btn.click();
@@ -342,10 +349,17 @@ const tests = {
       assert.ok(features.includes('left=3450,top=580'));
       assert.match(calls.find(c => c.url === '/api/float-tabs').body.marker, /^[a-f0-9]{32}$/);
       assert.strictEqual(doc.title, 'Workspace tabs');
+      assert.strictEqual(doc.body.querySelector('strong').textContent, '2 · Second');
+      SW.S.tabs.shift();
+      refresh();
+      await settle();
+      const updates = calls.filter(c => c.url === '/api/float-tabs' && c.body.action === 'update');
+      assert.deepStrictEqual(updates.at(-1).body.rows, [[2, 'Second', 'terminal', true]]);
       btn.click();
       assert.strictEqual(count, 1);
       assert.strictEqual(focused, 1);
     } finally {
+      SW.S.tabs = saved;
       [navigator.platform, global.screen, window.open, SW.S.web] = old;
       if (cleanup) cleanup();
     }

@@ -7924,7 +7924,14 @@
       api('POST', 'float-tabs', { marker: marker }).catch(function () { return {}; }).then(function (result) {
         if (win.closed || win.document !== doc) return;
         doc.title = 'Workspace tabs';
-        if (result.rail) { rail = true; list.hidden = true; refresh(); waitForTab(); }
+        if (result.rail) {
+          rail = true;
+          dismiss.title = 'Hide chat';
+          dismiss.setAttribute('aria-label', dismiss.title);
+          list.hidden = true;
+          refresh();
+          waitForTab();
+        }
         if (!result.pinned) doc.body.prepend(h('small', null, 'Could not pin automatically. Use the window menu to keep above and on all workspaces.'));
       });
     }
@@ -8012,7 +8019,10 @@
     var avatar = h('i'), heading = h('strong', { dir: 'auto' }), context = h('small', { dir: 'auto' });
     var status = h('b'), composer = h('footer', null, input, send);
     var dismiss = h('button', { title: 'Close Float', 'aria-label': 'Close Float',
-      onclick: function () { win.close(); } }, '×');
+      onclick: function () {
+        if (!rail) return win.close();
+        api('POST', 'float-tabs', { marker: marker, action: 'collapse' }).catch(fail);
+      } }, '×');
     var header = h('header', null, avatar, h('div', null, heading, context), status, open, dismiss);
     var hint = h('small', { hidden: true, style: 'padding:12px 16px;text-align:center' });
     var questions = h('div', { class: 'questions', hidden: true });

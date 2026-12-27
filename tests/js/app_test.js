@@ -350,6 +350,12 @@ const tests = {
       assert.match(calls.find(c => c.url === '/api/float-tabs').body.marker, /^[a-f0-9]{32}$/);
       assert.strictEqual(doc.title, 'Workspace tabs');
       assert.strictEqual(doc.body.querySelector('strong').textContent, 'Second');
+      const dismiss = doc.body.querySelector('header').querySelectorAll('button').at(-1);
+      assert.strictEqual(dismiss.title, 'Hide chat');
+      dismiss.click();
+      await settle();
+      const collapse = calls.find(c => c.url === '/api/float-tabs' && c.body.action === 'collapse');
+      assert.strictEqual(collapse.body.marker, calls.find(c => c.url === '/api/float-tabs').body.marker);
       SW.S.tabs.shift();
       refresh();
       await settle();

@@ -19589,6 +19589,10 @@ def float_panel(marker, action, rows):
             return {"selected": int(key)} if key else {"closed": True}
         except queue.Empty:
             return {}
+    if action == "collapse":
+        proc.stdin.write(b'"collapse"\n')
+        proc.stdin.flush()
+        return {}
     if action == "update" and isinstance(rows, list) and all(
             isinstance(r, list) and len(r) == 4 and type(r[0]) is int and
             all(isinstance(v, str) for v in r[1:3]) and isinstance(r[3], bool) for r in rows):

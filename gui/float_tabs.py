@@ -206,6 +206,19 @@ def dock(target, screen, monitor, Gtk, Gdk, on_pick):
     edge.add(scroll)
     chosen = [None]
 
+    def menu(widget, event):
+        if event.button != 3:
+            return False
+        popup = Gtk.Menu()
+        close = Gtk.MenuItem(label="Close Float")
+        close.connect("activate", lambda *_: target.close(Gtk.get_current_event_time()))
+        popup.append(close)
+        popup.attach_to_widget(widget, None)
+        popup.connect("selection-done", lambda m: m.destroy())
+        popup.show_all()
+        popup.popup_at_pointer(event)
+        return True
+
     def pick(_, key):
         same = chosen[0] == key
         chosen[0] = key
@@ -225,6 +238,7 @@ def dock(target, screen, monitor, Gtk, Gdk, on_pick):
                 button = buttons[key] = Gtk.Button()
                 if key:
                     animate_face(button, key)
+                    button.connect("button-press-event", menu)
                     button.connect("clicked", pick, key)
                 else:
                     button.set_label("×")
@@ -265,6 +279,38 @@ def dock(target, screen, monitor, Gtk, Gdk, on_pick):
     return update
 
 
+def panel_rectangles(width, height):
+    import struct
+    region = rail_region(width, height, panel=True)
+    return b"".join(struct.pack("=hhHH", r.x, r.y, r.width, r.height)
+                    for r in (region.get_rectangle(i) for i in range(region.num_rectangles())))
+
+
+def clip_panel(xid, width, height):
+    # GDK can cache foreign window shapes. Submit the bounding mask directly.
+    import ctypes as c
+    xcb = c.CDLL("libxcb.so.1")
+    shape = c.CDLL("libxcb-shape.so.0")
+    xcb.xcb_connect.argtypes = [c.c_char_p, c.c_void_p]
+    xcb.xcb_connect.restype = c.c_void_p
+    xcb.xcb_disconnect.argtypes = [c.c_void_p]
+    xcb.xcb_flush.argtypes = [c.c_void_p]
+    xcb.xcb_connection_has_error.argtypes = [c.c_void_p]
+    shape.xcb_shape_rectangles.argtypes = [c.c_void_p, c.c_uint8, c.c_uint8, c.c_uint8,
+                                           c.c_uint32, c.c_int16, c.c_int16, c.c_uint32, c.c_char_p]
+    rects = panel_rectangles(width, height)
+    conn = xcb.xcb_connect(None, None)
+    if not conn:
+        return False
+    try:
+        if xcb.xcb_connection_has_error(conn):
+            return False
+        shape.xcb_shape_rectangles(conn, 0, 0, 0, xid, 0, 0, len(rects) // 8, rects)
+        return xcb.xcb_flush(conn) > 0
+    finally:
+        xcb.xcb_disconnect(conn)
+
+
 def style_panel(target, display, Gdk):
     # A browser popup can have its own frame outside the HTML viewport.
     import gi
@@ -276,17 +322,38 @@ def style_panel(target, display, Gdk):
     if not panel:
         return
     panel.set_decorations(Gdk.WMDecoration(0))
-    size = []
+    from gi.repository import GLib
+    timer = [None]
+
+    def apply():
+        timer[0] = None
+        if target.is_minimized():
+            return False
+        _, _, width, height = target.get_client_window_geometry()
+        if width > 1 and height > 1:
+            try:
+                if clip_panel(target.get_xid(), width, height):
+                    return False
+            except (OSError, AttributeError):
+                pass
+            panel.shape_combine_region(rail_region(width, height, panel=True), 0, 0)
+        return False
 
     def reshape(*_):
-        _, _, width, height = target.get_client_window_geometry()
-        if width < 2 or height < 2 or size == [width, height]:
-            return
-        size[:] = [width, height]
-        panel.shape_combine_region(rail_region(width, height, panel=True), 0, 0)
+        if timer[0]:
+            GLib.source_remove(timer[0])
+        timer[0] = GLib.timeout_add(150, apply)
 
     target.connect("geometry-changed", reshape)
+    target.connect("state-changed", reshape)
     reshape()
+
+
+def dispatch_panel(target, update, message):
+    if message == "collapse":
+        target.minimize()
+    else:
+        update(message)
 
 
 def main(marker):
@@ -328,7 +395,7 @@ def main(marker):
                     while b"\n" in pending:
                         line, _, rest = pending.partition(b"\n")
                         pending[:] = rest
-                        update(json.loads(line))
+                        dispatch_panel(target, update, json.loads(line))
                     return True
 
                 GLib.io_add_watch(0, GLib.IO_IN | GLib.IO_HUP, receive)

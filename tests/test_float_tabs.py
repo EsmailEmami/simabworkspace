@@ -112,12 +112,30 @@ class FloatingTabs(unittest.TestCase):
         float_tabs.toggle(window, 456)
         window.minimize.assert_called_once_with()
 
+    def test_popup_mask_and_collapse(self):
+        import struct
+        try:
+            rects = list(struct.iter_unpack("=hhHH", float_tabs.panel_rectangles(405, 562)))
+        except ImportError:
+            self.skipTest("optional Linux desktop renderer")
+        self.assertGreater(rects[0][0], 0)
+        self.assertGreater(rects[-1][0], 0)
+        self.assertEqual(sum(r[3] for r in rects), 562)
+        self.assertEqual(max(r[2] for r in rects), 405)
+        target, update = Mock(), Mock()
+        float_tabs.dispatch_panel(target, update, "collapse")
+        target.minimize.assert_called_once_with()
+        target.close.assert_not_called()
+        update.assert_not_called()
+
     def test_exchange(self):
         import queue
         process, events = Mock(), queue.Queue()
         with patch.dict(server._float_panels, {"one": (process, events)}):
             server.float_panel("one", "update", [[4, "Title", "New", True]])
             process.stdin.write.assert_called_once_with(b'[[4, "Title", "New", true]]\n')
+            server.float_panel("one", "collapse", None)
+            process.stdin.write.assert_called_with(b'"collapse"\n')
             events.put(b"4")
             self.assertEqual(server.float_panel("one", "wait", None), {"selected": 4})
             self.assertEqual(server.float_panel("two", "wait", None), {"closed": True})

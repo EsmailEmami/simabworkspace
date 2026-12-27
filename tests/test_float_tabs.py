@@ -63,9 +63,25 @@ class FloatingTabs(unittest.TestCase):
                 self.assertGreaterEqual(y, -24)
                 self.assertLessEqual(x + w, 26)
                 self.assertLessEqual(y + h, 24)
+                if state == "Working":
+                    self.assertGreaterEqual(min(w, h), 43)
                 if state == "idle":
                     shapes.add((x, y, w, h))
         self.assertGreaterEqual(len(shapes), 4)
+
+    def test_working_ring_stops_on_completion(self):
+        button = Mock(status="Working")
+        float_tabs.animate_face(button, 1)
+        button.animate()
+        tick = button.add_tick_callback.call_args.args[0]
+        clock = Mock()
+        clock.get_frame_time.return_value = 1000000
+        self.assertTrue(tick(button, clock))
+        button.status = "Done"
+        self.assertFalse(tick(button, clock))
+        button.status = "Working"
+        button.animate()
+        self.assertEqual(button.add_tick_callback.call_count, 2)
 
     def test_edge_button_toggles_panel(self):
         window = Mock()

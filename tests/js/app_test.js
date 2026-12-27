@@ -355,6 +355,16 @@ const tests = {
       await settle();
       const updates = calls.filter(c => c.url === '/api/float-tabs' && c.body.action === 'update');
       assert.deepStrictEqual(updates.at(-1).body.rows, [[2, 'Second', 'terminal', true]]);
+      SW.S.tabs[0].busy = true;
+      refresh();
+      await settle();
+      const latest = () => calls.filter(c => c.url === '/api/float-tabs' && c.body.action === 'update').at(-1).body.rows;
+      assert.deepStrictEqual(latest(), [[2, 'Second', 'Working', true]]);
+      SW.S.tabs[0].busy = false;
+      SW.S.tabs[0].el.classList.add('done');
+      refresh();
+      await settle();
+      assert.deepStrictEqual(latest(), [[2, 'Second', 'Done', true]]);
       btn.click();
       assert.strictEqual(count, 1);
       assert.strictEqual(focused, 1);

@@ -97,7 +97,23 @@ def paint_face(cr, key, state, hover, phase):
             cr.line_to(x - hover, dy + 2)
             cr.stroke()
     cr.restore()
-    if state in ("Attention", "New", "Done"):
+    if state == "Working":
+        # Keep the activity signal legible even when the compositor pauses frames.
+        cr.save()
+        cr.set_line_width(2.5)
+        cr.set_line_cap(cairo.LINE_CAP_ROUND)
+        cr.arc(0, 0, 20.5, 0, math.tau)
+        cr.set_source_rgb(.12, .42, .38)
+        cr.stroke()
+        angle = phase * 1.6
+        cr.arc(0, 0, 20.5, angle - 2.5, angle)
+        cr.set_source_rgb(.24, 1, .78)
+        cr.stroke()
+        cr.arc(20.5 * math.cos(angle), 20.5 * math.sin(angle), 2.5, 0, math.tau)
+        cr.set_source_rgb(.9, 1, .96)
+        cr.fill()
+        cr.restore()
+    elif state in ("Attention", "New", "Done"):
         cr.save()
         cr.translate(12, 11)
         cr.arc(0, 0, 8, 0, math.tau)

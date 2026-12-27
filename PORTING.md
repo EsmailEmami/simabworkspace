@@ -2789,3 +2789,6 @@ The Float button in gui/static/app.js opens a separate window with live tab stat
 ## 311. Collapse the floating panel to the right screen edge · c74f2b7
 In gui/float_tabs.py minimize the X11 panel on discovery and keep a borderless GTK control centered on the right edge of the same monitor. Click to restore or minimize. Closing the panel removes the control. Fork before GTK initialization and acknowledge readiness over a pipe to preserve the installed server timeout. tests/test_float_tabs.py covers positioning, toggling and cleanup.
 
+## 312. One button per open tab on the desktop edge · 055099b
+Replace the shared GTK launcher with a scrollable column of colored buttons in gui/float_tabs.py. Each button identifies one tab by number, tooltip and live status. Toggle on repeat click and switch directly on another button. gui/static/app.js keeps stable numbers per tab object and sends changed rows to the local float-tabs endpoint. gui/server.py owns the helper and its pipes, replacing the fork in section 311. Restart the installed backend and frontend together. Tests in tests/test_float_tabs.py and tests/js/app_test.js cover the pipe protocol, button events and tab removal.
+

@@ -8,7 +8,7 @@ import time
 
 def position(window, area, geometry):
     _, _, width, height = window.get_geometry()
-    x = area.x + max(0, area.width - width - 54)
+    x = area.x + max(0, area.width - width - 70)
     y = area.y + max(0, (area.height - height) // 2)
     window.pin()
     window.make_above()
@@ -163,14 +163,14 @@ def animate_face(button, key):
     button.animate = start
 
 
-def rail_region(width, height):
+def rail_region(width, height, panel=False):
     import cairo
-    radius = min(width, height) / 2
+    radius = min(width / 2, height / 2, 24 if panel else 26)
     region = cairo.Region()
     for y in range(height):
         dy = max(0, radius - min(y + .5, height - y - .5))
         inset = int(radius - math.sqrt(radius * radius - dy * dy))
-        region.union(cairo.RectangleInt(inset, y, width - 2 * inset, 1))
+        region.union(cairo.RectangleInt(inset, y, width - (2 if panel else 1) * inset, 1))
     return region
 
 
@@ -196,7 +196,7 @@ def dock(target, screen, monitor, Gtk, Gdk, on_pick):
     scroll.add(box)
     style = Gtk.CssProvider()
     style.load_from_data(b"""
-      window#simab-edge {background: #121214; border-radius: 26px; box-shadow: none; border: none;}
+      window#simab-edge {background: #121214; border-radius: 26px 0 0 26px; box-shadow: none; border: none;}
       #simab-edge viewport, #simab-edge scrolledwindow {background: transparent; border: none;}
       #simab-edge button {background: transparent; border: none; padding: 0;
         min-width: 52px; min-height: 52px; box-shadow: none; color: #ddd;}
@@ -232,7 +232,7 @@ def dock(target, screen, monitor, Gtk, Gdk, on_pick):
                 box.pack_start(button, False, False, 0)
             button = buttons[key]
             box.reorder_child(button, index)
-            button.set_tooltip_text(title + "\n" + state)
+            button.set_tooltip_text(None)
             button.get_accessible().set_name(title + " · " + state)
             if key and getattr(button, "status", None) != state:
                 button.status = state
@@ -265,6 +265,30 @@ def dock(target, screen, monitor, Gtk, Gdk, on_pick):
     return update
 
 
+def style_panel(target, display, Gdk):
+    # A browser popup can have its own frame outside the HTML viewport.
+    import gi
+    gi.require_version("GdkX11", "3.0")
+    from gi.repository import GdkX11
+    if not isinstance(display, GdkX11.X11Display):
+        return
+    panel = GdkX11.X11Window.foreign_new_for_display(display, target.get_xid())
+    if not panel:
+        return
+    panel.set_decorations(Gdk.WMDecoration(0))
+    size = []
+
+    def reshape(*_):
+        _, _, width, height = target.get_client_window_geometry()
+        if width < 2 or height < 2 or size == [width, height]:
+            return
+        size[:] = [width, height]
+        panel.shape_combine_region(rail_region(width, height, panel=True), 0, 0)
+
+    target.connect("geometry-changed", reshape)
+    reshape()
+
+
 def main(marker):
     # Keep GTK and its event loop out of the threaded HTTP service.
     import gi
@@ -287,6 +311,7 @@ def main(marker):
             if target:
                 x, y, width, height = target.get_geometry()
                 monitor = display.get_monitor_at_point(x + width // 2, y + height // 2)
+                style_panel(target, display, Gdk)
                 position(target, monitor.get_workarea(), Wnck)
                 target.minimize()
         elif target.is_pinned() and target.is_above():

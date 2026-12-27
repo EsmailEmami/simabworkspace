@@ -15,7 +15,7 @@ class FloatingTabs(unittest.TestCase):
         float_tabs.position(window, area, enums)
         window.pin.assert_called_once_with()
         window.make_above.assert_called_once_with()
-        window.set_geometry.assert_called_once_with(10, 3, -434, 305, 380, 500)
+        window.set_geometry.assert_called_once_with(10, 3, -450, 305, 380, 500)
 
     def test_small_borderless_edge_on_all_desktops(self):
         gtk, gdk, monitor, screen, target = [Mock() for _ in range(5)]
@@ -27,7 +27,7 @@ class FloatingTabs(unittest.TestCase):
         update = float_tabs.dock(target, screen, monitor, gtk, gdk, picked)
         update([[1, "A", "Working", True], [2, "B", "Attention", False]])
         self.assertEqual(gtk.Button.call_count, 2)
-        gtk.Button.return_value.set_tooltip_text.assert_called_with("B\nAttention")
+        gtk.Button.return_value.set_tooltip_text.assert_called_with(None)
         button = gtk.Button.return_value
         target.is_minimized.return_value = False
         button.connect.call_args.args[1](button, 2)
@@ -46,7 +46,7 @@ class FloatingTabs(unittest.TestCase):
         screen.connect.call_args.args[1](screen, target)
         edge.destroy.assert_called_once_with()
 
-    def test_rounded_rail_clips_all_four_corners_without_cutting_ring(self):
+    def test_rail_flush_right_and_panel_rounded_without_cutting_ring(self):
         try:
             import cairo
         except ImportError:
@@ -55,7 +55,9 @@ class FloatingTabs(unittest.TestCase):
             mask = float_tabs.rail_region(52, height)
             for x in (0, 51):
                 for y in (0, height - 1):
-                    self.assertFalse(mask.contains_point(x, y))
+                    self.assertEqual(mask.contains_point(x, y), x == 51)
+                    panel = float_tabs.rail_region(52, height, panel=True)
+                    self.assertFalse(panel.contains_point(x, y))
                 self.assertTrue(mask.contains_point(x, height // 2))
             for y in (26, height - 26):
                 for dx in range(-23, 24):

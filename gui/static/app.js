@@ -7937,7 +7937,9 @@
       body{margin:0;background:#101011;color:#f4f4f5;color-scheme:dark;font:14px/1.75 Geist,Arabic,sans-serif;
         display:flex;height:100vh;flex-direction:column;overflow:hidden}
       header,footer,nav button{display:flex;align-items:center;gap:10px}
-      header{padding:14px 16px;border-bottom:1px solid #252527}
+      header{padding:16px 14px 8px 19px;gap:8px}
+      header b{font-size:11px}
+      header b:empty{display:none}
       header div,nav span{min-width:0;flex:1}
       strong,small,nav span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
       strong{font-size:14px;line-height:1.65}
@@ -7961,10 +7963,10 @@
       nav button{width:100%;padding:6px 10px;border-radius:12px;text-align:start}
       b{color:#75dbc3;font-size:12px;font-weight:500}
       b[data-alert=true]{color:#ffbf71}
-      section{flex:1.6;padding:14px 14px 4px}
+      section{flex:1.6;padding:10px 18px 4px;scrollbar-color:#39393b transparent}
       p{white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext;margin:0 auto 11px 0;width:fit-content;
-        max-width:94%;background:#222224;padding:10px 14px;border-radius:18px 18px 18px 5px;line-height:1.9}
-      p.mine{background:#263b39;margin-left:auto;margin-right:0;border-radius:18px 18px 5px 18px}
+        max-width:90%;background:#232324;padding:11px 15px;border-radius:22px;line-height:1.78}
+      p.mine{background:#29292b;margin-left:auto;margin-right:0}
       section small{text-align:center;margin-top:16px}
       footer{margin:10px 13px 13px;padding:5px 6px 5px 14px;border-radius:23px;border:1px solid #39393c;
         background:#202022;align-items:flex-end;transition:border-color .15s}
@@ -8009,7 +8011,9 @@
     } }, '↗');
     var avatar = h('i'), heading = h('strong', { dir: 'auto' }), context = h('small', { dir: 'auto' });
     var status = h('b'), composer = h('footer', null, input, send);
-    var header = h('header', null, avatar, h('div', null, heading, context), status, open);
+    var dismiss = h('button', { title: 'Close Float', 'aria-label': 'Close Float',
+      onclick: function () { win.close(); } }, '×');
+    var header = h('header', null, avatar, h('div', null, heading, context), status, open, dismiss);
     var hint = h('small', { hidden: true, style: 'padding:12px 16px;text-align:center' });
     var questions = h('div', { class: 'questions', hidden: true });
     var showQuestions = floatQuestions(questions, function () { return selected; }, refresh);
@@ -8054,9 +8058,11 @@
       var shape = selected ? (number(selected) - 1) % 6 : 2;
       avatar.setAttribute('data-shape', String(shape));
       avatar.setAttribute('style', '--face:' + ['#ffc533','#40aaff','#37dbab','#f077ae','#a785ff','#ff9159'][shape]);
-      heading.title = heading.textContent = selected ? selected.info.title || selected.info.spec.kind : 'No open tabs';
-      context.textContent = selected && selected.info.spec.project || '';
-      status.textContent = selected ? floatingStatus(selected) : '';
+      var project = selected && selected.info.spec.project;
+      heading.textContent = selected ? project || selected.info.title || selected.info.spec.kind : 'No open tabs';
+      context.textContent = project ? selected.info.title || '' : '';
+      var state = selected && floatingStatus(selected);
+      status.textContent = ['Working', 'Attention', 'Done', 'New'].includes(state) ? state : '';
       status.setAttribute('data-alert', String(status.textContent === 'Attention'));
       var asking = showQuestions(selected);
       composer.hidden = input.hidden = send.hidden = asking || !editable();

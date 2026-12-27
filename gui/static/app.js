@@ -7910,6 +7910,12 @@
     floatingWindow = win;
     var doc = win.document, selected = S.active, previous = '', preview = '';
     var rail = false, numbers = new WeakMap(), serial = 0, sent = '', updating = false;
+    var panelHeight = 0;
+    function fitOverview(height) {
+      if (panelHeight === height) return;
+      panelHeight = height;
+      syncRail();
+    }
     var collapseTimer;
     function cancelCollapse() {
       clearTimeout(collapseTimer);
@@ -7941,6 +7947,7 @@
         return [number(t), [t.info.spec.project, t.info.title].filter(Boolean).join(' · ').slice(0, 240),
           String(floatingStatus(t)), t === selected, floatDetails(t, number(t))];
       });
+      if (rows.length && panelHeight) rows[0][4].panelHeight = panelHeight;
       var signature = JSON.stringify(rows);
       if (signature === sent) return;
       updating = true;
@@ -8040,6 +8047,29 @@
       .board-top strong{flex:1}
       .board .item{display:block;width:100%;margin-top:6px;padding:11px;text-align:start;font-size:14px}
       .board .item b{float:right;margin-left:6px}
+      .board.overview{padding:0 14px 12px;background:#101012}
+      .overview .board-top{padding:12px 2px 10px;background:#101012;z-index:1;gap:9px}
+      .overview .board-top strong{font-size:15px;letter-spacing:-.25px}
+      .overview .board-top button{height:30px;border-radius:16px;padding:0 11px;font-weight:500}
+      .overview .board-top .new{background:#203934;color:#a1f4da}
+      .overview .board-top .back{width:30px;padding:0;font-size:18px;color:#ccc}
+      .overview .item{display:flex;align-items:center;gap:12px;margin:0 0 7px;
+        background:#202024;border-radius:17px;padding:12px;min-height:94px}
+      .overview .item:hover{background:#292a2e}
+      .overview .item:focus-visible{outline:2px solid #8de5cc;outline-offset:-2px}
+      .overview .item div{min-width:0;flex:1}
+      .overview .item small{line-height:21px;color:#bcbcc5}
+      .overview .item .line{display:flex;align-items:center;gap:8px;margin-bottom:3px}
+      .overview .line strong{flex:1}
+      .overview .line b{display:flex;align-items:center;gap:5px;font-size:11px;color:#a2a2ad}
+      .overview .line b:before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+      .overview b[data-state="Working"],.overview b[data-state="Done"]{color:#81e9c2}
+      .overview b[data-state="Attention"]{color:#ffc16f}
+      .overview b[data-state="Error"]{color:#ff9393}
+      .overview .item .detail{display:flex;gap:8px;margin-top:3px;color:#92929f;font-variant-numeric:tabular-nums}
+      .overview time{flex:none}
+      .overview time:empty{display:none}
+      .overview .detail span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
       .board select{max-width:100%;padding:7px;background:#252529;color:inherit;border-radius:8px;margin:6px 0}
       .board pre,.gl{font:12px/1.6 monospace;white-space:pre-wrap;overflow-wrap:anywhere}
       .add{color:#99e7bd;background:#153024}.del{color:#ffa7a7;background:#351e25}.hunk,.meta{color:#80bbff}
@@ -8104,9 +8134,12 @@
 
     function showChat() {
       overview = false; board.hidden = true;
+      fitOverview(0);
       board.replaceChildren();
     }
     function boardTitle(title) {
+      board.classList.remove('overview');
+      fitOverview(0);
       board.hidden = false;
       board.replaceChildren(h('div', { class: 'board-top' }, h('strong', null, title),
         h('button', { onclick: showChat, title: 'Back' }, '×')));
@@ -8119,27 +8152,46 @@
       board.append(h('pre', null, change.files.join('\n')));
       if (change.diff) board.append(diffEl(change.diff));
     }
+    function faceColor(index) {
+      return ['#ffc533','#40aaff','#37dbab','#f077ae','#a785ff','#ff9159'][index % 6];
+    }
     function renderBoard() {
       var items = S.tabs.map(function (tab) {
         var info = floatDetails(tab, number(tab));
-        return [number(tab), tab.info.spec.project, tab.info.title, floatingStatus(tab), floatTime(info), info.note, info.unread];
+        return [number(tab), tab.info.spec.project, tab.info.title, floatingStatus(tab), floatTime(info), info.note, info.unread, info.face];
       });
-      var key = JSON.stringify(items);
-      if (key === boardKey) return;
+      var key = JSON.stringify(items.map(function (item) { return item.slice(0, 4).concat(item.slice(5)); }));
+      if (key === boardKey) {
+        Array.prototype.forEach.call(board.querySelectorAll('.elapsed'), function (clock, index) {
+          if (clock.textContent !== items[index][4]) clock.textContent = items[index][4];
+        });
+        return;
+      }
       boardKey = key;
       var top = board.scrollTop;
-      boardTitle('All tabs · ' + items.length);
-      board.append(h('button', { onclick: function () { showBoard(true); } }, '+ New chat'));
+      board.hidden = false;
+      board.classList.add('overview');
+      board.replaceChildren(h('div', { class: 'board-top' },
+        h('strong', null, 'All tabs · ' + items.length),
+        h('button', { class: 'new', onclick: function () { showBoard(true); } }, '+ New chat'),
+        h('button', { class: 'back', title: 'Back', onclick: showChat }, '×')));
+      if (!items.length) board.append(h('small', null, 'No open tabs'));
       items.forEach(function (item, index) {
         var tab = S.tabs[index];
         board.append(h('button', { class: 'item', onclick: function () {
           if (!S.tabs.includes(tab)) return;
           selected = tab; preview = ''; showChat(); refresh();
-        } }, h('b', { 'data-alert': String(item[3] === 'Attention') }, item[3] + (item[6] ? ' · ' + item[6] : '')),
-        h('strong', { dir: 'auto' }, item[1] || item[2]), h('small', { dir: 'auto' }, item[2]),
-        h('small', { dir: 'auto' }, [item[4], item[5]].filter(Boolean).join(' · '))));
+        } }, h('i', { 'data-shape': String((item[7] - 1) % 6), style: '--face:' + faceColor(item[7] - 1) }),
+        h('div', null, h('div', { class: 'line' }, h('strong', { dir: 'auto' }, item[1] || item[2]),
+          h('b', { 'data-state': item[3] }, item[3] + (item[6] ? ' · ' + item[6] : ''))),
+        h('small', { dir: 'auto' }, item[1] ? item[2] : tab.info.spec.kind),
+        h('small', { class: 'detail' }, h('time', { class: 'elapsed' }, item[4]), h('span', { dir: 'auto' }, item[5])))));
       });
       board.scrollTop = top;
+      var last = board.lastChild;
+      var content = last.offsetTop + last.offsetHeight + 14;
+      var scale = win.devicePixelRatio || 1;
+      fitOverview(Math.round(Math.min(540, content || 66 + items.length * 101) * scale));
     }
     function showBoard(create) {
       overview = !create;
@@ -8258,7 +8310,7 @@
       var details = selected && floatDetails(selected, number(selected));
       var shape = selected ? (details.face - 1) % 6 : 2;
       avatar.setAttribute('data-shape', String(shape));
-      avatar.setAttribute('style', '--face:' + ['#ffc533','#40aaff','#37dbab','#f077ae','#a785ff','#ff9159'][shape]);
+      avatar.setAttribute('style', '--face:' + faceColor(shape));
       var project = selected && selected.info.spec.project;
       heading.textContent = selected ? project || selected.info.title || selected.info.spec.kind : 'No open tabs';
       context.textContent = project ? selected.info.title || '' : '';

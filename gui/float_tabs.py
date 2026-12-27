@@ -271,33 +271,57 @@ def dock(target, screen, monitor, Gtk, Gdk, on_pick):
         toggle(target, Gtk.get_current_event_time(), False)
 
     def drag_start(_, event):
-        if event.button == 1:
-            placement["drag"] = (event.x_root, event.y_root)
+        if event.button != 1:
+            return False
+        hide_notice()
+        x, y = edge.get_position()
+        placement["drag"] = {"origin": (event.x_root, event.y_root),
+                             "offset": (event.x_root - x, event.y_root - y), "moving": False}
         return True
 
-    def drag_end(_, event):
-        origin = placement["drag"]
-        placement["drag"] = None
-        if not origin or event.button != 1:
+    def drag_motion(_, event):
+        drag = placement["drag"]
+        if not drag:
+            return False
+        if not drag["moving"] and math.hypot(event.x_root - drag["origin"][0],
+                                             event.y_root - drag["origin"][1]) < 5:
             return True
-        if math.hypot(event.x_root - origin[0], event.y_root - origin[1]) < 5:
-            show_extra(None, -2)
-            return True
+        drag["moving"] = True
         area = monitor.get_workarea()
-        placement["center"] = event.y_root
-        placement["left"] = event.x_root < area.x + area.width / 2
-        edge.set_name("simab-left" if placement["left"] else "simab-edge")
-        edge.queue_draw()
-        align()
-        shape(edge, edge.get_allocation())
-        place_chat()
+        width, height = edge.get_size()
+        x = max(area.x, min(round(event.x_root - drag["offset"][0]), area.x + area.width - width))
+        y = max(area.y, min(round(event.y_root - drag["offset"][1]), area.y + area.height - height))
+        placement["center"] = y + height / 2
+        left = x + width / 2 < area.x + area.width / 2
+        if left != placement["left"]:
+            placement["left"] = left
+            edge.set_name("simab-left" if left else "simab-edge")
+            shape(edge, edge.get_allocation())
+        edge.move(x, y)
+        if not target.is_minimized():
+            place_chat(x)
+        return True
+
+    def drag_end(widget, event):
+        drag = placement["drag"]
+        if not drag or event.button != 1:
+            return False
+        drag_motion(widget, event)
+        placement["drag"] = None
+        if not drag["moving"]:
+            show_extra(None, -2)
+        else:
+            align()
+            place_chat()
         return True
 
     handle = Gtk.EventBox()
     handle.add(Gtk.Label(label="⠿"))
     handle.set_visible_window(False)
     handle.set_tooltip_text("All tabs · Drag to reposition")
-    handle.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK)
+    handle.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK |
+                      Gdk.EventMask.BUTTON1_MOTION_MASK)
+    handle.connect("motion-notify-event", drag_motion)
     handle.connect("button-press-event", drag_start)
     handle.connect("button-release-event", drag_end)
     handle.set_size_request(52, 24)
@@ -395,22 +419,45 @@ def dock(target, screen, monitor, Gtk, Gdk, on_pick):
         edge.resize(52, height)
         edge.show_all()
         align()
+        fit_panel(rows)
 
     def align(*_):
+        if placement["drag"] and placement["drag"]["moving"]:
+            return
         area = monitor.get_workarea()
         width, height = edge.get_size()
         center = placement["center"] if placement["center"] is not None else area.y + area.height / 2
         y = max(area.y, min(int(center - height / 2), area.y + area.height - height))
         edge.move(area.x if placement["left"] else area.x + area.width - width, y)
 
-    def place_chat():
+    panel_size = {"full": None, "compact": 0}
+
+    def place_chat(rail_x=None, height=None):
         from gi.repository import Wnck
         area = monitor.get_workarea()
         _, _, w, h = target.get_geometry()
-        x = area.x + 70 if placement["left"] else area.x + area.width - w - 70
-        y = max(area.y, min(int(placement["center"] - h / 2), area.y + area.height - h))
-        target.set_geometry(Wnck.WindowGravity.STATIC, Wnck.WindowMoveResizeMask.X | Wnck.WindowMoveResizeMask.Y,
-                            x, y, w, h)
+        width = edge.get_size()[0]
+        if rail_x is None:
+            rail_x = area.x if placement["left"] else area.x + area.width - width
+        x = rail_x + width + 12 if placement["left"] else rail_x - w - 12
+        x = max(area.x, min(x, area.x + area.width - w))
+        mask = Wnck.WindowMoveResizeMask.X | Wnck.WindowMoveResizeMask.Y
+        if height:
+            h = min(height, area.height)
+            mask |= Wnck.WindowMoveResizeMask.HEIGHT
+        center = placement["center"] if placement["center"] is not None else area.y + area.height / 2
+        y = max(area.y, min(int(center - h / 2), area.y + area.height - h))
+        target.set_geometry(Wnck.WindowGravity.STATIC, mask, x, y, w, h)
+
+    def fit_panel(rows):
+        info = rows[0][4] if rows and len(rows[0]) > 4 else {}
+        compact = info.get("panelHeight", 0)
+        if type(compact) is not int or compact == panel_size["compact"]:
+            return
+        if not panel_size["compact"]:
+            panel_size["full"] = target.get_geometry()[3]
+        panel_size["compact"] = compact
+        place_chat(height=max(150, min(640, compact)) if compact else panel_size["full"])
 
     # Clip the native X11 window as well as the GTK background.
     def shape(widget, allocation):

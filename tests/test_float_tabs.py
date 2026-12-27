@@ -25,6 +25,7 @@ class FloatingTabs(unittest.TestCase):
         gtk.Box.return_value.get_children.return_value = []
         gdk.EventMask.BUTTON_PRESS_MASK = 1
         gdk.EventMask.BUTTON_RELEASE_MASK = 2
+        gdk.EventMask.BUTTON1_MOTION_MASK = 4
         picked = Mock()
         update = float_tabs.dock(target, screen, monitor, gtk, gdk, picked)
         update([[1, "A", "Working", True], [2, "B", "Attention", False]])
@@ -48,6 +49,42 @@ class FloatingTabs(unittest.TestCase):
         edge.move.assert_called_with(3796, 531)
         screen.connect.call_args.args[1](screen, target)
         edge.destroy.assert_called_once_with()
+
+    def test_live_drag_and_compact_overview(self):
+        gtk, gdk, monitor, screen, target = [Mock() for _ in range(5)]
+        gdk.EventMask = SimpleNamespace(BUTTON_PRESS_MASK=1, BUTTON_RELEASE_MASK=2, BUTTON1_MOTION_MASK=4)
+        area = SimpleNamespace(x=0, y=0, width=1920, height=1080)
+        monitor.get_workarea.return_value = area
+        edge = gtk.Window.return_value
+        edge.get_position.return_value = (1868, 470)
+        edge.get_size.return_value = (52, 140)
+        edge.get_window.return_value = None
+        target.get_geometry.return_value = (1450, 259, 405, 562)
+        target.is_minimized.return_value = False
+        picked = Mock()
+        update = float_tabs.dock(target, screen, monitor, gtk, gdk, picked)
+        callbacks = dict(c.args for c in gtk.EventBox.return_value.connect.call_args_list)
+        wnck = SimpleNamespace(WindowGravity=SimpleNamespace(STATIC=0),
+                               WindowMoveResizeMask=SimpleNamespace(X=1, Y=2, HEIGHT=4))
+        def pointer(x, y):
+            return SimpleNamespace(x_root=x, y_root=y, button=1)
+        with patch.dict("sys.modules", {"gi.repository": SimpleNamespace(Wnck=wnck)}):
+            update([[1, "A", "Working", True, {"panelHeight": 174}]])
+            self.assertEqual(target.set_geometry.call_args.args[-1], 174)
+            update([[1, "A", "Working", True]])
+            self.assertEqual(target.set_geometry.call_args.args[-1], 562)
+            callbacks["button-press-event"](None, pointer(1890, 480))
+            callbacks["motion-notify-event"](None, pointer(1690, 580))
+            edge.move.assert_called_with(1668, 570)
+            self.assertEqual(target.set_geometry.call_args.args[3], 359)
+            callbacks["motion-notify-event"](None, pointer(100, 410))
+            edge.move.assert_called_with(78, 400)
+            callbacks["button-release-event"](None, pointer(100, 410))
+            edge.move.assert_called_with(0, 400)
+            picked.assert_not_called()
+            callbacks["button-press-event"](None, pointer(22, 410))
+            callbacks["button-release-event"](None, pointer(23, 411))
+            picked.assert_called_once_with(-2)
 
     def test_rail_flush_right_and_panel_rounded_without_cutting_ring(self):
         try:

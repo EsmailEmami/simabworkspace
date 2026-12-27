@@ -372,6 +372,14 @@ const tests = {
       refresh();
       await settle();
       assert.deepStrictEqual(latest(), [[2, 'Second', 'Done', true]]);
+      const height = () => calls.filter(c => c.url === '/api/float-tabs' && c.body.action === 'update').at(-1).body.rows[0][4].panelHeight;
+      doc.body.querySelector('.bar').querySelector('button').click();
+      await settle();
+      assert.ok(height() >= 150 && height() < 230);
+      assert.ok(doc.body.querySelector('.item').querySelector('i'));
+      doc.body.querySelector('.item').click();
+      await settle();
+      assert.strictEqual(height(), undefined);
       btn.click();
       assert.strictEqual(count, 1);
       assert.strictEqual(focused, 1);
@@ -500,7 +508,12 @@ const tests = {
       bar.querySelector('button').click();
       assert.match(board.textContent, /project-2/);
       assert.strictEqual(board.querySelectorAll('.item').length, 2);
-      board.querySelectorAll('.item')[1].click();
+      const card = board.querySelectorAll('.item')[1];
+      active.turnStart -= 10000;
+      refresh();
+      assert.strictEqual(board.querySelectorAll('.item')[1], card);
+      assert.match(card.querySelector('.elapsed').textContent, /^0:2/);
+      card.click();
       assert.ok(board.hidden);
       active.addFiles = items => { active.attachments.push(...items); };
       active.renderAttach = () => {};

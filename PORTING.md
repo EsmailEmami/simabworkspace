@@ -2786,3 +2786,6 @@ In `gui/static/chat.js`, shorten the visible Bash/Run summary and fold the full 
 ## 310. Floating tabs across desktops · v1.99.40 · d28bacf
 The Float button in gui/static/app.js opens a separate window with live tab status, recent chat text and a shared draft. It calls the original chat submit action. Keep the main app open. On Linux the local POST /api/float-tabs route in gui/server.py validates a random window marker and runs gui/float_tabs.py. GTK 3 and libwnck via Python GI pin the matching X11 window above other windows at the lower right of its monitor. Block the route on web. Other supported browsers use Document Picture-in-Picture. Tests in tests/test_float_tabs.py and tests/js/app_test.js cover placement, access, selection and sending.
 
+## 311. Collapse the floating panel to the right screen edge · c74f2b7
+In gui/float_tabs.py minimize the X11 panel on discovery and keep a borderless GTK control centered on the right edge of the same monitor. Click to restore or minimize. Closing the panel removes the control. Fork before GTK initialization and acknowledge readiness over a pipe to preserve the installed server timeout. tests/test_float_tabs.py covers positioning, toggling and cleanup.
+

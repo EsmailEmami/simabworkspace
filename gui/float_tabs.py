@@ -1,5 +1,6 @@
 """Pin the installed app's own floating tab window on GNOME/X11."""
 import json
+import math
 import os
 import sys
 import time
@@ -26,6 +27,126 @@ def toggle(target, timestamp, same=True):
         target.activate(timestamp)
 
 
+# Rounded silhouettes with a light source above the left shoulder.
+_PALETTE = (
+    ("fff293", "ffc533", "d8870e"),
+    ("8deaff", "40aaff", "2453cf"),
+    ("9bffdb", "37dbab", "079371"),
+    ("ffc6ee", "f077ae", "b33777"),
+    ("dcd0ff", "a785ff", "6442cb"),
+    ("ffdd9d", "ff9159", "ce4934"),
+)
+
+
+def face_path(cr, shape):
+    cr.new_path()
+    if shape == 2:
+        cr.arc(0, 0, 16, 0, math.tau)
+        return
+    sides = (5, 3, 0, 4, 6, 4)[shape]
+    radius = (19, 23, 16, 19, 18, 20)[shape]
+    angle = -math.pi / 2 + (math.pi / 4 if shape == 5 else 0)
+    points = [(radius * math.cos(angle + math.tau * i / sides),
+               radius * math.sin(angle + math.tau * i / sides)) for i in range(sides)]
+    for i, (x, y) in enumerate(points):
+        u, v = points[i - 1]
+        a, b = points[(i + 1) % sides]
+        if not i:
+            cr.move_to((u + x) / 2, (v + y) / 2)
+        cr.curve_to(.18*u + .82*x, .18*v + .82*y, .18*a + .82*x, .18*b + .82*y,
+                    (a + x) / 2, (b + y) / 2)
+    cr.close_path()
+
+
+def paint_face(cr, key, state, hover, phase):
+    import cairo
+    shape = (key - 1) % len(_PALETTE)
+    cr.save()
+    cr.translate(-2 * hover, (2 if shape == 1 else 0) - 2 * hover + math.sin(phase) * 1.4)
+    cr.rotate((-.13, .06, -.18, .12, -.08, .09)[shape] - .1 * hover)
+    cr.scale(1 + .1 * hover, 1 + .1 * hover)
+    if shape == 2:
+        cr.scale(1.04, .9)
+    for offset, alpha in ((3, .22), (1.6, .32)):
+        cr.save()
+        cr.translate(0, offset)
+        face_path(cr, shape)
+        cr.set_source_rgba(0, 0, 0, alpha)
+        cr.fill()
+        cr.restore()
+    face_path(cr, shape)
+    glow = cairo.RadialGradient(-7, -11, 0, -5, -9, 29)
+    for pos, color in zip((0, .47, 1), _PALETTE[shape]):
+        glow.add_color_stop_rgb(pos, *(v / 255 for v in bytes.fromhex(color)))
+    cr.set_source(glow)
+    cr.fill_preserve()
+    cr.set_line_width(1)
+    cr.set_source_rgba(1, 1, 1, .34)
+    cr.stroke()
+    cr.set_line_cap(cairo.LINE_CAP_ROUND)
+    cr.set_line_width(1.5)
+    cr.set_source_rgba(1, 1, 1, .5)
+    cr.move_to(-9 if shape != 1 else -5, -8)
+    cr.rel_line_to(3, -2)
+    cr.stroke()
+    for x in (-4.3, 4.3):
+        for dy, rgba in ((1, (.12, .09, .19, .36)), (0, (1, .99, .91, 1))):
+            cr.set_source_rgba(*rgba)
+            cr.set_line_width(4)
+            cr.move_to(x - hover, dy - 1)
+            cr.line_to(x - hover, dy + 2)
+            cr.stroke()
+    cr.restore()
+    if state in ("Attention", "New", "Done"):
+        cr.save()
+        cr.translate(12, 11)
+        cr.arc(0, 0, 8, 0, math.tau)
+        cr.set_source_rgb(*{"Attention": (.94,.32,.32), "New": (.49,.34,.74), "Done": (.08,.58,.42)}[state])
+        cr.fill_preserve()
+        cr.set_source_rgb(.09, .09, .1)
+        cr.set_line_width(1.5)
+        cr.stroke()
+        cr.set_source_rgb(1, 1, 1)
+        cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+        cr.set_font_size(11)
+        mark = {"Attention": "!", "New": "•", "Done": "✓"}[state]
+        x, y, w, h, _, _ = cr.text_extents(mark)
+        cr.move_to(-x - w/2, -y - h/2)
+        cr.show_text(mark)
+        cr.restore()
+
+
+def animate_face(button, key):
+    motion = {"hover": 0., "goal": 0., "phase": 0., "tick": None}
+
+    def draw(widget, cr):
+        cr.translate(widget.get_allocated_width()/2, widget.get_allocated_height()/2)
+        paint_face(cr, key, widget.status, motion["hover"], motion["phase"])
+        return True
+
+    def tick(widget, clock):
+        delta = motion["goal"] - motion["hover"]
+        motion["hover"] += delta * .24
+        working = widget.status == "Working"
+        motion["phase"] = clock.get_frame_time() / 330000 + key if working else 0
+        widget.queue_draw()
+        if not working and abs(delta) < .01:
+            motion["tick"] = None
+            return False
+        return True
+
+    def start(goal=None):
+        if goal is not None:
+            motion["goal"] = goal
+        if motion["tick"] is None:
+            motion["tick"] = button.add_tick_callback(tick)
+
+    button.connect("draw", draw)
+    button.connect("enter-notify-event", lambda *_: start(1))
+    button.connect("leave-notify-event", lambda *_: start(0))
+    button.animate = start
+
+
 def dock(target, screen, monitor, Gtk, Gdk, on_pick):
     edge = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
     edge.set_title("Simab Float")
@@ -37,7 +158,7 @@ def dock(target, screen, monitor, Gtk, Gdk, on_pick):
     edge.set_type_hint(Gdk.WindowTypeHint.UTILITY)
     edge.set_keep_above(True)
     edge.stick()
-    edge.set_app_paintable(True)
+    edge.set_app_paintable(False)
     visual = edge.get_screen().get_rgba_visual()
     if visual:
         edge.set_visual(visual)
@@ -48,17 +169,10 @@ def dock(target, screen, monitor, Gtk, Gdk, on_pick):
     scroll.add(box)
     style = Gtk.CssProvider()
     style.load_from_data(b"""
-      window#simab-edge {background: transparent; box-shadow: none; border: none;}
+      window#simab-edge {background: #121214; border-radius: 24px 0 0 24px; box-shadow: none; border: none;}
       #simab-edge viewport, #simab-edge scrolledwindow {background: transparent; border: none;}
-      #simab-edge button {background: #1b1c20; color: white; border: none;
-        border-radius: 20px; padding: 0; min-width: 36px; min-height: 36px;
-        margin: 0 5px; font: bold 14px Sans; box-shadow: none; text-shadow: none;}
-      #simab-edge button:hover, #simab-edge button.current {box-shadow: inset 0 0 0 2px white;}
-      #simab-edge button.c0 {background: #087e68;}
-      #simab-edge button.c1 {background: #2469bf; border-radius: 13px;}
-      #simab-edge button.c2 {background: #ac620a; border-radius: 15px;}
-      #simab-edge button.c3 {background: #8050ba;}
-      #simab-edge button.c4 {background: #be416a; border-radius: 12px;}
+      #simab-edge button {background: transparent; border: none; padding: 0;
+        min-width: 52px; min-height: 48px; box-shadow: none; color: #ddd;}
     """)
     edge.set_name("simab-edge")
     Gtk.StyleContext.add_provider_for_screen(edge.get_screen(), style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
@@ -71,29 +185,34 @@ def dock(target, screen, monitor, Gtk, Gdk, on_pick):
         on_pick(key)
         toggle(target, Gtk.get_current_event_time(), same)
 
+    buttons = {}
+
     def update(rows):
-        for child in box.get_children():
-            child.destroy()
-        for key, title, state, current in rows:
+        live = {row[0] for row in rows} or {0}
+        for key in set(buttons) - live:
+            buttons.pop(key).destroy()
+        for index, (key, title, state, current) in enumerate(rows or [(0, "No tabs", "Close", False)]):
             if current:
                 chosen[0] = key
-            mark = {"Attention": "!", "New": "•", "Working": "↻", "Done": "✓"}.get(state, "")
-            button = Gtk.Button(label=str(key) + mark)
+            if key not in buttons:
+                button = buttons[key] = Gtk.Button()
+                if key:
+                    animate_face(button, key)
+                    button.connect("clicked", pick, key)
+                else:
+                    button.set_label("×")
+                    button.connect("clicked", lambda *_: target.close(Gtk.get_current_event_time()))
+                box.pack_start(button, False, False, 0)
+            button = buttons[key]
+            box.reorder_child(button, index)
             button.set_tooltip_text(title + "\n" + state)
-            context = button.get_style_context()
-            context.add_class("c" + str((key - 1) % 5))
-            if current:
-                context.add_class("current")
-            button.connect("clicked", pick, key)
-            box.pack_start(button, False, False, 0)
-        if not rows:
-            empty = Gtk.Button(label="×")
-            empty.set_tooltip_text("No tabs · Close")
-            empty.connect("clicked", lambda *_: target.close(Gtk.get_current_event_time()))
-            box.pack_start(empty, False, False, 0)
-        height = min(max(1, len(rows)) * 42 - 6, monitor.get_workarea().height - 24)
-        scroll.set_size_request(46, height)
-        edge.resize(46, height)
+            button.get_accessible().set_name(title + " · " + state)
+            if key and getattr(button, "status", None) != state:
+                button.status = state
+                button.animate()
+        height = min(max(1, len(rows)) * 54 - 6, monitor.get_workarea().height - 24)
+        scroll.set_size_request(52, height)
+        edge.resize(52, height)
         edge.show_all()
         align()
 

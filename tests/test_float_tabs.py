@@ -26,7 +26,8 @@ class FloatingTabs(unittest.TestCase):
         picked = Mock()
         update = float_tabs.dock(target, screen, monitor, gtk, gdk, picked)
         update([[1, "A", "Working", True], [2, "B", "Attention", False]])
-        self.assertEqual([c.kwargs["label"] for c in gtk.Button.call_args_list], ["1↻", "2!"])
+        self.assertEqual(gtk.Button.call_count, 2)
+        gtk.Button.return_value.set_tooltip_text.assert_called_with("B\nAttention")
         button = gtk.Button.return_value
         target.is_minimized.return_value = False
         button.connect.call_args.args[1](button, 2)
@@ -36,13 +37,35 @@ class FloatingTabs(unittest.TestCase):
         button.connect.call_args.args[1](button, 2)
         target.minimize.assert_called_once()
         update([[2, "B", "Done", True]])
-        gtk.Button.assert_called_with(label="2✓")
+        self.assertEqual(gtk.Button.call_count, 2)
+        self.assertEqual(button.status, "Done")
         edge.set_decorated.assert_called_once_with(False)
         edge.stick.assert_called_once_with()
         edge.set_keep_above.assert_called_once_with(True)
         edge.move.assert_called_with(3796, 531)
         screen.connect.call_args.args[1](screen, target)
         edge.destroy.assert_called_once_with()
+
+    def test_face_variants_and_badges(self):
+        try:
+            import cairo
+        except ImportError:
+            self.skipTest("optional Linux desktop renderer")
+        shapes = set()
+        for key in range(1, 7):
+            for state in ("Working", "Attention", "New", "Done", "idle"):
+                surface = cairo.RecordingSurface(cairo.CONTENT_COLOR_ALPHA, None)
+                cr = cairo.Context(surface)
+                float_tabs.paint_face(cr, key, state, 1, 1.57)
+                x, y, w, h = surface.ink_extents()
+                self.assertGreater(w, 25)
+                self.assertGreaterEqual(x, -26)
+                self.assertGreaterEqual(y, -24)
+                self.assertLessEqual(x + w, 26)
+                self.assertLessEqual(y + h, 24)
+                if state == "idle":
+                    shapes.add((x, y, w, h))
+        self.assertGreaterEqual(len(shapes), 4)
 
     def test_edge_button_toggles_panel(self):
         window = Mock()

@@ -2795,3 +2795,6 @@ Replace the shared GTK launcher with a scrollable column of colored buttons in g
 ## 313. Animated desktop tab icons · 6cd6ea4
 In gui/float_tabs.py use GTK draw callbacks with Pycairo and the GI Cairo bridge to paint rounded faces and small state badges. Keep buttons by tab key across updates to preserve hover and clicks. Frame callbacks stop when idle. The recording surface test in tests/test_float_tabs.py checks bounds without opening a window.
 
+## 314. Floating chat layout and message previews · 84aa17b
+In gui/static/app.js floatTabs uses the bundled Arabic font, a compact header, directional bubbles and a growing composer. floatMessage reads user text and top-level reply blocks only. Long encoded tokens are abbreviated in previews. Keep unchanged bubbles during streaming. tests/js/app_test.js checks Persian text, attachment filtering, tool exclusion and selection.
+

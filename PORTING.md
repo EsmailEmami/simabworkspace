@@ -2804,3 +2804,6 @@ In gui/float_tabs.py:100 paint_face draws a persistent track with a rotating min
 ## 316. Answer questions in Float · 6401558
 gui/static/app.js:7772 floatQuestions mirrors pending q-card controls for the selected tab. Reuse controls during refresh to preserve focus. Forward clicks and input to the original card so chat.js owns navigation and answer IDs. Keep ordinary permissions in the main app. tests/js/app_test.js exercises a real two-step Codex card with Persian choice, custom input, review and expiration.
 
+## 317. Rounded desktop rail · e3022c2
+gui/float_tabs.py:166 rail_region bounds both the X11 window and its click area on realization and resize. Use 52px buttons and 26px CSS corners. tests/test_float_tabs.py checks single and multiple tabs, all corners and activity ring clearance.
+

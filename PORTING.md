@@ -2792,3 +2792,6 @@ In gui/float_tabs.py minimize the X11 panel on discovery and keep a borderless G
 ## 312. One button per open tab on the desktop edge · 055099b
 Replace the shared GTK launcher with a scrollable column of colored buttons in gui/float_tabs.py. Each button identifies one tab by number, tooltip and live status. Toggle on repeat click and switch directly on another button. gui/static/app.js keeps stable numbers per tab object and sends changed rows to the local float-tabs endpoint. gui/server.py owns the helper and its pipes, replacing the fork in section 311. Restart the installed backend and frontend together. Tests in tests/test_float_tabs.py and tests/js/app_test.js cover the pipe protocol, button events and tab removal.
 
+## 313. Animated desktop tab icons · 6cd6ea4
+In gui/float_tabs.py use GTK draw callbacks with Pycairo and the GI Cairo bridge to paint rounded faces and small state badges. Keep buttons by tab key across updates to preserve hover and clicks. Frame callbacks stop when idle. The recording surface test in tests/test_float_tabs.py checks bounds without opening a window.
+

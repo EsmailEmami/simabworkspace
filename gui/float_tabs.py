@@ -163,6 +163,17 @@ def animate_face(button, key):
     button.animate = start
 
 
+def rail_region(width, height):
+    import cairo
+    radius = min(width, height) / 2
+    region = cairo.Region()
+    for y in range(height):
+        dy = max(0, radius - min(y + .5, height - y - .5))
+        inset = int(radius - math.sqrt(radius * radius - dy * dy))
+        region.union(cairo.RectangleInt(inset, y, width - 2 * inset, 1))
+    return region
+
+
 def dock(target, screen, monitor, Gtk, Gdk, on_pick):
     edge = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
     edge.set_title("Simab Float")
@@ -185,10 +196,10 @@ def dock(target, screen, monitor, Gtk, Gdk, on_pick):
     scroll.add(box)
     style = Gtk.CssProvider()
     style.load_from_data(b"""
-      window#simab-edge {background: #121214; border-radius: 24px 0 0 24px; box-shadow: none; border: none;}
+      window#simab-edge {background: #121214; border-radius: 26px; box-shadow: none; border: none;}
       #simab-edge viewport, #simab-edge scrolledwindow {background: transparent; border: none;}
       #simab-edge button {background: transparent; border: none; padding: 0;
-        min-width: 52px; min-height: 48px; box-shadow: none; color: #ddd;}
+        min-width: 52px; min-height: 52px; box-shadow: none; color: #ddd;}
     """)
     edge.set_name("simab-edge")
     Gtk.StyleContext.add_provider_for_screen(edge.get_screen(), style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
@@ -226,7 +237,7 @@ def dock(target, screen, monitor, Gtk, Gdk, on_pick):
             if key and getattr(button, "status", None) != state:
                 button.status = state
                 button.animate()
-        height = min(max(1, len(rows)) * 54 - 6, monitor.get_workarea().height - 24)
+        height = min(max(1, len(rows)) * 58 - 6, monitor.get_workarea().height - 24)
         scroll.set_size_request(52, height)
         edge.resize(52, height)
         edge.show_all()
@@ -237,6 +248,16 @@ def dock(target, screen, monitor, Gtk, Gdk, on_pick):
         width, height = edge.get_size()
         edge.move(area.x + area.width - width, area.y + (area.height - height) // 2)
 
+    # Clip the native X11 window as well as the GTK background.
+    def shape(widget, allocation):
+        window = widget.get_window()
+        if window and allocation.width > 1 and allocation.height > 1:
+            mask = rail_region(allocation.width, allocation.height)
+            window.shape_combine_region(mask, 0, 0)
+            window.input_shape_combine_region(mask, 0, 0)
+
+    edge.connect("realize", lambda widget: shape(widget, widget.get_allocation()))
+    edge.connect("size-allocate", shape)
     edge.connect("size-allocate", align)
     monitor.connect("notify::workarea", align)
     screen.connect("window-closed", lambda _, w: edge.destroy() if w == target else None)

@@ -46,6 +46,23 @@ class FloatingTabs(unittest.TestCase):
         screen.connect.call_args.args[1](screen, target)
         edge.destroy.assert_called_once_with()
 
+    def test_rounded_rail_clips_all_four_corners_without_cutting_ring(self):
+        try:
+            import cairo
+        except ImportError:
+            self.skipTest("optional Linux desktop renderer")
+        for height in (52, 110, 284):
+            mask = float_tabs.rail_region(52, height)
+            for x in (0, 51):
+                for y in (0, height - 1):
+                    self.assertFalse(mask.contains_point(x, y))
+                self.assertTrue(mask.contains_point(x, height // 2))
+            for y in (26, height - 26):
+                for dx in range(-23, 24):
+                    dy = int((23**2 - dx**2)**.5)
+                    self.assertTrue(mask.contains_point(26 + dx, y + dy))
+                    self.assertTrue(mask.contains_point(26 + dx, y - dy))
+
     def test_face_variants_and_badges(self):
         try:
             import cairo

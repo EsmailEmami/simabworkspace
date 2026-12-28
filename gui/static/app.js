@@ -7837,7 +7837,7 @@
     if (mine) {
       var original = el.querySelector('.ufa') || el.querySelector('.ubody');
       if (original) parts.push(original.textContent);
-      if (el.querySelector('.uthumbs')) parts.push('Image attached');
+      // Image thumbnails are rendered separately from the message text.
       var images = el.querySelector('.uimg');
       if (images) parts.push(images.textContent);
       Array.prototype.forEach.call(el.querySelectorAll('.file-sent'), function (file) { parts.push(file.textContent); });
@@ -8012,6 +8012,19 @@
       p{white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext;margin:0 auto 11px 0;width:fit-content;
         max-width:90%;background:#232324;padding:11px 15px;border-radius:22px;line-height:1.78}
       p.mine{background:#29292b;margin-left:auto;margin-right:0}
+      p.photos{width:90%}
+      .gallery{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+      .gallery:not(:first-child){margin-top:9px}
+      .gallery button{padding:0;border-radius:12px;overflow:hidden;background:#151517;cursor:zoom-in}
+      .gallery button:only-child{grid-column:1/-1}
+      .gallery img{display:block;width:100%;height:110px;object-fit:contain}
+      .gallery button:only-child img{height:162px}
+      .photo-view{position:fixed;inset:0;width:100%;height:100%;z-index:5;padding:10px;
+        background:#101011fa;border-radius:0;cursor:zoom-out}
+      .photo-view:hover{background:#101011fa}
+      .photo-view img{width:100%;height:100%;object-fit:contain}
+      .photo-view:after{content:"×";position:absolute;top:12px;right:12px;background:#222d;
+        width:34px;line-height:34px;border-radius:50%;font-size:22px}
       section small{text-align:center;margin-top:16px}
       footer{margin:10px 13px 13px;padding:5px 6px 5px 14px;border-radius:23px;border:1px solid #39393c;
         background:#202022;align-items:flex-end;transition:border-color .15s}
@@ -8135,7 +8148,27 @@
       h('button', { title: 'New chat', onclick: function () { showBoard(true); } }, '+'), pin, changes, stop, stats);
     var files = h('div', { class: 'files', hidden: true }), shownFiles = [];
     var board = h('div', { class: 'board', hidden: true }), overview = false, boardKey = '';
-    doc.body.append(header, bar, list, feed, questions, hint, files, composer, board);
+    var photoTab;
+    function closePhoto() {
+      photo.hidden = true;
+      photo.replaceChildren();
+      photoTab = null;
+    }
+    var photo = h('button', { class: 'photo-view', hidden: true, 'aria-label': 'Close image', onclick: closePhoto });
+    photo.addEventListener('keydown', function (event) { if (event.key === 'Escape') closePhoto(); });
+    function thumbnail(src) {
+      var button = h('button', { title: 'View image', onclick: function () {
+        photoTab = selected;
+        photo.replaceChildren(h('img', { src: src, alt: 'Attachment' }));
+        photo.hidden = false;
+        photo.focus();
+      } }, h('img', { src: src, alt: 'Attachment', onerror: function () {
+        button.disabled = true;
+        button.textContent = 'Image unavailable';
+      } }));
+      return button;
+    }
+    doc.body.append(header, bar, list, feed, questions, hint, files, composer, board, photo);
 
     function showChat() {
       overview = false; board.hidden = true;
@@ -8199,6 +8232,7 @@
       fitOverview(Math.round(Math.min(540, content || 66 + items.length * 101) * scale));
     }
     function showBoard(create) {
+      closePhoto();
       overview = !create;
       if (!create) { boardKey = ''; renderBoard(); return; }
       boardTitle('New chat');
@@ -8343,6 +8377,7 @@
       send.title = selected && selected.busy ? 'Queue message' : 'Send message';
       send.setAttribute('aria-label', send.title);
       send.textContent = selected && selected.busy ? '↥' : '↑';
+      if (photoTab && selected !== photoTab) closePhoto();
       feed.hidden = !(selected && selected.msgs);
       if (feed.hidden) { preview = ''; feed.replaceChildren(); return; }
       var messages = [];
@@ -8351,19 +8386,31 @@
         var el = children[i], mine = el.classList.contains('umsg');
         if (!mine && !el.classList.contains('amsg')) continue;
         var text = floatMessage(el, mine);
-        if (text) messages.unshift([mine, text]);
+        var thumbs = mine && el.querySelector('.uthumbs');
+        var images = thumbs ? Array.from(thumbs.querySelectorAll('img'), function (img) {
+          return img.getAttribute('src') || '';
+        }).filter(function (src) { return /^data:image\/(?:png|jpe?g|gif|webp);base64,/i.test(src); }) : [];
+        if (thumbs && !images.length) text = [text, 'Image unavailable'].filter(Boolean).join('\n');
+        if (text || images.length) messages.unshift([mine, text, images]);
       }
-      var next = JSON.stringify(messages);
-      if (preview === next) return;
-      var follow = !preview || feed.scrollHeight - feed.scrollTop - feed.clientHeight < 32;
-      var lines = JSON.parse(preview || '[]');
-      preview = next;
-      var keep = 0;
+      // Keep image URLs out of the serialized refresh key.
+      var lines = preview || [], keep = 0;
       while (keep < lines.length && keep < messages.length && lines[keep][0] === messages[keep][0] &&
-             lines[keep][1] === messages[keep][1]) keep++;
+             lines[keep][1] === messages[keep][1] && lines[keep][2].length === messages[keep][2].length &&
+             lines[keep][2].every(function (src, j) { return src === messages[keep][2][j]; })) keep++;
+      if (preview && keep === lines.length && keep === messages.length) return;
+      var follow = !preview || feed.scrollHeight - feed.scrollTop - feed.clientHeight < 32;
+      preview = messages;
       while (feed.children.length > keep) feed.children[keep].remove();
       if (!messages.length) feed.append(h('small', null, 'No messages yet'));
-      messages.slice(keep).forEach(function (m) { feed.append(h('p', { class: m[0] ? 'mine' : '', dir: 'auto' }, m[1])); });
+      messages.slice(keep).forEach(function (m) {
+        var bubble = h('p', { class: m[0] ? 'mine' : '', dir: 'auto' }, m[1] || null);
+        if (m[2].length) {
+          bubble.classList.add('photos');
+          bubble.append(h('span', { class: 'gallery' }, m[2].map(thumbnail)));
+        }
+        feed.append(bubble);
+      });
       if (follow) feed.scrollTop = feed.scrollHeight;
     }
     function closeFloat() { if (!win.closed) win.close(); }

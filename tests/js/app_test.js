@@ -2719,7 +2719,8 @@ const tests = {
   async 'Codex archive and watch are read-only until explicitly resumed'() {
     const SW = global.SW, n = S_tabsCount();
     codexSessions = [{ agent: 'codex', id: 'saved', proj: 'cheshmeh', title: 'Saved work', last: 'latest', mtime: 123, prompts: 2 }];
-    peerChats = [{ device: 'other', sessionId: 'peer', name: 'Remote job', owner: 'Web', project: 'cheshmeh', agent: 'codex-server', status: 'busy' }];
+    codexSessions.push({ agent: 'codex-server', id: 'peer', proj: 'cheshmeh', title: 'Remote job', first: '@CLAUDE.md instructions', mtime: 124, prompts: 1 });
+    peerChats = [{ device: 'other', sessionId: 'peer', name: '@CLAUDE.md instructions', owner: 'Web', project: 'cheshmeh', agent: 'codex-server', status: 'busy' }];
     SW.claudeSessionsDialog(SW.project('cheshmeh')); await settle();
     const modal = q('.modal').pop();
     assert.match(modal.textContent, /Saved work/);

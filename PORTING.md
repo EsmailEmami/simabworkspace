@@ -2831,3 +2831,11 @@ gui/float_tabs.py:242 uses 38px end controls and 6px gaps around a scrollable li
 ## 325. Image attachments in Float · a19368d
 In gui/static/app.js floatTabs reads the main chat thumbnail data URLs, displays single and multiple attachments inside user messages and opens an expanded view in the same popup. Compare sources directly to avoid serializing image data every refresh. tests/js/app_test.js covers image-only messages, changing previews, click and Escape.
 
+## Automatic Codex tab titles
+
+In gui/acp_bridge.py enable experimental API and register set_chat_title on new threads only. Ask the model to summarize the task in the user's language, skipping setup text. Send thread/name/set asynchronously and reuse thread/name/updated for persistence and tab display. Preserve manual names. tests/test_codex.py covers registration, duplicates and manual names.
+
+## Codex titles in Sessions
+
+gui/codex_sessions.py reads set_chat_title calls during the rollout scan. Replace missing or prompt-derived labels before search, keeping distinct saved names. Older chats use a short prompt excerpt without leading file references and setup lines. gui/static/app.js uses the resolved title for open Codex rows still showing a prompt. tests/test_devices.py and tests/js/app_test.js cover search, rename and display.
+

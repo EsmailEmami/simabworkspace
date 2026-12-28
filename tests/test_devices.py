@@ -343,6 +343,25 @@ class Devices(base.TmpHome):
         self.web.share_sync()
         self.assertFalse(self.web.chat_presence())
 
+    def test_codex_session_topic_and_rename(self):
+        home = Path(self.server_home.name)
+        folder = home / "sessions"
+        folder.mkdir()
+        prompt = "@CLAUDE.md فایل مموری رو بخون\n\nرفع مشکل عنوان تب"
+        events = [{"type": "session_meta", "payload": {"cwd": str(home), "id": CONV}},
+                  {"type": "event_msg", "payload": {"type": "user_message", "message": prompt}}]
+        path = folder / ("rollout-day-" + CONV + ".jsonl")
+        def browse(query=""):
+            path.write_text("\n".join(map(json.dumps, events)))
+            return sw.codex_sessions.browse([["shop", str(home)]], query, home=home)[0]
+        self.assertEqual(browse()["title"], "رفع مشکل عنوان تب")
+        events[0]["payload"]["title"] = prompt
+        events.append({"type": "response_item", "payload": {"type": "function_call",
+                       "name": "set_chat_title", "arguments": json.dumps({"title": "Tab naming"})}})
+        self.assertEqual(browse("naming")["title"], "Tab naming")
+        (home / "session_index.jsonl").write_text(json.dumps({"id": CONV, "thread_name": "Mine"}))
+        self.assertEqual(browse()["title"], "Mine")
+
     def test_codex_sessions_search_and_watch_on_project_host(self):
         home = Path(self.server_home.name)
         folder = home / ".codex" / "sessions"

@@ -85,6 +85,7 @@
 #    1.99.35 2026-12-20  Include older Codex sessions in personal daily and project usage reports
 #    1.99.37 2026-12-21  Trust the exact active server Codex project from its warning
 #    1.99.38 2026-12-21  Show pending chat approvals in a top dock
+#    1.99.42 2026-12-28  Automatic Codex tab titles and matching titles in Sessions
 #    1.99.41 2026-12-27  Desktop tab rail, activity previews, chat controls and all-tabs overview
 #    1.99.40 2026-12-27  Float live tabs and chat replies across Linux X11 desktops
 #    1.99.39 2026-12-21  Make chat approval cards readable and show their chat and project
@@ -525,7 +526,7 @@
 
 set -u -o pipefail
 
-VERSION="1.99.41"
+VERSION="1.99.42"
 APP="simabworkspace"
 LABEL="simabworkspace=managed"
 

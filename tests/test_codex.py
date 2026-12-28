@@ -26,6 +26,22 @@ class Codex(unittest.TestCase):
         self.b.send = Mock()
         self.store = sw.Store(Path(self.cwd) / "gui.json")
 
+    def test_auto_title_once_and_respect_manual_name(self):
+        b = self.b
+        b.sid = "chat"
+        request = {"method": "item/tool/call", "id": 7, "params": {
+            "threadId": b.sid, "tool": "set_chat_title", "arguments": {"title": " Fix\n tab titles "}}}
+        b._agent_request(request)
+        b._agent_request(request)
+        names = [c.args[0]["params"] for c in b.send.call_args_list if c.args[0].get("method")]
+        self.assertEqual(names, [{"threadId": "chat", "name": "Fix tab titles"}])
+        b.needs_title = True
+        b.event("thread/name/updated", {"threadId": b.sid, "threadName": "Mine"})
+        b.send.reset_mock()
+        b._agent_request(request)
+        b.send.assert_called_once()
+        self.assertEqual(self.events[-1]["title"], "Mine")
+
     def test_web_tool_inputs_and_late_details(self):
         import json
         b = self.b
@@ -91,6 +107,7 @@ class Codex(unittest.TestCase):
             self.assertFalse(b.ready_error)
             method, args, _ = b.call.call_args.args
             self.assertEqual(method, "thread/resume" if resume else "thread/start")
+            self.assertEqual("dynamicTools" in args, not resume)
             self.assertEqual(args["model"], expected)
             self.assertEqual(b.model, expected)
             b.set_model("gone")

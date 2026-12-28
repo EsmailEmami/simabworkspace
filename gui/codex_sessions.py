@@ -11,7 +11,8 @@ def records(path, events=False):
         for line in stream:
             # Avoid parsing large tool outputs and inline images when browsing transcripts.
             if events and b'"session_meta"' not in line[:256] and b'"event_msg"' not in line[:256]:
-                continue
+                if b'"set_chat_title"' not in line[:512]:
+                    continue
             try:
                 obj = json.loads(line)
             except (ValueError, UnicodeError):
@@ -72,11 +73,30 @@ def titles(home):
     return names
 
 
+def topic(first):
+    # Older threads may only have the boilerplate-filled prompt as their DB title.
+    lines = [re.sub(r"^(?:@\S+\s*)+", "", x.strip()) for x in first.splitlines()]
+    intro = re.compile(r"(?i)^(?:طبق|مطابق|فایل مموری|مموری|حافظه|read .*?memory)")
+    while len(lines) > 1 and (not lines[0] or intro.search(lines[0])):
+        lines.pop(0)
+    words = " ".join(lines).split()
+    return " ".join(words[:8])[:70] or "Codex"
+
+
 def messages(events):
     for row in events:
         payload = row.get("payload") or {}
         if not isinstance(payload, dict):
             continue
+        if row.get("type") == "response_item" and payload.get("type") == "function_call" and payload.get("name") == "set_chat_title":
+            args = payload.get("arguments")
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except ValueError:
+                    continue
+            if isinstance(args, dict) and isinstance(args.get("title"), str):
+                yield "title", " ".join(args["title"].split())[:80]
         if row.get("type") == "event_msg" and payload.get("type") in ("user_message", "agent_message"):
             yield ("user" if payload["type"] == "user_message" else "assistant"), str(payload.get("message") or "")
 
@@ -107,11 +127,14 @@ def browse(roots, query="", watch="", home=None):
                 events.close()
                 continue
             title = str(names.get(sid) or info.get("title") or "").strip()
-            first = last = snippet = who = ""
+            first = last = snippet = who = generated = ""
             count = 0
             recent = []
             for role, text in messages(events):
                 if not text.strip():
+                    continue
+                if role == "title":
+                    generated = generated or text
                     continue
                 if role == "user":
                     last = text[:500]
@@ -127,10 +150,14 @@ def browse(roots, query="", watch="", home=None):
                         snippet = text[max(0, index - 65):index + len(query) + 100]
             if not first and not title and not watch:
                 continue
+            prompt = " ".join(first.split())
+            stored = " ".join(title.split()).rstrip("…")
+            if not stored or (prompt and (stored == prompt or
+                                          (len(stored) >= 40 and prompt.startswith(stored)) or
+                                          (len(first) == 500 and stored.startswith(prompt)))):
+                title = generated or topic(first)
             if query and not snippet and query not in title.casefold():
                 continue
-            if not title:
-                title = " ".join(re.sub(r"^(@\S+|\s)+", "", first).split())[:80] or first[:80]
             src = str(info.get("originator") or info.get("source") or "")
             result[sid] = dict(id=sid, proj=project, title=title[:140], first=first, last=last,
                                snippet=snippet, who=who, prompts=count, mtime=path.stat().st_mtime,

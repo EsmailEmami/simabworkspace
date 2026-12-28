@@ -2659,6 +2659,10 @@
     function act(label, cls, fn, title) { return h('button', { class: 'btn sm' + (cls ? ' ' + cls : ''), title: title || null, onclick: fn }, label); }
     function row(proj, x, depth, kids) {
       var t = (x.localTab ? x.name : titleOf(x.sessionId)) || x.name || x.sessionId.slice(0, 8);
+      var saved = /^codex/.test(x.agent) && codexPast.find(function (c) {
+        return c.id === x.sessionId && c.agent === x.agent;
+      });
+      if (saved && (!x.name || x.name === 'Codex' || (saved.first || '').indexOf(x.name) === 0)) t = saved.title;
       var tab = x.tab && S.tabs.find(function (y) { return y.id === x.tab; });
       var acts = [];
       if (x.readOnly) acts.push(act('Watch', 'primary', function () { watchSession(x); }));

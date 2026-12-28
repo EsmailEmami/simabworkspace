@@ -671,7 +671,8 @@ class CodexBridge(Bridge):
     def setup(self):
         self.finished = threading.Event()
         try:
-            self.call("initialize", {"clientInfo": {"name": "simabworkspace", "version": "1.0"}}, 30)
+            self.call("initialize", {"clientInfo": {"name": "simabworkspace", "version": "1.0"},
+                                     "capabilities": {"experimentalApi": True}}, 30)
             self.notify("initialized", {})
             acct = self.call("account/read", {}, 30)
             if not acct.get("account") and acct.get("requiresOpenaiAuth"):
@@ -709,6 +710,16 @@ class CodexBridge(Bridge):
                                  "Local only describes project storage. When the user explicitly requests SSH or remote work, "
                                  "use simab_pc Run to connect via SSH from the PC to the requested host and perform only "
                                  "the requested remote actions. Report actual connection errors.")
+            if not self.resume:
+                args["dynamicTools"] = [{
+                    "name": "set_chat_title",
+                    "description": "Name this new conversation once, before starting the first task.",
+                    "inputSchema": {"type": "object", "properties": {"title": {"type": "string"}},
+                                    "required": ["title"], "additionalProperties": False},
+                }]
+                instructions += (" On the first turn only, call set_chat_title with a short topic summary "
+                                 "(3-7 words in the user's language). Ignore file mentions and setup "
+                                 "instructions. Do not copy the opening text.")
             args["developerInstructions"] = instructions
             selected = self.available_model(self.want_model)
             if selected:
@@ -719,6 +730,7 @@ class CodexBridge(Bridge):
             thread = res["thread"]
             self.sid, self.model = thread["id"], self.available_model(res["model"]) or res["model"]
             if thread.get("name"):
+                self.needs_title = False
                 out({"type": "system", "subtype": "session_title_changed", "title": thread["name"]})
             self.loading = True
             for turn in self.history_turns(res):
@@ -785,6 +797,8 @@ class CodexBridge(Bridge):
         super().__init__(*args, **kwargs)
         self.queue_lock = threading.Lock()
         self.queued = {}
+        self.title_lock = threading.Lock()
+        self.needs_title = not self.resume
 
     def command_result(self, command):
         if command == "/archive":
@@ -931,6 +945,8 @@ class CodexBridge(Bridge):
         req = m.get("request") or {}
         if m.get("type") == "control_request" and req.get("subtype") == "rename_session":
             try:
+                with self.title_lock:
+                    self.needs_title = False
                 self.call("thread/name/set", {"threadId": self.sid, "name": req["title"]}, timeout=10)
                 self.reply(m["request_id"], {})
             except (AgentError, RuntimeError) as exc:
@@ -1002,6 +1018,19 @@ class CodexBridge(Bridge):
         method, p = m["method"], m.get("params") or {}
         if p.get("threadId") not in (None, self.sid):
             self.send({"id": m["id"], "error": {"code": -32602, "message": "Wrong thread"}})
+            return
+        if method == "item/tool/call" and p.get("tool") == "set_chat_title":
+            args = p.get("arguments")
+            value = args.get("title") if isinstance(args, dict) else None
+            title = " ".join(value.split())[:80] if isinstance(value, str) else ""
+            with self.title_lock:
+                if title and self.needs_title and self.sid:
+                    self.needs_title = False
+                    # The reader cannot wait for its own RPC. The name update drives the tab.
+                    self.send({"id": "auto-title", "method": "thread/name/set",
+                               "params": {"threadId": self.sid, "name": title}})
+            self.send({"id": m["id"], "result": {"success": bool(title), "contentItems": [
+                {"type": "inputText", "text": "Continue with the task."}]}})
             return
         if method == "item/commandExecution/requestApproval":
             name, inp = "Bash", {"command": p.get("command") or "", "description": p.get("reason") or ""}
@@ -1166,6 +1195,7 @@ class CodexBridge(Bridge):
         if method == "turn/started":
             self.turn = (p.get("turn") or {}).get("id") or self.turn
         elif method == "thread/name/updated" and p.get("threadName"):
+            self.needs_title = False
             out({"type": "system", "subtype": "session_title_changed", "title": p["threadName"]})
         elif method == "error":
             error = p.get("error") or {}

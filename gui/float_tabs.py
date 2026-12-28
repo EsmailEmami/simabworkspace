@@ -239,7 +239,9 @@ def dock(target, screen, monitor, Gtk, Gdk, on_pick):
     visual = edge.get_screen().get_rgba_visual()
     if visual:
         edge.set_visual(visual)
-    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+    control_height, gap = 38, 6
+    rail = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=gap)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=gap)
     scroll = Gtk.ScrolledWindow()
     scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
     scroll.set_overlay_scrolling(True)
@@ -250,14 +252,14 @@ def dock(target, screen, monitor, Gtk, Gdk, on_pick):
       window#simab-left {background: #121214; border-radius: 0 26px 26px 0;}
       #simab-preview {background: #18181b; border-radius: 24px; box-shadow: none;}
       #simab-edge label, #simab-left label {color: #b3b4bd;}
-      #simab-edge #simab-plus, #simab-left #simab-plus {font-size: 22px;}
+      #simab-edge #simab-plus, #simab-left #simab-plus {min-height: 0; margin: 0; padding: 0;}
       #simab-left viewport, #simab-left scrolledwindow, #simab-edge viewport, #simab-edge scrolledwindow {background: transparent; border: none;}
       #simab-left button, #simab-edge button {background: transparent; border: none; padding: 0;
         min-width: 52px; min-height: 52px; box-shadow: none; color: #ddd;}
     """)
     edge.set_name("simab-edge")
     Gtk.StyleContext.add_provider_for_screen(edge.get_screen(), style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-    edge.add(scroll)
+    edge.add(rail)
     chosen = [None]
     placement = {"left": False, "center": None, "drag": None}
     notice = [None]
@@ -371,7 +373,28 @@ def dock(target, screen, monitor, Gtk, Gdk, on_pick):
         return True
 
     handle = Gtk.EventBox()
-    handle.add(Gtk.Label(label="⠿"))
+    def draw_control(widget, cr, is_plus):
+        cr.translate(widget.get_allocated_width() / 2, widget.get_allocated_height() / 2)
+        cr.set_source_rgb(.72, .73, .77)
+        if is_plus:
+            cr.set_line_width(2)
+            cr.set_line_cap(1)
+            cr.move_to(-6, 0)
+            cr.line_to(6, 0)
+            cr.move_to(0, -6)
+            cr.line_to(0, 6)
+            cr.stroke()
+        else:
+            for x in (-2.5, 2.5):
+                for y in (-5, 0, 5):
+                    cr.new_sub_path()
+                    cr.arc(x, y, 1.4, 0, math.tau)
+            cr.fill()
+        return True
+
+    grip = Gtk.DrawingArea()
+    grip.connect("draw", draw_control, False)
+    handle.add(grip)
     handle.set_visible_window(False)
     handle.set_tooltip_text("All tabs · Drag to reposition")
     handle.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK |
@@ -379,13 +402,17 @@ def dock(target, screen, monitor, Gtk, Gdk, on_pick):
     handle.connect("motion-notify-event", drag_motion)
     handle.connect("button-press-event", drag_start)
     handle.connect("button-release-event", drag_end)
-    handle.set_size_request(52, 24)
-    plus = Gtk.Button(label="+")
+    handle.set_size_request(52, control_height)
+    plus = Gtk.Button()
+    plus.set_size_request(52, control_height)
+    plus.get_accessible().set_name("New chat")
+    plus.connect("draw", draw_control, True)
     plus.set_name("simab-plus")
     plus.set_tooltip_text("New chat")
     plus.connect("clicked", show_extra, -1)
-    box.pack_start(handle, False, False, 0)
-    box.pack_end(plus, False, False, 0)
+    rail.pack_start(handle, False, False, 0)
+    rail.pack_start(scroll, True, True, 0)
+    rail.pack_end(plus, False, False, 0)
 
     def menu(widget, event):
         if event.button != 3:
@@ -455,7 +482,7 @@ def dock(target, screen, monitor, Gtk, Gdk, on_pick):
                     button.connect("clicked", lambda *_: target.close(Gtk.get_current_event_time()))
                 box.pack_start(button, False, False, 0)
             button = buttons[key]
-            box.reorder_child(button, index + 1)
+            box.reorder_child(button, index)
             button.face = info.get("face", key)
             button.unread = info.get("unread", 0)
             button.caption, button.details = title, info
@@ -469,9 +496,11 @@ def dock(target, screen, monitor, Gtk, Gdk, on_pick):
             if key and getattr(button, "status", None) != state:
                 button.status = state
                 button.animate()
-        height = min(max(1, len(rows)) * 58 + 82, monitor.get_workarea().height - 24)
-        scroll.set_size_request(52, height)
-        edge.resize(52, height)
+        ends = 2 * (control_height + gap)
+        content = max(1, len(rows)) * (52 + gap) - gap
+        visible = min(content, max(52, monitor.get_workarea().height - 24 - ends))
+        scroll.set_size_request(52, visible)
+        edge.resize(52, visible + ends)
         edge.show_all()
         align()
         fit_panel(rows)

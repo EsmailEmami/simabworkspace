@@ -52,6 +52,10 @@ class FloatingTabs(unittest.TestCase):
         update = float_tabs.dock(target, screen, monitor, gtk, gdk, picked)
         update([[1, "A", "Working", True], [2, "B", "Attention", False]])
         self.assertEqual(gtk.Button.call_count, 3)
+        gtk.EventBox.return_value.set_size_request.assert_called_once_with(52, 38)
+        gtk.Button.return_value.set_size_request.assert_called_once_with(52, 38)
+        gtk.ScrolledWindow.return_value.set_size_request.assert_called_with(52, 110)
+        edge.resize.assert_called_with(52, 110 + 2 * (38 + 6))
         gtk.Button.return_value.set_has_tooltip.assert_called_with(True)
         button = gtk.Button.return_value
         target.is_minimized.return_value = False
@@ -71,6 +75,23 @@ class FloatingTabs(unittest.TestCase):
         edge.move.assert_called_with(3796, 531)
         screen.connect.call_args.args[1](screen, target)
         edge.destroy.assert_called_once_with()
+
+    def test_control_symbols_share_the_same_visual_center(self):
+        try:
+            import cairo
+        except ImportError:
+            self.skipTest("optional Linux desktop renderer")
+        gtk, gdk = Mock(), Mock()
+        gdk.EventMask = SimpleNamespace(BUTTON_PRESS_MASK=1, BUTTON_RELEASE_MASK=2, BUTTON1_MOTION_MASK=4)
+        float_tabs.dock(Mock(), Mock(), Mock(), gtk, gdk, Mock())
+        for widget in (gtk.DrawingArea.return_value, gtk.Button.return_value):
+            _, draw, plus = next(c.args for c in widget.connect.call_args_list if c.args[0] == "draw")
+            widget.get_allocated_width.return_value = 52
+            widget.get_allocated_height.return_value = 38
+            surface = cairo.RecordingSurface(cairo.CONTENT_COLOR_ALPHA, None)
+            draw(widget, cairo.Context(surface), plus)
+            x, y, w, h = surface.ink_extents()
+            self.assertEqual((x + w / 2, y + h / 2), (26, 19))
 
     def test_live_drag_and_compact_overview(self):
         gtk, gdk, monitor, screen, target = [Mock() for _ in range(5)]

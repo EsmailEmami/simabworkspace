@@ -59,7 +59,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.99.42"
+VERSION = "1.99.43"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -5096,9 +5096,10 @@ class ChatSession:
         if proc and proc.poll() is None and self._write({"type": "_sw_relay_stop" if force else "_sw_relay_kill"}, proc):
             time.sleep(0.3)
 
+        built = self.built  # a project switch can replace the launcher before this thread runs
         def kill_remote():
             try:
-                argv = self.built["make_argv"](self.mode, self.model, "", self.effort, relay=("kill", key, skip))
+                argv = built["make_argv"](self.mode, self.model, "", self.effort, relay=("kill", key, skip))
                 subprocess.run(argv, cwd=self.built["cwd"], env=dict(os.environ, PATH=tool_path()),
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=40)
             except (OSError, subprocess.SubprocessError, TypeError):
@@ -5122,8 +5123,11 @@ class ChatSession:
     def shutdown(self):
         self.kill(remote=False)
 
-    def restart(self, fresh=False):
+    def restart(self, fresh=False, replacement=None):
         with self.lock:
+            if replacement and (self.busy or self.pending or self.linking or self.reconnecting
+                                or self.session_id != replacement["resume"]):
+                raise ApiError(409, "Wait for this conversation to be idle and connected.")
             proc = self.proc
             self.proc = None
             old = self.relay_key
@@ -5137,6 +5141,12 @@ class ChatSession:
             self.codex_issue = self.init = None
         self._stop_remote(proc, old, force=not fresh)     # Restart = this Claude really goes
         self._terminate(proc)
+        if replacement:
+            with self.lock:
+                self.built = replacement
+                self.spec = dict(replacement["spec"], relay=self.relay_key)
+            if self.on_change:
+                self.on_change(self)
         if fresh:
             with self.lock:
                 self.events.clear()
@@ -17249,6 +17259,29 @@ class App:
             raise ApiError(502, "bad answer from the server")
         return r
 
+    def connect_codex_pc(self, chat, name):
+        if self.web or not isinstance(chat, ChatSession) or chat.agent != "codex-server":
+            raise ApiError(403, "Use a server Codex chat in the desktop app.")
+        resume = chat.session_id
+        if not resume or chat.busy or chat.pending:
+            raise ApiError(409, "Wait for Codex to finish first.")
+        me = self.pc.cfg()["id"]
+        project = next((p for p in self.projects(max_age=0) if p["name"] == name), None)
+        if not (me and project and project.get("localOnly") == me and project.get("localExists")
+                and "/.simab-mnt/" in (project.get("remote") or "")):
+            raise ApiError(409, "Select a mounted Local only project on this computer.")
+        built = build_chat(dict(chat.spec, project=name, resume=resume, relay=None, pc="", title=chat.title),
+                           self.conf, self.store, [project], prefer=me)
+        old, new = chat.built["conf"], built["conf"]
+        if (old.target, old.port) != (new.target, new.port):
+            raise ApiError(409, "The conversation belongs to another server.")
+        built["prepare"] = lambda force=False: self.pc.ensure_mount(name, force)
+        why = built["prepare"](True)
+        if why:
+            raise ApiError(409, why)
+        chat.restart(replacement=built)
+        return chat.info()
+
     def chat_tree_wake(self, sid: str) -> dict:
         """The chats this chat started are finished but it is idle and never read them: {wake, titles} — true
         once (on one device), then the app asks it to read their reports."""
@@ -20053,6 +20086,8 @@ class Handler(BaseHTTPRequestHandler):
         if route == ("POST", "sessions") and len(parts) == 3:
             s = app.get(parts[1])
             act = parts[2]
+            if act == "connect-pc":
+                return app.connect_codex_pc(s, self._body().get("project"))
             if act == "restart":
                 s.restart()
                 return s.info()

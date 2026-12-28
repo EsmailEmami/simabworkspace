@@ -637,6 +637,40 @@ for line in sys.stdin:
                 timer.cancel()
                 proc.terminate()
 
+    def test_connect_pc_resumes_same_thread_with_mounted_tools(self):
+        app = Mock(web=False, store=self.store, conf=sw.ServerConf("u", "host"))
+        app.pc.cfg.return_value = {"id": "mine"}
+        p = dict(name="pc", localOnly="mine", localExists=True, remote="~/.simab-mnt/pc")
+        app.projects.return_value = [p]
+        sid = "12345678-1234-1234-1234-123456789abc"
+        chat = sw.ChatSession("c", sw.build_chat(dict(agent="codex-server", resume=sid), app.conf, self.store, []))
+        old = chat.relay_key
+        chat.start = Mock()
+        chat._stop_remote = Mock()
+        def connect():
+            return sw.App.connect_codex_pc(app, chat, "pc")
+        app.pc.ensure_mount.return_value = "offline"
+        with self.assertRaises(sw.ApiError):
+            connect()
+        app.pc.ensure_mount.return_value = ""
+        for key, value in [("localOnly", "other"), ("remote", "/srv/p"), ("endpoint", {"host": "other"})]:
+            with patch.dict(p, {key: value}), self.assertRaises(sw.ApiError):
+                connect()
+        chat.busy = True
+        with self.assertRaises(sw.ApiError):
+            connect()
+        chat._stop_remote.assert_not_called()
+        chat.busy = False
+        info = connect()
+        self.assertEqual(info["spec"]["project"], "pc")
+        self.assertEqual(chat.session_id, sid)
+        self.assertNotEqual(old, chat.relay_key)
+        chat.start.assert_called_once()
+        cmd = chat.built["make_argv"](chat.mode, chat.model, chat.session_id,
+                                     relay=("start", chat.relay_key, 0))[-1]
+        self.assertIn("--mount yes", cmd)
+        self.assertIn("--resume " + sid, cmd)
+
     def test_server_uses_codex_without_claude_args(self):
         b = sw.build_chat({"agent": "codex-server", "project": "p"}, sw.ServerConf("u", "host", "22", ""),
                           self.store, [{"name": "p", "remote": "/srv/p"}])

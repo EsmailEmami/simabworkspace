@@ -47,6 +47,23 @@ function newTab() {
 const byClass = (el, c) => el.querySelectorAll('.' + c);
 
 const tests = {
+  async 'connect PC selects only a local mount and keeps the tab'() {
+    const { tab } = newTab();
+    const old = global.apiImpl, modal = SW.openModal, projects = SW.S.projects;
+    let body, request;
+    try {
+      const p = { name: 'pc', localOnly: 'mine', localExists: true, local: '/tmp/p', remote: '~/.simab-mnt/pc' };
+      SW.S.projects = [p, { ...p, elsewhere: true }, { ...p, remote: '/srv/p' }];
+      SW.openModal = opts => { body = opts.body[0]; return { close() {} }; };
+      global.apiImpl = async (...args) => { request = args; return { spec: { project: 'pc' } }; };
+      tab.connectPC();
+      assert.strictEqual(byClass(body, 'btn').length, 1);
+      byClass(body, 'btn')[0].click();
+      await Promise.resolve(); await Promise.resolve();
+      assert.deepStrictEqual(request, ['POST', 'sessions/c1/connect-pc', { project: 'pc' }]);
+      assert.strictEqual(tab.info.spec.project, 'pc');
+    } finally { global.apiImpl = old; SW.openModal = modal; SW.S.projects = projects; }
+  },
   'permission cards summarize long commands and keep full details folded'() {
     const { tab, feed } = newTab();
     const command = 'docker exec -i provider node -e ' + 'const database = require("better-sqlite3"); '.repeat(30);

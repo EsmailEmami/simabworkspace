@@ -2976,6 +2976,31 @@
   P.interrupt = function () { this.send({ t: 'interrupt' }); };
 
   // ------------------------------------------------------------ tab actions
+  P.connectPC = function () {
+    var tab = this;
+    if (tab.busy || (tab.echoes || []).length) return toast('Wait for queued messages to finish.', 'warn');
+    var projects = (S.projects || []).filter(function (p) {
+      return p.localOnly && p.localExists && !p.elsewhere && (p.remote || '').includes('/.simab-mnt/');
+    });
+    var body = h('div', {}, h('p', null, projects.length
+      ? 'Choose a connected project. Codex will restart in that folder with the same conversation and computer permissions.'
+      : 'In Settings → Computers, connect this computer. Then use Add project → Local only to add the folder.'));
+    var md = SW.openModal({ title: 'Connect this chat to this computer', body: [body] });
+    projects.forEach(function (p) {
+      body.append(h('button', { class: 'btn', onclick: function () {
+        md.close();
+        SW.confirmDlg('Continue this conversation in ' + p.local + '? Codex will use this project’s rules and computer tools.', 'Connect').then(function (ok) {
+          if (!ok || tab.busy || (tab.echoes || []).length) return;
+          api('POST', 'sessions/' + tab.id + '/connect-pc', { project: p.name }).then(function (info) {
+            tab.info = info;
+            tab.alive = true;
+            toast('Restarting Codex in ' + p.name, 'ok');
+          }).catch(fail);
+        });
+      } }, p.name + ' · ' + p.local));
+    });
+  };
+
   P.restart = function () {
     var self = this;
     api('POST', 'sessions/' + this.id + '/restart').then(function (info) { self.info = info; self.alive = true; }).catch(function (err) {
@@ -3402,6 +3427,7 @@
       this.agent ? null : { label: 'Add token-saving rules to CLAUDE.md', action: function () { self.leanRules(); } },
       { label: 'Past conversations…', action: function () { self.historyMenu(); } },
       this.agent && !this.codex ? null : { label: 'Chat tree…', action: function () { self.treeMenu(self.treeEl && !self.treeEl.classList.contains('hidden') ? self.treeEl : null); } },
+      this.agent === 'codex-server' && !S.web ? { label: 'Connect to this computer…', action: function () { self.connectPC(); } } : null,
       { label: 'Restart ' + this.who + ' (same conversation)', action: function () { self.restart(); } },
       { label: 'Copy whole conversation', action: function () { navigator.clipboard.writeText(self.msgs.innerText).then(function () { toast('Copied', 'ok'); }).catch(fail); } },
       this.agent ? null : { label: 'Open in Claude’s text terminal (TUI)', action: function () { SW.claudeInTerminal(self.info.spec.project, self.sessionId || self.info.spec.resume || '', self.info.title.replace(/^Claude · /, '')); } },

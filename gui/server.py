@@ -59,7 +59,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.99.43"
+VERSION = "1.99.44"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -5522,6 +5522,11 @@ def build_chat(spec: dict, conf: ServerConf, store: Store, projects: list, prefe
     prefer = prefer if PC_ID_RE.fullmatch(prefer or "") else \
         spec["prefer"] if isinstance(spec.get("prefer"), str) and PC_ID_RE.fullmatch(spec["prefer"]) else ""
 
+    sync_pc = spec.get("syncPC") if codex else ""
+    if sync_pc and (not prefer or sync_pc != prefer or not project or project.get("source") != "mutagen"
+                    or not project.get("localExists") or project.get("localOnly") or "/.simab-mnt/" in rpath):
+        raise ApiError(409, "Reconnect this synced project from its original computer.")
+
     def make_argv(mode_, model_, resume_, effort_="", relay=None, pc="", auth=False):
         """relay: (start|attach|kill, key, offset) — Claude kept running on the server (see CHAT_RELAY_PY).
         pc: the computer chosen in this chat (onpc runs its commands there). auth: a shared-login line comes first."""
@@ -5540,8 +5545,8 @@ def build_chat(spec: dict, conf: ServerConf, store: Store, projects: list, prefe
                 opts = ["--name", "Codex", "--cwd", ".", "--mode", mode_, "--model", model_, "--resume", resume_,
                         "--effort", chat_effort(effort_), "--", "codex", "app-server"]
                 mounted = "/.simab-mnt/" in rpath or (project or {}).get("localOnly")
-                if mounted:
-                    opts[:0] = ["--mount", "yes"]
+                if mounted or sync_pc:
+                    opts[:0] = ["--syncpc", sync_pc] if sync_pc else ["--mount", "yes"]
                     if relay and RELAY_KEY_RE.fullmatch(relay[1]):
                         opts[:0] = ["--chat", relay[1]]
                 inner = ('unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY; '
@@ -5549,6 +5554,8 @@ def build_chat(spec: dict, conf: ServerConf, store: Store, projects: list, prefe
                          '"$HOME"/.vscode-server/extensions/openai.chatgpt-*/bin/*; do '
                          'if ! command -v codex >/dev/null && [ -x "$d/codex" ]; then export PATH="$d:$PATH"; fi; done; '
                          'exec python3 -I ' + bridge + ' ' + " ".join(map(shlex.quote, opts)))
+                if sync_pc:
+                    inner = ('test -x "$HOME/.local/bin/onpc" || { echo "Connect this computer first." >&2; exit 98; }; ' + inner)
                 if mounted:
                     inner = ('mountpoint -q . && test -x "$HOME/.local/bin/onpc" || '
                              '{ echo "Local folder unavailable. Connect this computer." >&2; exit 98; }; ' + inner)
@@ -5573,7 +5580,7 @@ def build_chat(spec: dict, conf: ServerConf, store: Store, projects: list, prefe
             "resume": resume, "mode": mode, "model": model, "effort": effort, "conf": c, "rpath": rpath,
             "relay": relay or secrets.token_hex(8), "relay_restored": bool(relay) and spec.get("spawn") is not True,
             "spec": {"kind": "chat", "project": pname, "where": "server", "cmdId": "", "claudeMode": "new",
-                     **provider, "slot": 0, **({"resume": resume} if resume else {}),
+                     **provider, **({"syncPC": sync_pc} if sync_pc else {}), "slot": 0, **({"resume": resume} if resume else {}),
                      **({"named": spec["named"]} if spec.get("named") in CHAT_NAMED else {}),
                      **({"pc": pc} if pc else {}), **({"prefer": prefer} if prefer else {}),
                      **({"parentRelay": spec["parentRelay"]} if isinstance(spec.get("parentRelay"), str)
@@ -9732,14 +9739,14 @@ MCP_TOOLS = [
 MCP_RO = {"Grep", "Glob", "Read"}
 
 
-def mcp_serve(codex=False):
+def mcp_serve(codex=False, sync_pc=""):
     """MCP server (stdio, JSON lines) Claude starts for a Local only project: its file tools run on the
     user's computer instead of crawling the sshfs mount one file at a time. Tool calls run side by
     side (Claude often sends 5 Reads at once: one round trip, not five)."""
     import threading
     lock = threading.Lock()
     mux = Mux()
-    tools = list(MCP_TOOLS)
+    tools = [] if sync_pc else list(MCP_TOOLS)
     if codex:
         tools.append({"name": "Run", "description": "Run a shell command in this project on the connected computer.",
                       "inputSchema": {"type": "object", "properties": {"command": {"type": "string"}},
@@ -9756,20 +9763,20 @@ def mcp_serve(codex=False):
             import subprocess, tempfile
             cmd = args.get("command")
             cwd = pc_cwd()
-            owner = load("pins.json", {}).get(cwd)
+            owner = sync_pc or load("pins.json", {}).get(cwd)
             j, err = {}, "Local project not connected"
             if (isinstance(cmd, str) and cmd.strip() and len(cmd) <= 20000 and
-                    owner and project_on(cwd)[0] == "local" and pc_mounted(cwd)):
+                    owner and (sync_pc or (project_on(cwd)[0] == "local" and pc_mounted(cwd)))):
                 try:
                     with tempfile.TemporaryFile() as output:
-                        r = subprocess.run([sys.executable, os.path.abspath(sys.argv[0]), "--on", owner, cmd],
+                        r = subprocess.run([sys.executable, os.path.abspath(sys.argv[0]), "--sync-run" if sync_pc else "--on", owner, cmd],
                                            stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, timeout=600)
                         output.seek(0)
                         text = output.read(100000).decode("utf-8", "replace")
                     j, err = {"text": text}, ("Exit %d\n%s" % (r.returncode, text)) if r.returncode else ""
                 except (ValueError, OSError, subprocess.TimeoutExpired) as e:
                     err = str(e)[:300]
-        elif name not in ("Grep", "Glob", "Read", "Edit", "Write") or not isinstance(args, dict):
+        elif sync_pc or name not in ("Grep", "Glob", "Read", "Edit", "Write") or not isinstance(args, dict):
             j, err = {}, "no such tool"
         else:
             j, err = mux.call(name.lower(), args)
@@ -9901,7 +9908,19 @@ def main(a):
                                          "args": [os.path.realpath(os.path.abspath(sys.argv[0])), "--mcp-serve"]},
                                          **({"env": env} if env else {}))}}))
         return 0
+    if a[:1] == ["--sync-run"]:
+        # Exact authenticated device only. Never retry a sent command or fall back to this host.
+        card = device_card(a[1]) if len(a) == 3 and re.fullmatch(r"[0-9a-f]{12}", a[1]) else None
+        code = send(card, pc_cwd(), a[2]) if card else NOT_HERE
+        if code in (NOT_HERE, NOT_MAPPED):
+            sys.stderr.write("Computer disconnected or synced folder unavailable. Command not run.\n")
+            return 255
+        return code
     if a[:1] == ["--mcp-serve"]:
+        if a[1:3] == ["--codex", "--sync"]:
+            if len(a) != 4 or not re.fullmatch(r"[0-9a-f]{12}", a[3]):
+                return 2
+            return mcp_serve(True, a[3])
         return mcp_serve(a[1:] == ["--codex"])
     if a[:1] == ["--git"] and len(a) == 4:         # --git PROG ARGV-JSON REPO: git on the computer, its output as git's
         try:
@@ -14848,6 +14867,8 @@ class App:
                 card = {}
             body = dict(body, spawnCard=card if isinstance(card, dict) else {})
         if body.get("kind") == "chat":
+            if body.get("syncPC") and (self.web or body["syncPC"] != self.pc.cfg()["id"]):
+                raise ApiError(403, "Open this chat on the computer connected to it.")
             built = build_chat(body, self.conf, self.store, self.projects(max_age=10),
                                prefer="" if self.web else self.pc.cfg()["id"])
             adopt = body.get("adopt")
@@ -17267,18 +17288,25 @@ class App:
             raise ApiError(409, "Wait for Codex to finish first.")
         me = self.pc.cfg()["id"]
         project = next((p for p in self.projects(max_age=0) if p["name"] == name), None)
-        if not (me and project and project.get("localOnly") == me and project.get("localExists")
-                and "/.simab-mnt/" in (project.get("remote") or "")):
-            raise ApiError(409, "Select a mounted Local only project on this computer.")
-        built = build_chat(dict(chat.spec, project=name, resume=resume, relay=None, pc="", title=chat.title),
+        if not (me and project and project.get("localExists") and project.get("remote")):
+            raise ApiError(409, "Select a project available on this computer.")
+        synced = project.get("source") == "mutagen" and name == chat.spec.get("project")
+        if synced:
+            if not PC_ID_RE.fullmatch(me) or not self.pc.cfg().get("on") or self.pc.state != "connected":
+                raise ApiError(409, "Connect this computer in Settings → Computers first.")
+        elif project.get("localOnly") != me or "/.simab-mnt/" not in project["remote"]:
+            raise ApiError(409, "Select this synced project or a mounted Local only project.")
+        built = build_chat(dict(chat.spec, project=name, resume=resume, relay=None, pc="", title=chat.title,
+                                syncPC=me if synced else ""),
                            self.conf, self.store, [project], prefer=me)
         old, new = chat.built["conf"], built["conf"]
         if (old.target, old.port) != (new.target, new.port):
             raise ApiError(409, "The conversation belongs to another server.")
-        built["prepare"] = lambda force=False: self.pc.ensure_mount(name, force)
-        why = built["prepare"](True)
-        if why:
-            raise ApiError(409, why)
+        if not synced:
+            built["prepare"] = lambda force=False: self.pc.ensure_mount(name, force)
+            why = built["prepare"](True)
+            if why:
+                raise ApiError(409, why)
         chat.restart(replacement=built)
         return chat.info()
 

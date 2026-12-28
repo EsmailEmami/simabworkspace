@@ -47,6 +47,20 @@ function newTab() {
 const byClass = (el, c) => el.querySelectorAll('.' + c);
 
 const tests = {
+  async 'connect PC offers the current sync before mounts and excludes other syncs'() {
+    const { tab } = newTab();
+    const modal = SW.openModal, projects = SW.S.projects;
+    let body;
+    try {
+      const p = { name: 'p', source: 'mutagen', localExists: true, local: '/tmp/p', remote: '/srv/p' };
+      SW.S.projects = [{ ...p, name: 'mount', source: 'manual', localOnly: 'mine', remote: '~/.simab-mnt/mount' },
+        { ...p, name: 'other' }, p];
+      SW.openModal = opts => { body = opts.body[0]; return { close() {} }; };
+      tab.connectPC();
+      assert.strictEqual(byClass(body, 'btn').length, 2);
+      assert.ok(byClass(body, 'btn')[0].textContent.includes('p · Sync'));
+    } finally { SW.openModal = modal; SW.S.projects = projects; }
+  },
   async 'connect PC selects only a local mount and keeps the tab'() {
     const { tab } = newTab();
     const old = global.apiImpl, modal = SW.openModal, projects = SW.S.projects;

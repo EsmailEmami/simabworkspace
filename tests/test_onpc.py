@@ -397,6 +397,22 @@ class EndToEnd(unittest.TestCase):
         self.envp.stop()
         self.tmp.cleanup()
 
+    def test_synced_codex_mcp_run(self):
+        def call(device):
+            messages = [{"id": 1, "method": "tools/list"}, {"id": 2, "method": "tools/call",
+                         "params": {"name": "Run", "arguments": {"command": "pwd"}}}]
+            result = subprocess.run([sys.executable, self.onpc_file, "--mcp-serve", "--codex", "--sync", device],
+                                    cwd=self.srv_dir, env=dict(os.environ, HOME=self.home), text=True,
+                                    input="".join(json.dumps(m) + "\n" for m in messages),
+                                    capture_output=True, check=True, timeout=15)
+            replies = {r["id"]: r["result"] for r in map(json.loads, result.stdout.splitlines())}
+            self.assertEqual([t["name"] for t in replies[1]["tools"]], ["Run"])
+            return replies[2]
+        reply = call(self.hub.cfg()["id"])
+        self.assertFalse(reply["isError"], reply)
+        self.assertEqual(reply["content"][0]["text"].strip(), self.local)
+        self.assertTrue(call("deadbeef0000")["isError"])
+
     def onpc_proc(self, *args, cwd=None, chat="", env=None):
         return subprocess.Popen([sys.executable, self.onpc_file] + list(args), cwd=cwd or os.path.join(self.srv_dir, "web"),
                                 env=dict({k: v for k, v in os.environ.items() if k not in ("SIMAB_PREFER", "SIMAB_PC")},
@@ -1047,6 +1063,7 @@ class LocalOnly(EndToEnd):
     test_denied_by_the_user_or_the_list = test_wrong_secret_or_turned_off = None
     test_not_synced_folder_and_no_computer = test_stopping_onpc_stops_the_command = test_dev_server_in_the_background = None
     test_my_computers_project_runs_every_command_without_our_question = test_web_and_phone_see_and_answer_the_question = None
+    test_synced_codex_mcp_run = None  # uses EndToEnd's synced mapping
     test_a_chat_set_to_the_server_runs_there = None
     test_a_project_can_be_tied_to_one_computer = test_phone_runs_a_command_of_this_computer = test_terminal_of_this_computer = None
     test_a_chat_or_the_default_chooses_the_computer = test_a_chat_runs_only_on_the_computer_it_was_opened_on = None   # synced folder

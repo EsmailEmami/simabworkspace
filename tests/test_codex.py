@@ -671,6 +671,33 @@ for line in sys.stdin:
         self.assertIn("--mount yes", cmd)
         self.assertIn("--resume " + sid, cmd)
 
+    def test_connect_pc_synced_codex(self):
+        me = "123456789abc"
+        app = Mock(web=False, store=self.store, conf=sw.ServerConf("u", "host"))
+        app.pc.cfg.return_value = {"id": me, "on": True}
+        p = dict(name="p", localExists=True, source="mutagen", remote="/srv/p")
+        app.projects.return_value = [p]
+        sid = "12345678-1234-1234-1234-123456789abc"
+        spec = dict(agent="codex-server", project="p", resume=sid)
+        chat = sw.ChatSession("c", sw.build_chat(spec, app.conf, self.store, [p]))
+        chat.start, chat._stop_remote = Mock(), Mock()
+        app.pc.state = "off"
+        with self.assertRaises(sw.ApiError):
+            sw.App.connect_codex_pc(app, chat, "p")
+        chat._stop_remote.assert_not_called()
+        app.pc.state = "connected"
+        info = sw.App.connect_codex_pc(app, chat, "p")
+        self.assertEqual(info["spec"]["syncPC"], me)
+        app.pc.ensure_mount.assert_not_called()
+        restored = sw.build_chat(info["spec"], app.conf, self.store, [p], prefer=me)
+        cmd = restored["make_argv"](chat.mode, chat.model, chat.session_id, relay=("start", chat.relay_key, 0))[-1]
+        self.assertIn("--syncpc " + me, cmd)
+        self.assertIn("--resume " + sid, cmd)
+        self.assertNotIn("mountpoint -q", cmd)
+        self.assertIn('"--sync","' + me + '"', bridge.mounted_codex_options(chat.relay_key, me)[-1])
+        with self.assertRaises(sw.ApiError):
+            sw.build_chat(info["spec"], app.conf, self.store, [p], prefer="deadbeef0000")
+
     def test_server_uses_codex_without_claude_args(self):
         b = sw.build_chat({"agent": "codex-server", "project": "p"}, sw.ServerConf("u", "host", "22", ""),
                           self.store, [{"name": "p", "remote": "/srv/p"}])

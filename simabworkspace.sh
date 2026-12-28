@@ -87,6 +87,7 @@
 #    1.99.38 2026-12-21  Show pending chat approvals in a top dock
 #    1.99.42 2026-12-28  Automatic Codex tab titles and matching titles in Sessions
 #    1.99.43 2026-12-28  Resume a server Codex conversation on a connected Local only project
+#    1.99.44 2026-12-28  Connect an existing Codex chat to its synced PC folder without stopping sync
 #    1.99.41 2026-12-27  Desktop tab rail, activity previews, chat controls and all-tabs overview
 #    1.99.40 2026-12-27  Float live tabs and chat replies across Linux X11 desktops
 #    1.99.39 2026-12-21  Make chat approval cards readable and show their chat and project
@@ -527,7 +528,7 @@
 
 set -u -o pipefail
 
-VERSION="1.99.43"
+VERSION="1.99.44"
 APP="simabworkspace"
 LABEL="simabworkspace=managed"
 

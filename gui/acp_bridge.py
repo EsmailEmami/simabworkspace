@@ -632,7 +632,7 @@ def parse(argv):
     if not cmd:
         raise SystemExit("acp_bridge: no agent command")
     o = {"cwd": "", "resume": "", "model": "", "mode": "default", "name": cmd[0], "probe": False,
-         "effort": "medium", "mount": "", "chat": ""}
+         "effort": "medium", "mount": "", "chat": "", "syncpc": ""}
     k = 0
     while k < len(opts):
         a = opts[k]
@@ -700,6 +700,10 @@ class CodexBridge(Bridge):
                 instructions += (" Before working, review the project rules in " + ", ".join(effective) +
                                  ". Follow applicable project rules, including referenced memory instructions. "
                                  "Prefer the applicable Codex AGENTS instructions if project files disagree.")
+            if getattr(self, "sync_pc", ""):
+                instructions += (" This project is synced. Use simab_pc Run for commands and local file access "
+                                 "on the selected computer. Check access again even if earlier turns lacked this tool. "
+                                 "If disconnected, stop and tell the user. Never substitute server execution.")
             if getattr(self, "mounted", False):
                 instructions += (" This project is Local only. The server mount can be read-only while PC tools can edit. "
                                  "Check access through simab_pc, never infer PC permissions from mount flags or old chat history. "
@@ -1045,7 +1049,8 @@ class CodexBridge(Bridge):
             name, inp = "Edit", {"file_path": p.get("grantRoot") or self.cwd, "description": p.get("reason") or ""}
         elif method == "mcpServer/elicitation/request" and p.get("serverName") == "simab_pc":
             schema = p.get("requestedSchema") or {}
-            if (not getattr(self, "mounted", False) or self.mode == "plan" or p.get("mode") != "form"
+            if (not (getattr(self, "mounted", False) or getattr(self, "sync_pc", ""))
+                    or self.mode == "plan" or p.get("mode") != "form"
                     or not isinstance(schema, dict) or schema.get("properties") or not p.get("message")):
                 self.send({"id": m["id"], "result": {"action": "decline"}})
                 return
@@ -1254,12 +1259,13 @@ class CodexBridge(Bridge):
             self.finished.set()
 
 
-def mounted_codex_options(chat):
+def mounted_codex_options(chat, sync_pc=""):
     # Keep the native server shell out of mounted projects. The laptop applies
     # its existing Computers permissions to commands routed through onpc.
     helper = os.path.expanduser("~/.local/bin/onpc")
     config = ('mcp_servers.simab_pc={command=' + json.dumps(sys.executable) +
-              ',args=[' + json.dumps(helper, ensure_ascii=False) + ',"--mcp-serve","--codex"],cwd=' +
+              ',args=' + json.dumps([helper, "--mcp-serve", "--codex"] +
+                                    (["--sync", sync_pc] if sync_pc else []), separators=(",", ":")) + ',cwd=' +
               json.dumps(os.getcwd(), ensure_ascii=False) + ',env={SIMAB_CHAT=' + json.dumps(chat) +
               '},tool_timeout_sec=630,required=true}')
     return ["-c", "features.shell_tool=false", "-c", "features.unified_exec=false", "-c", config]
@@ -1269,9 +1275,10 @@ def main(argv):
     o, cmd = parse(argv)
     cls = CodexBridge if cmd[1:] == ["app-server"] and o["name"] == "Codex" else Bridge
     if cls is CodexBridge and not o["probe"]:
-        extra = mounted_codex_options(o["chat"]) if o["mount"] == "yes" else []
+        extra = mounted_codex_options(o["chat"], o["syncpc"]) if o["mount"] == "yes" or o["syncpc"] else []
         cmd = [cmd[0], "-c", "features.default_mode_request_user_input=true", *extra, *cmd[1:]]
     b = cls(cmd, o["cwd"], o["name"], o["resume"], o["model"], o["mode"])
+    b.sync_pc = o["syncpc"]
     b.mounted = o["mount"] == "yes"
     b.effort = o["effort"]
     if o["probe"]:

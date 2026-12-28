@@ -2980,16 +2980,19 @@
     var tab = this;
     if (tab.busy || (tab.echoes || []).length) return toast('Wait for queued messages to finish.', 'warn');
     var projects = (S.projects || []).filter(function (p) {
-      return p.localOnly && p.localExists && !p.elsewhere && (p.remote || '').includes('/.simab-mnt/');
-    });
+      if (!p.localExists || !p.remote || p.elsewhere) return false;
+      if (p.name === tab.info.spec.project && p.source === 'mutagen' && !p.localOnly) return true;
+      return p.localOnly && p.remote.includes('/.simab-mnt/');
+    }).sort(function (a, b) { return Number(b.name === tab.info.spec.project) - Number(a.name === tab.info.spec.project); });
     var body = h('div', {}, h('p', null, projects.length
       ? 'Choose a connected project. Codex will restart in that folder with the same conversation and computer permissions.'
-      : 'In Settings → Computers, connect this computer. Then use Add project → Local only to add the folder.'));
+      : 'Connect this computer in Settings → Computers. Check the current synced folder or add a mounted Local only project.'));
     var md = SW.openModal({ title: 'Connect this chat to this computer', body: [body] });
     projects.forEach(function (p) {
       body.append(h('button', { class: 'btn', onclick: function () {
         md.close();
-        SW.confirmDlg('Continue this conversation in ' + p.local + '? Codex will use this project’s rules and computer tools.', 'Connect').then(function (ok) {
+        SW.confirmDlg('Continue this conversation in ' + p.local + '? ' + (p.source === 'mutagen'
+          ? 'Commands will run on this computer. Sync stays on.' : 'Codex will use this project’s rules and computer tools.'), 'Connect').then(function (ok) {
           if (!ok || tab.busy || (tab.echoes || []).length) return;
           api('POST', 'sessions/' + tab.id + '/connect-pc', { project: p.name }).then(function (info) {
             tab.info = info;
@@ -2997,7 +3000,7 @@
             toast('Restarting Codex in ' + p.name, 'ok');
           }).catch(fail);
         });
-      } }, p.name + ' · ' + p.local));
+      } }, p.name + (p.source === 'mutagen' ? ' · Sync' : '') + ' · ' + p.local));
     });
   };
 

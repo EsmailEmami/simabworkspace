@@ -2822,3 +2822,6 @@ gui/float_tabs.py:282 tracks motion relative to the grab point and snaps on rele
 ## 322. Rounded frame during collapse · b173bf1
 gui/float_tabs.py:20 reapplies the mask before minimizing and restoring and checks the XCB reply. style_panel refreshes on state or size changes. gui/static/app.js:8080 fades the contents while the outer frame stays fixed. tests/test_float_tabs.py and tests/js/app_test.js cover operation order and exit style retention.
 
+## 323. Compact question previews · f3c2d22
+gui/float_tabs.py:206 preview_layout measures the heading, up to four lines of question text and a reply label with Pango. Clip the separate GTK popup before showing it. Clicking opens the original tab. tests/test_float_tabs.py checks Persian text measurement and truncation.
+

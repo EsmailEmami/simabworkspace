@@ -2825,3 +2825,6 @@ gui/float_tabs.py:20 reapplies the mask before minimizing and restoring and chec
 ## 323. Compact question previews · f3c2d22
 gui/float_tabs.py:206 preview_layout measures the heading, up to four lines of question text and a reply label with Pango. Clip the separate GTK popup before showing it. Clicking opens the original tab. tests/test_float_tabs.py checks Persian text measurement and truncation.
 
+## 324. Symmetric Float controls · 5d26cef
+gui/float_tabs.py:242 uses 38px end controls and 6px gaps around a scrollable list. Draw both symbols at the allocation center independently of font metrics. tests/test_float_tabs.py checks dimensions and Cairo ink centers.
+

@@ -2828,3 +2828,6 @@ gui/float_tabs.py:206 preview_layout measures the heading, up to four lines of q
 ## 324. Symmetric Float controls · 5d26cef
 gui/float_tabs.py:242 uses 38px end controls and 6px gaps around a scrollable list. Draw both symbols at the allocation center independently of font metrics. tests/test_float_tabs.py checks dimensions and Cairo ink centers.
 
+## 325. Image attachments in Float · a19368d
+In gui/static/app.js floatTabs reads the main chat thumbnail data URLs, displays single and multiple attachments inside user messages and opens an expanded view in the same popup. Compare sources directly to avoid serializing image data every refresh. tests/js/app_test.js covers image-only messages, changing previews, click and Escape.
+

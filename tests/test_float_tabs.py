@@ -6,6 +6,28 @@ from gui import float_tabs, server
 
 
 class FloatingTabs(unittest.TestCase):
+    def test_question_preview_sizes_to_persian_text(self):
+        try:
+            import gi
+            gi.require_version("Pango", "1.0")
+            gi.require_version("PangoCairo", "1.0")
+            from gi.repository import Pango, PangoCairo
+        except (ImportError, ValueError):
+            self.skipTest("optional Linux desktop renderer")
+        context = PangoCairo.FontMap.get_default().create_context()
+
+        def measure(note):
+            return float_tabs.preview_layout(context, Pango, "cheshmeh · CLAUDE.md",
+                                             "Attention", {"question": True, "note": note}, 320)
+        short = measure("ادامه بدهیم؟")
+        long = measure("برای تایید درخواست کدام روش را انتخاب کنیم؟ " * 15)
+        self.assertEqual(short[0].get_text(), "cheshmeh")
+        self.assertEqual(short[2].get_text(), "Reply  ↗")
+        self.assertLess(short[-1], long[-1])
+        self.assertLessEqual(long[1].get_line_count(), 4)
+        self.assertEqual(long[-1] - long[4] - long[2].get_pixel_size()[1], 14)
+        self.assertTrue(long[1].is_ellipsized())
+
     def test_pin_above_on_monitor_left_of_primary(self):
         window = Mock()
         window.get_geometry.return_value = (-1200, 0, 380, 500)

@@ -201,6 +201,29 @@ def rail_region(width, height, panel=False, left=False):
     return region
 
 
+def preview_layout(context, Pango, title, state, info, width):
+    def line(text, pixels, font, count=1):
+        layout = Pango.Layout.new(context)
+        layout.set_text(text, -1)
+        layout.set_font_description(Pango.FontDescription.from_string(font))
+        layout.set_auto_dir(True)
+        layout.set_width(pixels * Pango.SCALE)
+        layout.set_wrap(Pango.WrapMode.WORD_CHAR)
+        layout.set_ellipsize(Pango.EllipsizeMode.END)
+        layout.set_height(-count)
+        layout.set_spacing(4 * Pango.SCALE)
+        return layout
+
+    project = title.partition(" · ")[0].strip()
+    head = line(project, width - 66, "Sans Bold 10")
+    note = " ".join(str(info.get("note", "")).split())
+    body = line(note or state, width - 36, "Sans 11", 4)
+    footer = line("Reply  ↗" if info.get("question") else state + "  ↗", width - 36, "Sans Bold 9")
+    body_y = 14 + max(26, head.get_pixel_size()[1]) + 6
+    footer_y = body_y + body.get_pixel_size()[1] + 10
+    return head, body, footer, body_y, footer_y, footer_y + footer.get_pixel_size()[1] + 14
+
+
 def dock(target, screen, monitor, Gtk, Gdk, on_pick):
     edge = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
     edge.set_title("Simab Float")
@@ -225,8 +248,7 @@ def dock(target, screen, monitor, Gtk, Gdk, on_pick):
     style.load_from_data(b"""
       window#simab-edge {background: #121214; border-radius: 26px 0 0 26px; box-shadow: none; border: none;}
       window#simab-left {background: #121214; border-radius: 0 26px 26px 0;}
-      #simab-preview {background: #1c2024; color: #eee; border: 1px solid #3a5350;}
-      #simab-preview label {padding: 12px;}
+      #simab-preview {background: #18181b; border-radius: 24px; box-shadow: none;}
       #simab-edge label, #simab-left label {color: #b3b4bd;}
       #simab-edge #simab-plus, #simab-left #simab-plus {font-size: 22px;}
       #simab-left viewport, #simab-left scrolledwindow, #simab-edge viewport, #simab-edge scrolledwindow {background: transparent; border: none;}
@@ -249,29 +271,49 @@ def dock(target, screen, monitor, Gtk, Gdk, on_pick):
     def preview(title, state, info, key):
         if not previews[0] or not target.is_minimized():
             return
-        from gi.repository import GLib
+        import gi
+        gi.require_version("Pango", "1.0")
+        gi.require_version("PangoCairo", "1.0")
+        from gi.repository import GLib, Pango, PangoCairo
         hide_notice()
         popup = Gtk.Window(type=Gtk.WindowType.POPUP)
         notice[0] = popup
         popup.set_accept_focus(False)
         popup.set_keep_above(True)
+        popup.set_resizable(False)
         popup.set_name("simab-preview")
-        label = Gtk.Label()
-        label.set_xalign(0)
-        label.set_line_wrap(True)
-        label.set_max_width_chars(32)
-        label.set_text(title[:46] + "\n" + state + "\n" + str(info.get("note", ""))[:140])
-        action = Gtk.EventBox()
-        action.set_visible_window(False)
-        action.add(label)
-        action.connect("button-press-event", lambda *_: show_extra(None, key))
-        popup.add(action)
-        popup.show_all()
-        x, y = edge.get_position()
-        w, h = popup.get_size()
+        if visual:
+            popup.set_visual(visual)
         area = monitor.get_workarea()
-        popup.move(x + 62 if placement["left"] else x - w - 10,
-                   max(area.y, min(y, area.y + area.height - h)))
+        width = min(320, area.width - 96)
+        card = Gtk.DrawingArea()
+        head, body, footer, body_y, footer_y, height = preview_layout(
+            card.get_pango_context(), Pango, title, state, info, width)
+        card.set_size_request(width, height)
+
+        def draw(_, cr):
+            cr.save()
+            cr.translate(30, 27)
+            cr.scale(.75, .75)
+            paint_face(cr, info.get("face", key), "idle", 0, 0)
+            cr.restore()
+            for layout, left, top in ((head, 51, 27 - head.get_pixel_size()[1] / 2),
+                                      (body, 18, body_y), (footer, 18, footer_y)):
+                cr.move_to(left, top)
+                cr.set_source_rgb(*((.51, .91, .78) if layout is footer else (.94, .94, .96)))
+                PangoCairo.show_layout(cr, layout)
+            return True
+
+        card.connect("draw", draw)
+        card.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+        card.connect("button-press-event", lambda *_: show_extra(None, key))
+        popup.add(card)
+        popup.realize()
+        popup.get_window().shape_combine_region(rail_region(width, height, panel=True), 0, 0)
+        x, y = edge.get_position()
+        popup.move(x + edge.get_size()[0] + 10 if placement["left"] else x - width - 10,
+                   max(area.y, min(y, area.y + area.height - height)))
+        popup.show_all()
         def expire():
             if notice[0] is popup:
                 hide_notice()

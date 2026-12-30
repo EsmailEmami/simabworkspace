@@ -2839,3 +2839,15 @@ In gui/acp_bridge.py enable experimental API and register set_chat_title on new 
 
 gui/codex_sessions.py reads set_chat_title calls during the rollout scan. Replace missing or prompt-derived labels before search, keeping distinct saved names. Older chats use a short prompt excerpt without leading file references and setup lines. gui/static/app.js uses the resolved title for open Codex rows still showing a prompt. tests/test_devices.py and tests/js/app_test.js cover search, rename and display.
 
+## 1.99.43 · Connect a running Codex conversation to this computer
+
+In gui/static/chat.js add Connect to this computer to the desktop server Codex menu. Confirm the target folder before POST sessions/{id}/connect-pc. In gui/server.py App.connect_codex_pc checks ownership, server identity and mount readiness before ChatSession.restart replaces the launcher and rotates the relay. Keep the existing thread ID, mode and model. Capture the old launcher for asynchronous cleanup. Use the existing mounted Codex MCP configuration and Computers permissions. Synced and unmounted folders do not qualify. No sync changes. Tests in tests/test_codex.py and tests/js/chat_test.js.
+
+## 1.99.44 · Connect Codex to the current Mutagen copy
+
+gui/static/chat.js offers the current synced project first. gui/server.py validates the connected desktop and records syncPC in the chat spec. On resume gui/acp_bridge.py configures simab_pc with only Run and disables server shell execution. ONPC_PY routes through the exact device card and existing authenticated command handler. Disconnected or unmapped targets return errors. Keep the Local only file API restricted to mounts. No Mutagen changes. Cover selection, resume, device checks and MCP dispatch in tests/js/chat_test.js, tests/test_codex.py and tests/test_onpc.py.
+
+## 1.99.45 · Codex delegation and Persian choices
+
+In gui/acp_bridge.py map applicable start_chat instructions to authorized native spawn_agent tasks with fresh context. Keep required approvals. No new MCP endpoint. In gui/static/chat.js set RTL on Persian options and in app.css stretch labels and descriptions for independent alignment. Verify tests/test_codex.py and tests/js/chat_test.js.
+

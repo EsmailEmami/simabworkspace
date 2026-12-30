@@ -368,6 +368,8 @@ for line in sys.stdin:
         self.assertEqual(b.call.call_args.args[0], "thread/resume")
         rules = b.call.call_args.args[1]["developerInstructions"]
         self.assertIn("CLAUDE.md", rules)
+        for token in ("start_chat", "spawn_agent", "fork_turns='none'", "wait_agent", "required approvals"):
+            self.assertIn(token, rules)
         self.assertIn("explicitly requests SSH", rules)
         self.assertIn("simab_pc Run to connect via SSH from the PC", rules)
         self.assertIn("Never substitute a server checkout", rules)

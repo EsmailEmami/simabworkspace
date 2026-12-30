@@ -2422,7 +2422,7 @@
     qs.forEach(function (q, qi) {
       var opts = h('div', { class: 'q-opts' });
       (q.options || []).forEach(function (o, oi) {
-        var b = h('button', { class: 'q-opt', dir: 'auto', onclick: function () {
+        var b = h('button', { class: 'q-opt', dir: /^[^\p{L}]*[\u0600-\u06ff]/u.test(o.label) ? 'rtl' : 'auto', onclick: function () {
           var st = state[qi];
           if (q.multiSelect) {
             var k = st.sel.indexOf(o.label);

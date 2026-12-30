@@ -695,6 +695,12 @@ class CodexBridge(Bridge):
                             "If the tool is unavailable, end with a question mark followed by a bullet list of choices.")
             self.rules = [name for name in ("AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "CLAUDE.local.md")
                           if os.path.isfile(os.path.join(self.cwd, name))]
+            instructions += (" In Codex, interpret project rules requiring start_chat for independent work as "
+                             "a request for delegation only when those conditions apply and delegation is authorized. In that case use the available native spawn_agent tool "
+                             "with fork_turns='none' and a self-contained task including project rules and access constraints. "
+                             "Track children with list_agents and wait_agent. Do not ask for extra confirmation solely "
+                             "for this tool mapping. Respect user limits and required approvals. If native delegation "
+                             "is unavailable, continue locally when permitted.")
             if self.rules:
                 effective = [n for n in self.rules if n != "AGENTS.md" or "AGENTS.override.md" not in self.rules]
                 instructions += (" Before working, review the project rules in " + ", ".join(effective) +

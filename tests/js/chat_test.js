@@ -886,7 +886,7 @@ const tests = {
     feed({ t: 'e', e: { type: 'control_request', request_id: 'q1', request: { subtype: 'can_use_tool', tool_name: 'AskUserQuestion',
       input: { questions: [{ question: 'کدام؟', options: [{ label: 'اول' }] }] } } } });
     assert.strictEqual(byClass(tab.msgs, 'q-block')[0].getAttribute('dir'), 'auto');
-    assert.strictEqual(byClass(tab.msgs, 'q-opt')[0].getAttribute('dir'), 'auto');
+    assert.strictEqual(byClass(tab.msgs, 'q-opt')[0].getAttribute('dir'), 'rtl');
   },
 
   'your message shows at once and the echo does not duplicate it'() {

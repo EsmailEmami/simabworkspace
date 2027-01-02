@@ -2851,3 +2851,9 @@ gui/static/chat.js offers the current synced project first. gui/server.py valida
 
 In gui/acp_bridge.py map applicable start_chat instructions to authorized native spawn_agent tasks with fresh context. Keep required approvals. No new MCP endpoint. In gui/static/chat.js set RTL on Persian options and in app.css stretch labels and descriptions for independent alignment. Verify tests/test_codex.py and tests/js/chat_test.js.
 
+
+## 1.99.46 · Independent SSH and chat proxies (080d800)
+
+Settings → Proxy in gui/static/app.js (proxyCard) uses existing settings cards and styles. Keep sshProxyOn/Mode/Address and aiProxyOn/Mode/Address device local. POST proxy-test checks the draft against the stored SSH host (banner) or the selected chat destination (TLS on the actual execution machine). No credentials or PAC support.
+
+Port gui/workspace_proxy.py with gui/server.py. ssh_proxy_config owns one marked OpenSSH block for the configured host so Mutagen and other SSH clients use it too. Preserve the uninstall cleanup in simabworkspace.sh. Reconnect existing sessions after saving. chat_proxy wraps local agents and server Claude/Codex launches. SOCKS5 uses a loopback CONNECT adapter for HTTP-only clients. Web exposes chat settings only. Tests in test_workspace_proxy.py and HttpServer.test_proxy_settings_and_probe cover transport, launch, validation and config restoration.

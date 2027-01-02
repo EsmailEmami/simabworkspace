@@ -834,6 +834,20 @@ class HttpServer(TmpHome):
         self.assertEqual(self.req("GET", "/../server.py", token=False)[0], 404)
         self.assertEqual(self.req("GET", "/vendor/xterm.js", token=False)[0], 200)
 
+    def test_proxy_settings_and_probe(self):
+        path = Path(self.tmp.name) / "ssh_config"
+        self.app._conf = sw.ServerConf("user", "sample.example", "2200")
+        body = {"sshProxyMode": "http", "sshProxyAddress": "localhost:8080", "sshProxyOn": True}
+        with mock.patch.object(sw, "home_path", return_value=path), mock.patch.object(
+                sw.workspace_proxy, "probe", return_value={"ms": 10, "protocol": "HTTP"}) as probe:
+            self.assertEqual(self.req("POST", "/api/proxy-test", dict(body, target="ssh"))[0], 200)
+            probe.assert_called_once_with("http", "localhost:8080", "sample.example", 2200, ssh=True)
+            self.assertFalse(path.exists())
+            self.assertEqual(self.req("POST", "/api/settings", body)[0], 200)
+            self.assertIn("ProxyCommand", path.read_text())
+            self.assertEqual(self.req("POST", "/api/settings", {"sshProxyOn": False})[0], 200)
+            self.assertNotIn("ProxyCommand", path.read_text())
+
     def test_state_settings_commands(self):
         st, d = self.req("GET", "/api/state")
         self.assertEqual(st, 200)
@@ -2778,7 +2792,7 @@ class BashScript(unittest.TestCase):
         self.assertEqual(subprocess.run(["bash", "-n", str(script)]).returncode, 0)
         text = script.read_text()
         self.assertIn("gui)", text)
-        self.assertIn('VERSION="1.99.45"', text)
+        self.assertIn('VERSION="1.99.46"', text)
 
 
 if __name__ == "__main__":

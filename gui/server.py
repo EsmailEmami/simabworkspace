@@ -59,11 +59,12 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 APP = "simabworkspace"
-VERSION = "1.99.45"
+VERSION = "1.99.46"
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 import codex_sessions
+import workspace_proxy
 import syncguard as sg  # noqa: E402 — the sync guard (also runs on the server as a script)
 STATIC = HERE / "static"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -331,6 +332,8 @@ SHARED_SETTINGS = ("starred", "chatMode", "chatModel", "chatEffort")     # the s
 SHARED_PROJECT_FIELDS = {"starter": 20000, "title": 80, "color": 20}     # per project folder, every device
 
 DEFAULT_SETTINGS = {
+    "sshProxyOn": False, "sshProxyMode": "system", "sshProxyAddress": "",
+    "aiProxyOn": False, "aiProxyMode": "system", "aiProxyAddress": "",
     "fontSize": 14,
     "fontFamily": "",
     "uiTheme": "graphite",
@@ -376,6 +379,8 @@ DEFAULT_SETTINGS = {
 }
 
 SETTING_CHOICES = {
+    "sshProxyMode": ("system", "http", "socks5"),
+    "aiProxyMode": ("system", "http", "socks5"),
     "persianView": ("auto", "off"),
     "ownCopy": ("never", "always"),
     "composer": ("always", "claude", "never"),
@@ -400,6 +405,86 @@ class ApiError(Exception):
     def __init__(self, status: int, message: str):
         super().__init__(message)
         self.status, self.message = status, message
+
+
+def proxy_args(settings, scope):
+    mode = settings.get(scope + "ProxyMode", "system")
+    if mode == "system":
+        return [mode, "-"]
+    address = settings.get(scope + "ProxyAddress", "")
+    if mode not in ("http", "socks5") or not isinstance(address, str) or not re.fullmatch(
+            r"(?:[a-zA-Z0-9._-]+|\[[a-fA-F0-9:]+\]):[0-9]{1,5}", address):
+        raise ApiError(400, "Enter proxy host:port without credentials")
+    try:
+        workspace_proxy.endpoint(mode, address, "")
+    except ValueError as exc:
+        raise ApiError(400, str(exc))
+    return [mode, address]
+
+
+def proxy_source():
+    import zlib
+    data = zlib.compress((HERE / "workspace_proxy.py").read_bytes())
+    return 'import base64,zlib;exec(zlib.decompress(base64.b64decode("' + base64.b64encode(data).decode() + '")))'
+
+
+PROXY_UNSET = "unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy; "
+
+
+def chat_proxy(settings, remote=False):
+    if not settings.get("aiProxyOn"):
+        if remote or not any(k.lower() in ("http_proxy", "https_proxy", "all_proxy") for k in os.environ):
+            return []
+        return [sys.executable, "-I", str(HERE / "workspace_proxy.py"), "chat", "off", "-"]
+    argv = ["python3", "-I", "-c", proxy_source()] if remote else [sys.executable, "-I", str(HERE / "workspace_proxy.py")]
+    return argv + ["chat"] + proxy_args(settings, "ai")
+
+
+def ssh_proxy_config(conf, settings):
+    """Mutagen launches its own OpenSSH, so both clients need the same host block."""
+    path = Path(home_path(".ssh", "config"))
+    begin, end = "# >>> simabworkspace proxy >>>", "# <<< simabworkspace proxy <<<"
+    try:
+        old = path.read_bytes() if path.exists() else b""
+        data = re.sub(rb"(?ms)^" + re.escape(begin.encode()) + rb"\r?\n.*?^" + re.escape(end.encode()) + rb"\r?\n", b"", old)
+        if settings.get("sshProxyOn") and conf.configured:
+            if not re.fullmatch(r"[a-zA-Z0-9._:-]+", conf.host):
+                raise ApiError(400, "Invalid SSH host")
+            args = [sys.executable, "-I", str(HERE / "workspace_proxy.py"), "ssh", *proxy_args(settings, "ssh"), conf.host]
+            cmd = subprocess.list2cmdline(args) if IS_WIN else " ".join(map(shlex.quote, args))
+            if any(ch in cmd for ch in "\r\n"):
+                raise ApiError(400, "Invalid SSH proxy command")
+            block = (f"{begin}\nHost {conf.host}\n    ProxyCommand {cmd.replace('%', '%%')} %p\n"
+                     f"Host *\n{end}\n")
+            data = block.encode() + data
+        if data != old:
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=path.resolve().parent, delete=False) as tmp:
+                tmp.write(data)
+            os.replace(tmp.name, path.resolve())
+    except OSError as exc:
+        raise ApiError(400, "Cannot update SSH proxy settings: " + str(exc))
+
+
+def test_workspace_proxy(app, body):
+    target = body.get("target")
+    try:
+        if target == "ssh" and not app.web:
+            if not app.conf.configured:
+                raise ApiError(400, "Save your SSH server first")
+            return workspace_proxy.probe(*proxy_args(body, "ssh"), app.conf.host, int(app.conf.port), ssh=True)
+        if target not in ("local", "codex", "claude") or (app.web and target == "local"):
+            raise ApiError(400, "Unknown proxy test")
+        args = proxy_args(body, "ai")
+        host = "api.anthropic.com" if target == "claude" else "chatgpt.com"
+        if target == "local":
+            return workspace_proxy.probe(*args, host, 443)
+        result = remote_python(app.conf, proxy_source(), ["test", *args, host], timeout=20)
+        if not result or result.get("error"):
+            raise ApiError(400, (result or {}).get("error") or "Proxy test failed")
+        return result
+    except (ValueError, OSError) as exc:
+        raise ApiError(400, str(exc))
 
 
 def clean_str(v, limit: int, field: str, required=False) -> str:
@@ -530,6 +615,11 @@ class Store:
                     if k == "editorCmd" and not v:
                         v = "code"
                 s[k] = v
+            for scope in ("ssh", "ai"):
+                if "@" in s[scope + "ProxyAddress"]:
+                    raise ApiError(400, "Proxy credentials are not supported")
+                if s[scope + "ProxyOn"]:
+                    proxy_args(s, scope)
             self.data["settings"] = s
             self.save()
             return s
@@ -1212,6 +1302,12 @@ def ssh_base(conf: ServerConf, multiplex=True, batch=False, forwards=False) -> l
     if conf.key and os.path.isfile(os.path.expanduser(conf.key)):
         a += ["-i", os.path.expanduser(conf.key)]
     cp = control_path() if multiplex and not IS_WIN else ""      # Windows OpenSSH has no ControlMaster
+    if cp:
+        try:
+            if b"# >>> simabworkspace proxy >>>" in Path(home_path(".ssh", "config")).read_bytes():
+                cp = ""
+        except OSError:
+            pass
     if cp:
         a += ["-o", "ControlMaster=auto", "-o", f"ControlPath={cp}", "-o", "ControlPersist=10m"]
     if batch:
@@ -2138,21 +2234,21 @@ def pc_edit_verdict(tool, mode):
 
 
 def chat_remote_script(rpath: str, claude_cmd: str, args: list, chat: str = "", pc: str = "", prefer: str = "",
-                       budget=0, installed=False, kids=0) -> str:
+                       budget=0, installed=False, kids=0, proxy="") -> str:
     """chat: the relay key of the chat tab — onpc sends it, so a question about a command goes to
     exactly that chat (not to whatever tab is open). prefer: the computer the chat was opened on — with no
     computer chosen, onpc runs there first and moves to another connected one only while it is off."""
     cmd = claude_cmd or "claude"
     cj = chats_mcp_config(chat, budget, installed, kids)  # the "chats" tools: this chat can start chats of its own
     # a project built on the user's own computers: Claude is told to use onpc (see PC_HINT)
-    inner = (CLAUDE_FIND + (CLAUDE_MISSING if cmd == "claude" else "")
+    inner = (("" if proxy else PROXY_UNSET) + CLAUDE_FIND + (CLAUDE_MISSING if cmd == "claude" else "")
              + (f"SIMAB_CHAT={chat}; export SIMAB_CHAT; " if RELAY_KEY_RE.fullmatch(chat or "") else "")
              + (f"SIMAB_PC={pc}; export SIMAB_PC; " if PC_CHOICE_RE.fullmatch(pc or "") else "")
              + (f"SIMAB_PREFER={prefer}; export SIMAB_PREFER; " if PC_ID_RE.fullmatch(prefer or "") else "")
              + 'H=$("$HOME/.local/bin/onpc" --hint 2>/dev/null); L=$("$HOME/.local/bin/onpc" --local 2>/dev/null); '
              + 'if [ $? = 3 ]; then echo "simabworkspace: this project lives on your computer and it is not connected'
              + ' — open Simab Workspace there (Computers → Connect this computer)" >&2; exit 98; fi; '
-             + 'M=$("$HOME/.local/bin/onpc" --mcp 2>/dev/null); exec ' + cmd + " "
+             + 'M=$("$HOME/.local/bin/onpc" --mcp 2>/dev/null); exec ' + proxy + cmd + " "
              + " ".join(shlex.quote(x) for x in args) + ' ${H:+--append-system-prompt "$H"} ${L:+--settings "$L"}'
              + (' --allowedTools mcp__chats --mcp-config ' + shlex.quote(cj) + ' ${M:+"$M"}' if cj else ' ${M:+--mcp-config "$M"}')
              + ' ${M:+--disallowedTools Grep,Glob,Read,Edit,Write,MultiEdit}')
@@ -5470,7 +5566,7 @@ def build_agent_chat(spec: dict, app) -> dict:
         extra = {"dev": app.pc.cfg()["id"]}           # the web version follows this tab onto the same computer
 
         def make_argv(mode_, model_, resume_, effort_="", relay=None, pc=""):
-            return agent_argv(a, cwd, mode_, model_, resume_, effort_)
+            return chat_proxy(app.store.settings) + agent_argv(a, cwd, mode_, model_, resume_, effort_)
     effort = ""
     if aid == "codex":
         mode, effort = codex_prefs(spec, pp)
@@ -5531,6 +5627,7 @@ def build_chat(spec: dict, conf: ServerConf, store: Store, projects: list, prefe
         """relay: (start|attach|kill, key, offset) — Claude kept running on the server (see CHAT_RELAY_PY).
         pc: the computer chosen in this chat (onpc runs its commands there). auth: a shared-login line comes first."""
         inst = IS_WIN and (not relay or relay[0] == "start") and install_helpers(c, multiplex)   # Windows: short ssh line
+        proxy = "".join(shlex.quote(x) + " " for x in chat_proxy(store.settings, remote=True))
         if codex:
             script = ""
             if not relay or relay[0] == "start":
@@ -5549,11 +5646,11 @@ def build_chat(spec: dict, conf: ServerConf, store: Store, projects: list, prefe
                     opts[:0] = ["--syncpc", sync_pc] if sync_pc else ["--mount", "yes"]
                     if relay and RELAY_KEY_RE.fullmatch(relay[1]):
                         opts[:0] = ["--chat", relay[1]]
-                inner = ('unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY; '
+                inner = (('' if proxy else PROXY_UNSET) + 'unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY; '
                          'for d in "$HOME/.local/bin" "$HOME/.npm-global/bin" "$HOME"/.nvm/versions/node/*/bin '
                          '"$HOME"/.vscode-server/extensions/openai.chatgpt-*/bin/*; do '
                          'if ! command -v codex >/dev/null && [ -x "$d/codex" ]; then export PATH="$d:$PATH"; fi; done; '
-                         'exec python3 -I ' + bridge + ' ' + " ".join(map(shlex.quote, opts)))
+                         'exec ' + proxy + 'python3 -I ' + bridge + ' ' + " ".join(map(shlex.quote, opts)))
                 if sync_pc:
                     inner = ('test -x "$HOME/.local/bin/onpc" || { echo "Connect this computer first." >&2; exit 98; }; ' + inner)
                 if mounted:
@@ -5564,7 +5661,7 @@ def build_chat(spec: dict, conf: ServerConf, store: Store, projects: list, prefe
         else:
             script = chat_remote_script(rpath, claude_cmd, chat_args(mode_, model_, resume_, effort_), relay[1] if relay else "", pc, prefer,
                                     store.settings.get("treeBudget", 0) if store else 0, inst,
-                                    store.settings.get("chatsMaxKids", 0) if store else 0)
+                                    store.settings.get("chatsMaxKids", 0) if store else 0, proxy)
         if relay:
             script = chat_relay_command(relay[0], relay[1], relay[2], script, relay[3] if len(relay) > 3 else "", inst, auth)
         ext = ["-o", "ConnectTimeout=15"] if relay else []      # a dead line fails fast and is tried again
@@ -11696,7 +11793,7 @@ class PcHub:
         if not u:
             self.audit("agent-refused", f"{a['name']} without an unlock" + (" in " + b["project"] if b.get("project") else ""))
             return h._json(403, {"error": f"unlock {c['name']} with your MFA code first (Computers in the web version)"})
-        argv = agent_argv(a, cwd, b.get("mode"), b.get("model"), b.get("resume"), b.get("effort"))
+        argv = chat_proxy(self.app.store.settings) + agent_argv(a, cwd, b.get("mode"), b.get("model"), b.get("resume"), b.get("effort"))
         try:
             proc = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                     env=dict(os.environ, PATH=tool_path()), start_new_session=True)
@@ -15657,7 +15754,10 @@ class App:
             raise ApiError(400, "check the user, address and port")
         if key and not os.path.isfile(os.path.expanduser(key)):
             raise ApiError(400, f"key not found: {key}")
-        write_server_conf(ServerConf(user, host, port, os.path.expanduser(key) if key else ""))
+        conf = ServerConf(user, host, port, os.path.expanduser(key) if key else "")
+        if self.store.settings.get("sshProxyOn"):
+            ssh_proxy_config(conf, self.store.settings)
+        write_server_conf(conf)
         self._status["checked"] = 0
         return self.status(force=True)
 
@@ -20040,9 +20140,20 @@ class Handler(BaseHTTPRequestHandler):
             return {"projects": app.projects(), "shared": {n: app.store.settings.get(n) for n in SHARED_SETTINGS}}
         if route == ("GET", "status"):
             return app.status(force=query.get("force") == ["1"])
+        if route == ("POST", "proxy-test"):
+            return test_workspace_proxy(app, self._body())
         if route == ("POST", "settings"):
             body = self._body()
-            s = app.store.update_settings(body)
+            with app.store.lock:
+                before = app.store.settings
+                s = app.store.update_settings(body)
+                if not app.web and any(before.get(k) != s[k] for k in s if k.startswith("sshProxy")):
+                    try:
+                        ssh_proxy_config(app.conf, s)
+                    except ApiError:
+                        app.store.update_settings(before)
+                        raise
+                    app._status["checked"] = 0
             if isinstance(body, dict):
                 app.layout_changed(settings=[n for n in SHARED_SETTINGS if n in body])
             return {"settings": s}

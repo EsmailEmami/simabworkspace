@@ -87,6 +87,7 @@
 #    1.99.38 2026-12-21  Show pending chat approvals in a top dock
 #    1.99.42 2026-12-28  Automatic Codex tab titles and matching titles in Sessions
 #    1.99.43 2026-12-28  Resume a server Codex conversation on a connected Local only project
+#    1.99.46 2027-01-02  Independent SSH/sync and chat proxies with connection tests
 #    1.99.45 2026-12-30  Map independent chat rules to Codex agents and align Persian answers
 #    1.99.44 2026-12-28  Connect an existing Codex chat to its synced PC folder without stopping sync
 #    1.99.41 2026-12-27  Desktop tab rail, activity previews, chat controls and all-tabs overview
@@ -529,7 +530,7 @@
 
 set -u -o pipefail
 
-VERSION="1.99.45"
+VERSION="1.99.46"
 APP="simabworkspace"
 LABEL="simabworkspace=managed"
 
@@ -2160,7 +2161,7 @@ uninstall_all() {
   autostart_enabled && toggle_autostart
   remove_ssh_config
   run_gui stop >/dev/null 2>&1 || true
-  [ -f "$SSH_CONFIG" ] && sed -i.bak '/# >>> simabworkspace-gui >>>/,/# <<< simabworkspace-gui <<</d' "$SSH_CONFIG" && rm -f "$SSH_CONFIG.bak"
+  [ -f "$SSH_CONFIG" ] && sed -i.bak -e '/# >>> simabworkspace proxy >>>/,/# <<< simabworkspace proxy <<</d' -e '/# >>> simabworkspace-gui >>>/,/# <<< simabworkspace-gui <<</d' "$SSH_CONFIG" && rm -f "$SSH_CONFIG.bak"
   rm -rf "$(dirname "$GUI_SHARE")"
   rm -rf "$CONFIG_DIR"
   rm -f "$BIN_DIR/$APP"

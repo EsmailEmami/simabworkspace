@@ -5361,7 +5361,50 @@
       return { title: title, icon: icon, category: category, cards: Array.prototype.slice.call(arguments, 3).filter(Boolean) };
     }
     var claudeLogin = sharedLoginCard();
+    function proxyCard(scope) {
+      var ssh = scope === 'ssh', key = scope + 'Proxy';
+      var enabled = chk(key + 'On', 'Enable proxy', ssh
+        ? 'Updates ~/.ssh/config for the saved host, including other SSH clients. Reconnect after saving.'
+        : 'Applies to new chats. Use an address reachable from the computer or server running the chat.');
+      var mode = sel(key + 'Mode', [['system', 'System proxy'], ['http', 'HTTP CONNECT'], ['socks5', 'SOCKS5']]);
+      var address = inp(key + 'Address', { placeholder: '127.0.0.1:1080', autocomplete: 'off', spellcheck: false });
+      var manual = field('Host and port · no authentication', address);
+      var msg = h('div', { class: 'conn-msg muted', role: 'status' });
+      var target = h('select', { class: 'inp' },
+        !S.web && h('option', { value: 'local' }, 'Codex · this computer'),
+        h('option', { value: 'codex' }, 'Codex · server'),
+        h('option', { value: 'claude' }, 'Claude · server'));
+      var test = h('button', { class: 'btn', type: 'button', onclick: function () {
+        var data = { target: ssh ? 'ssh' : target.value };
+        data[key + 'Mode'] = mode.value;
+        data[key + 'Address'] = address.value.trim();
+        test.disabled = true;
+        msg.className = 'conn-msg muted';
+        msg.textContent = 'Testing…';
+        var id = ++revision;
+        api('POST', 'proxy-test', data).then(function (r) {
+          if (id !== revision) return;
+          msg.className = 'conn-msg ok';
+          msg.textContent = r.protocol + (ssh ? ' · SSH banner received' : ' · TLS verified') + ' · ' + r.ms + ' ms';
+        }).catch(function (e) {
+          if (id !== revision) return;
+          msg.className = 'conn-msg err';
+          msg.textContent = e.message;
+        }).finally(function () { test.disabled = false; });
+      } }, 'Test proxy');
+      var revision = 0;
+      function changed() {
+        revision++;
+        manual.classList.toggle('hidden', mode.value === 'system');
+        msg.textContent = '';
+      }
+      mode.onchange = target.onchange = address.oninput = changed;
+      changed();
+      return card(ssh ? 'SSH and sync' : 'AI chats', 'network', enabled, field('Proxy type', mode), manual,
+        h('div', { class: 'row', style: 'align-items:flex-end' }, ssh ? null : field('Test destination', target), test), msg);
+    }
     var sharedPages = [
+      page('Proxy', 'network', 'Connection', S.web ? null : proxyCard('ssh'), proxyCard('ai')),
       page('Claude', 'claude', 'Assistants',
         card('Claude login', 'claude',
           claudeLogin),

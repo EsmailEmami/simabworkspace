@@ -4235,7 +4235,7 @@ _pending_probes = {}
 
 def remote_python(conf: ServerConf, code: str, args: list, multiplex=True, timeout=30, stdin: bytes = None):
     # Only share read-only calls across windows with the same SSH identity.
-    if code not in (DOCKER_PY, SERVER_STATS_PY, SERVER_CHECK_PY) and not (
+    if code not in (DOCKER_PY, SERVER_STATS_PY, SERVER_CHECK_PY, CODEX_STATUS_PY) and not (
             code == PC_ADMIN_PY and args[:1] in (["list"], ["check"])):
         return _remote_python(conf, code, args, multiplex, timeout, stdin)
     from concurrent.futures import Future
@@ -4264,7 +4264,7 @@ def remote_python(conf: ServerConf, code: str, args: list, multiplex=True, timeo
 
 def _remote_python(conf, code, args, multiplex, timeout, stdin):
     # Closing SSH on a client timeout can leave a blocked helper running indefinitely.
-    probe = code in (DOCKER_PY, PC_SETUP_PY, PC_ADMIN_PY, SERVER_CHECK_PY, SERVER_STATS_PY, CLEAN_PROBES_PY)
+    probe = code in (DOCKER_PY, PC_SETUP_PY, PC_ADMIN_PY, SERVER_CHECK_PY, SERVER_STATS_PY, CLEAN_PROBES_PY, CODEX_STATUS_PY)
     if stdin is not None:
         code, stdin = STDIN_PRELUDE + code, b"%d\n" % len(stdin) + stdin
     cmd = "python3 -c " + shlex.quote(code) + " " + " ".join(shlex.quote(a) for a in args)
@@ -5404,6 +5404,68 @@ def agent_public(a: dict) -> dict:
 # Read only the account state and rolling limits. Never start a thread or forward account identity.
 CODEX_STATUS_PY = r'''
 import glob, json, os, shutil, subprocess, sys, threading
+import socket, time, urllib.error, urllib.parse, urllib.request
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+def probe(config):
+    profile = (config.get("profiles") or {}).get(config.get("profile")) or {}
+    key = profile.get("model_provider") or config.get("model_provider")
+    if not key or key == "openai":
+        return False
+    provider = (config.get("model_providers") or {}).get(key) or {}
+    model = profile.get("model") or config.get("model")
+    status.update(state="unconfigured", provider=provider.get("name") or key, model=model)
+    base = provider.get("base_url")
+    if not base:
+        return True
+    url = urllib.parse.urlsplit(base)
+    if url.scheme not in ("https", "http") or not url.hostname or url.username or url.query or url.fragment:
+        return True
+    headers = dict(provider.get("http_headers") or {})
+    for name, env in (provider.get("env_http_headers") or {}).items():
+        if os.getenv(env):
+            headers[name] = os.environ[env]
+    env = provider.get("env_key")
+    token = os.getenv(env) if env else provider.get("experimental_bearer_token")
+    if env and not token:
+        return True
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    if provider.get("auth") and not headers:
+        return True
+    query = urllib.parse.urlencode(provider.get("query_params") or {})
+    endpoint = url._replace(path=url.path.rstrip("/") + "/models", query=query).geturl()
+    status["state"] = "unavailable"
+    start = time.monotonic()
+    try:
+        req = urllib.request.Request(endpoint, headers=headers)
+        with urllib.request.build_opener(NoRedirect).open(req, timeout=8) as response:
+            data = json.loads(response.read(4194304)).get("data")
+            if not isinstance(data, list):
+                return True
+            ids = {x["id"] for x in data if isinstance(x, dict) and isinstance(x.get("id"), str)}
+            status["state"] = "connected" if not model or model in ids else "model"
+            for unit in ("requests", "tokens"):
+                total = response.headers.get("x-ratelimit-limit-" + unit, "")
+                left = response.headers.get("x-ratelimit-remaining-" + unit, "")
+                if total.isdecimal() and left.isdecimal():
+                    status.setdefault("remaining", {})[unit] = [int(left), int(total)]
+    except urllib.error.HTTPError as error:
+        if error.code in (401, 403):
+            status["state"] = "auth"
+        elif error.code in (408, 504):
+            status["state"] = "timeout"
+    except Exception as error:
+        if isinstance(getattr(error, "reason", error), (TimeoutError, socket.timeout)):
+            status["state"] = "timeout"
+    finally:
+        status["ms"] = round((time.monotonic() - start) * 1000)
+    return True
+
+
 exe = sys.argv[1]
 if not shutil.which(exe):
     for pattern in (".local/bin", ".npm-global/bin", ".nvm/versions/node/*/bin", ".vscode-server/extensions/openai.chatgpt-*/bin/*"):
@@ -5433,7 +5495,13 @@ try:
     timer.start()
     call(1, "initialize", {"clientInfo": {"name": "simabworkspace", "version": "1.0"}})
     proc.stdin.write(b'{"method":"initialized","params":{}}\n')
-    acct = call(2, "account/read", {})
+    custom = False
+    if sys.argv[2:] != ["shared"]:
+        try:
+            custom = probe(call(4, "config/read", {}).get("config") or {})
+        except KeyError:
+            pass  # Older app-server without config/read
+    acct = {} if custom else call(2, "account/read", {})
     if acct.get("account"):
         # For a shared login, a cached account alone cannot confirm server access.
         if sys.argv[2:] != ["shared"]:
@@ -5447,8 +5515,9 @@ try:
         status["state"] = "login"
 except FileNotFoundError:
     status["state"] = "missing"
-except (EOFError, KeyError, ValueError, OSError, TypeError):
-    pass
+except Exception:
+    if status["state"] == "unknown":
+        status["state"] = "timeout" if proc and proc.poll() is not None else "unavailable"
 finally:
     if proc:
         timer.cancel()
@@ -17461,16 +17530,28 @@ class App:
         if location == "server":
             if not self.conf.configured:
                 return {"state": "unconfigured"}
-            return remote_python(self.conf, CODEX_STATUS_PY, ["codex"], timeout=18,
-                                 multiplex=bool(self.store.settings.get("sshMultiplex")))
+            settings = self.store.settings
+            code, args = CODEX_STATUS_PY, ["codex"]
+            try:
+                if settings.get("aiProxyOn"):
+                    code = proxy_source()
+                    args = ["chat"] + proxy_args(settings, "ai") + ["python3", "-I", "-c", CODEX_STATUS_PY, "codex"]
+                return remote_python(self.conf, code, args, timeout=18,
+                                     multiplex=bool(settings.get("sshMultiplex")))
+            except ApiError as error:
+                return {"state": "timeout" if error.status == 504 else "unavailable"}
         if location != "local" or self.web:
             raise ApiError(400, "Local status is available in the installed app")
         try:
-            r = subprocess.run([sys.executable, "-I", "-c", CODEX_STATUS_PY, codex_executable()],
+            settings = self.store.settings
+            prefix = chat_proxy(settings) if isinstance(settings, dict) else []
+            r = subprocess.run(prefix + [sys.executable, "-I", "-c", CODEX_STATUS_PY, codex_executable()],
                                capture_output=True, timeout=16, env=dict(os.environ, PATH=tool_path()))
             return json.loads(r.stdout)
-        except (ValueError, OSError, subprocess.TimeoutExpired):
-            return {"state": "unknown"}
+        except subprocess.TimeoutExpired:
+            return {"state": "timeout"}
+        except (ValueError, OSError):
+            return {"state": "unavailable"}
 
     def agents_list(self) -> dict:
         """The agents of this computer: the ready-made list + the user's own, with what Connect found.

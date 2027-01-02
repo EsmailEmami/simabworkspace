@@ -88,6 +88,8 @@
 #    1.99.42 2026-12-28  Automatic Codex tab titles and matching titles in Sessions
 #    1.99.43 2026-12-28  Resume a server Codex conversation on a connected Local only project
 #    1.99.46 2027-01-02  Independent SSH/sync and chat proxies with connection tests
+#                       Codex custom provider status and model checks in AI usage
+
 #    1.99.45 2026-12-30  Map independent chat rules to Codex agents and align Persian answers
 #    1.99.44 2026-12-28  Connect an existing Codex chat to its synced PC folder without stopping sync
 #    1.99.41 2026-12-27  Desktop tab rail, activity previews, chat controls and all-tabs overview

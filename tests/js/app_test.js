@@ -182,7 +182,7 @@ global.fetch = (url, opts) => {
   else if (url === '/api/tunnels') res = { tunnels };
   else if (url.startsWith('/api/tunnels/cheshmeh/')) { tunnels = tunnels.map((t) => Object.assign({}, t, { on: body.on, state: body.on ? 'connecting' : 'off' })); res = { tunnels }; }
   else if (url === '/api/tunnels/cheshmeh') { tunnels = body.tunnels.map((t) => Object.assign({ project: 'cheshmeh', state: 'connecting', error: '' }, t, { id: t.id || 'n' + t.remotePort })); res = { tunnels }; }
-  else if (url.startsWith('/api/ai-status/')) res = { state: 'connected', limits: { secondary: { usedPercent: url.endsWith("/local") ? 0 : 13, windowDurationMins: 10080, resetsAt: now + 86400 } } };
+  else if (url.startsWith('/api/ai-status/')) res = { state: 'connected', provider: '9Router', model: 'test-model', ms: 42, limits: { secondary: { usedPercent: url.endsWith("/local") ? 0 : 13, windowDurationMins: 10080, resetsAt: now + 86400 } } };
   else if (url === '/api/usage') res = usage;
   else if (url === '/api/admin-usage') res = adminUsage;
   else if (url === '/api/codex-version') res = body.action === 'update' ? { version: body.version, updated: true } :
@@ -1082,6 +1082,7 @@ const tests = {
     local.onclick(); // The DOM stub only dispatches addEventListener handlers.
     await settle();
     assert.match(q('.modal').pop().textContent, /Weekly0% used/);
+    assert.match(q('.modal').pop().textContent, /Connected9Router · test-model · 42 ms/);
     q('.icon-btn', q('.modal').pop())[0].click();
     const el = document.body.querySelector('#usage');
     assert.ok(!el.classList.contains('hidden'));

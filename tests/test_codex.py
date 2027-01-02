@@ -257,7 +257,7 @@ import sys, json
 for line in sys.stdin:
     msg = json.loads(line)
     if "id" not in msg: continue
-    result = {"initialize": {}, "account/read": {"account": {"email": "private"}},
+    result = {"initialize": {}, "config/read": {"config": {}}, "account/read": {"account": {"email": "private"}},
               "account/rateLimits/read": {"rateLimits": {"secondary": {"usedPercent": 15, "secret": 99}}}}
     print(json.dumps({"id": msg["id"], "result": result[msg["method"]]}), flush=True)
 """)
@@ -265,6 +265,32 @@ for line in sys.stdin:
         with patch.object(sw, "codex_executable", return_value=str(fake)):
             self.assertEqual(sw.App.ai_status(Mock(web=False), "local"),
                              {"state": "connected", "limits": {"secondary": {"usedPercent": 15}}})
+
+    def test_provider_catalog(self):
+        import urllib.error
+        import json
+        config = {"profile": "work", "profiles": {"work": {"model_provider": "custom", "model": "active"}},
+                  "model_providers": {"custom": {"base_url": "https://example.invalid/v1",
+                                                 "env_key": "TEST_PROVIDER_TOKEN"}}}
+        ns = {"status": {}}
+        exec(sw.CODEX_STATUS_PY.split("exe = sys.argv")[0], ns)
+        with patch.dict(os.environ, TEST_PROVIDER_TOKEN="private-fixture"), patch("urllib.request.build_opener") as build:
+            request = build.return_value.open
+            response = request.return_value.__enter__.return_value
+            response.headers = {}
+            for code, expected in [(401, "auth"), (403, "auth"), (500, "unavailable"), (504, "timeout"),
+                                   (0, "timeout"), (200, "connected"), (200, "model")]:
+                ns["status"] = {}
+                request.side_effect = (None if code == 200 else urllib.error.HTTPError(
+                    "", code, "private-fixture", {}, None) if code else TimeoutError())
+                response.read.return_value = json.dumps({"data": [{"id": "active" if expected == "connected" else "other"}]})
+                self.assertTrue(ns["probe"](config))
+                self.assertEqual(ns["status"]["state"], expected)
+                self.assertNotIn("private-fixture", json.dumps(ns["status"]))
+                req = request.call_args[0][0]
+                self.assertEqual((req.get_method(), req.full_url), ("GET", "https://example.invalid/v1/models"))
+                self.assertTrue(req.has_header("Authorization"))
+        self.assertFalse(ns["probe"]({"model_provider": "openai"}))
 
     def test_login_required_blocks_prompts_until_ready(self):
         b = self.b

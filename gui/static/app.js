@@ -79,10 +79,12 @@
   if (tm || wm || km) history.replaceState(null, '', location.pathname);
   function wkey(k) { return WID ? k + ':' + WID : k; }      // each window keeps its own layout
 
-  function api(method, path, body) {
+  function api(method, path, body, signal) {
     var opts = { method: method, headers: { 'X-Token': token, 'X-SW': '1' }, credentials: 'same-origin' };
+    if (signal) opts.signal = signal;
     if (body !== undefined) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
-    return fetch('/api/' + path, opts).catch(function () {
+    return fetch('/api/' + path, opts).catch(function (error) {
+      if (signal && signal.aborted) throw error;
       // the app's background service is not reachable (stopped, crashed, WSL shut down…)
       connectionLost();
       var e = new Error('The app is not reachable — reconnecting…');
@@ -722,15 +724,27 @@
 
   // Account checks are on demand. A failed check is different from a signed-out account.
   var aiChecks = {};
+  function codexState(r) {
+    return ({ connected: 'Connected', login: 'Sign in required', missing: 'Not installed',
+      unconfigured: 'Not configured', auth: 'Authentication failed', timeout: 'Timeout',
+      model: 'Model unavailable' })[r.state] || 'Provider unavailable';
+  }
   function checkAI(id, force) {
     var now = Date.now(), old = aiChecks[id];
     if (old && (old.pending || (!force && now - old.at < 60000))) return old.promise;
     var check = aiChecks[id] = { at: now, pending: true };
-    check.promise = api('GET', id === 'claude' ? 'shared-login' : 'ai-status/' + id).then(function (r) {
+    var controller = new AbortController();
+    var timer = setTimeout(function () { controller.abort(); }, 22000);
+    check.promise = api('GET', id === 'claude' ? 'shared-login' : 'ai-status/' + id, undefined, controller.signal).then(function (r) {
       if (id !== 'claude') return r || {};
       return { state: r.using === 'shared' || r.own === 'live' && r.using !== 'none' ? 'connected' :
         r.using === 'none' || r.own === 'expired' ? 'login' : 'unknown' };
-    }).catch(function () { return { state: 'unknown' }; }).then(function (r) { check.pending = false; return r; });
+    }).catch(function () { return { state: 'unknown' }; }).then(function (r) {
+      clearTimeout(timer);
+      check.pending = false;
+      check.at = Date.now();
+      return controller.signal.aborted ? { state: 'timeout' } : r;
+    });
     return check.promise;
   }
   function limitLabel(w) {
@@ -762,13 +776,20 @@
           name + (id === 'local' ? ' · This computer' : ' · Server'), badge), extra));
         checkAI(id, force).then(function (r) {
           badge.className = 'ai-badge ' + (r.state || 'unknown');
-          badge.textContent = ({ connected: 'Signed in', login: 'Sign in required', missing: 'Not installed',
+          badge.textContent = id !== 'claude' ? codexState(r) : ({ connected: 'Signed in', login: 'Sign in required', missing: 'Not installed',
             unconfigured: 'Not configured' })[r.state] || 'Unavailable';
           if (id === 'claude') return;
           renderCodexUsage(id, r);
           var rows = limitRows(r.limits);
-          extra.replaceChildren.apply(extra, rows.length ? rows : [h('small', null, r.state === 'connected' ?
-            'No usage windows reported for this account.' : r.state === 'login' ? (id === 'server' ? 'Server terminal · codex login --device-auth' : 'Local terminal · codex login') : '')]);
+          if (r.provider) extra.append(h('small', null, [r.provider, r.model,
+            Number.isFinite(r.ms) ? r.ms + ' ms' : ''].filter(Boolean).join(' · ')));
+          Object.keys(r.remaining || {}).forEach(function (unit) {
+            rows.push(h('div', null, r.remaining[unit].join(' / ') + ' ' + unit + ' remaining'));
+          });
+          if (!rows.length && r.state === 'connected') rows.push(h('div', null, 'No limits reported'));
+          if (r.state === 'login') rows.push(h('small', null, id === 'server' ?
+            'Server terminal · codex login --device-auth' : 'Local terminal · codex login'));
+          rows.forEach(function (row) { extra.append(row); });
         });
       });
     }
@@ -6752,8 +6773,8 @@
       items.push(statMeter(label, w.usedPercent, tip[tip.length - 1]));
     });
     if (items.length === 2) {
-      items.push(({ connected: 'No limits reported', login: 'Sign in required', missing: 'Not installed',
-        unconfigured: 'Not configured' })[status.state] || 'Unavailable');
+      items.push(codexState(status));
+      if (status.provider) tip.push([status.provider, status.model].filter(Boolean).join(' · '));
     }
     el.replaceChildren.apply(el, items);
     el.title = tip.join('\n') + '\nClick for details';
